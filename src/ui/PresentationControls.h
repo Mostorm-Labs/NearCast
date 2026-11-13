@@ -50,14 +50,21 @@ struct ControlsRegion {
     // zero value means that the decoded source ratio is not available yet.
     double sourceAspectRatio=0.0;
     // Populated by the product owner only after the authenticated input
-    // capability/source binding is valid. Legacy WebCast remains eligible.
+    // capability/source binding is valid. Source classification alone cannot
+    // authorize input, and missing WebCast metadata stays unknown.
     bool touchbackSupported=false;
     TouchbackInputMode inputMode=TouchbackInputMode::Native;
     TouchMouseSettings gestureSettings;
-    bool desktopSource=true;
+    bool desktopSource=false; // Full-screen native client, including Android.
+    std::string sourceInfoJson;
+    bool touchbackSourceSupported=false;
+    bool gestureControlSupported=true;
 };
+inline bool SupportsTouchbackSource(const ControlsRegion& region){
+    return (region.protocol=="webcast"&&region.desktopSource)||(region.protocol=="hid"&&(region.touchbackSourceSupported||region.touchbackSupported));
+}
 inline bool SupportsTouchback(const ControlsRegion& region) {
-    return (region.protocol=="webcast"&&region.desktopSource) || (region.protocol=="hid" && region.touchbackSupported);
+    return (region.protocol=="webcast"&&region.desktopSource&&region.touchbackSupported) || (region.protocol=="hid" && region.touchbackSupported);
 }
 // Private display payload. Never include these fields in ordinary diagnostics.
 struct PairingCodeEntry { std::string label,code,status; };

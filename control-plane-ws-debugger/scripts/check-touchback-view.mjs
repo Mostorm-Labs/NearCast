@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import {touchbackView,parseGestureSettings} from '../src/touchback-view.mjs';
+import {touchbackView,parseGestureSettings,sourceSummary} from '../src/touchback-view.mjs';
+assert.equal(sourceSummary({platform:'windows',clientKind:'desktop',displaySurface:'monitor'}),'Windows · 桌面客户端 · 整个屏幕');
+assert.equal(sourceSummary({platform:'macos',clientKind:'web',displaySurface:'browser'}),'macOS · 网页端 · 标签页');
+assert.equal(sourceSummary({platform:'android',clientKind:'mobile',displaySurface:'monitor'}),'Android · 移动客户端 · 整个屏幕');
+assert.equal(sourceSummary({platform:'unknown',clientKind:'hardware',displaySurface:'monitor',displayRole:'unknown'}),'未知平台 · NA20＋NT10 · 整个屏幕');
 const capability={protocols:['webcast'],formats:['input-sample-v1'],inputTypes:['touch'],supportsPerTarget:true,supportsControlPlane:true};
 const context={surface:'controller',capability,canSetEnabled:true,synchronized:true};
 const idle={receiverOptIn:true,controllerRequested:false,effectiveEnabled:false,lifecycleState:'inactive',acceptedInputTypes:[],resolutionPreference:'inherit',resolutionState:'inherit'};
@@ -24,7 +28,7 @@ view=touchbackView(active,context);assert.equal(view.label,'On');assert.equal(vi
 const hidContext={...context,capability:{...capability,protocols:['hid']}};
 view=touchbackView(active,hidContext);assert.equal(view.label,'On');assert.equal(view.action.enabled,true,'HID-only receivers use the shared typed input controls');
 view=touchbackView({...idle,receiverOptIn:false,diagnosticReason:'INPUT_SOURCE_BINDING_UNAVAILABLE'},{...hidContext,surface:'receiver'});
-assert.equal(view.action.enabled,false);assert.match(view.message,/authenticated input source/i);
+assert.equal(view.action.enabled,false);assert.match(view.message,/来源尚未就绪/);
 view=touchbackView({...active,effectiveEnabled:false,diagnosticReason:'INPUT_WINDOW_INACTIVE'},context);
 assert.equal(view.label,'Paused');assert.equal(view.action.label,'Stop control');assert.equal(view.action.enable,false);assert.equal(view.permission,'Allowed');assert.equal(view.request,'Requested');
 assert.match(view.message,/return|foreground/i);assert.notEqual(view.input,'Touch','paused capture cannot claim current injection');

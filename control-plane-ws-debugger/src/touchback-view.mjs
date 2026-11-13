@@ -6,12 +6,20 @@ export function parseGestureSettings(value){
   return {rightClick:value.rightClick,rightHoldMs:value.rightHoldMs,scrollDirection:value.scrollDirection,scrollSpeed,feedback:value.feedback};
 }
 const labels={inactive:'Off',opening:'Preparing',active:'On',closing:'Stopping',faulted:'Unavailable',cleanup_blocked:'Release pending'};
+export function sourceSummary(source){
+  const platforms={windows:'Windows',macos:'macOS',linux:'Linux',android:'Android',ios:'iOS',unknown:'未知平台'};
+  const kinds={desktop:'桌面客户端',mobile:'移动客户端',web:'网页端',hardware:'NA20＋NT10',unknown:'未知客户端'};
+  const surfaces={monitor:'整个屏幕',window:'窗口',browser:'标签页',unknown:'来源未知／未分享'};
+  if(!source||typeof source!=='object')return '';
+  return `${platforms[source.platform]??platforms.unknown} · ${kinds[source.clientKind]??kinds.unknown} · ${surfaces[source.displaySurface]??surfaces.unknown}`;
+}
 const reasons={
   RECEIVER_INPUT_DISABLED:'接收端反控总开关已关闭。',
-  DESKTOP_INPUT_ONLY:'反控仅支持客户端投屏与 NA20 的桌面采集。',
+  DESKTOP_INPUT_ONLY:'反控仅支持 NearHub Cast Windows／macOS／Android 原生客户端分享整个屏幕，或 NA20＋NT10 的桌面采集。网页、窗口、标签页及未知来源仅支持投屏。',
   INPUT_PERMISSION_PENDING:'等待发送端允许反控；8 秒无响应将自动拒绝。',
   INPUT_PERMISSION_TIMEOUT:'发送端 8 秒未响应，反控请求已拒绝。',
   INPUT_PERMISSION_DENIED:'发送端已拒绝反控请求。',
+  INPUT_PREVIOUS_CONTEXT_CLEANUP_PENDING:'上一次反控上下文尚未释放，已停止发送。请先停止投屏并重新连接 NA20/NT10。',
   INPUT_MODE_UNSUPPORTED:'Gesture Control needs left/right buttons and scrolling on the sender. Choose Native Input or update the sender.',
   RECEIVER_OPT_IN_REQUIRED:'Allow control on the receiver screen first.',
   LOCAL_INPUT_DISABLED:'Allow control on the sender to continue.',
@@ -32,7 +40,7 @@ const reasons={
   REMOTE_INPUT_REJECTED:'The sender rejected the input request. Check its permissions and display sharing settings.',
   INPUT_SAMPLE_REJECTED:'Input stopped after an invalid sample. Enable control again to reconnect.',
   INPUT_TRANSPORT_UNAVAILABLE:'Waiting for the input connection.',INVALID_TYPED_INPUT_CONTEXT:'Input state is incomplete. Refresh receiver state.',
-  INPUT_SOURCE_BINDING_UNAVAILABLE:'The device has not provided an authenticated input source. Media sharing can continue.',
+  INPUT_SOURCE_BINDING_UNAVAILABLE:'反控来源尚未就绪；若刚发生开流失败或更换投屏来源，请先停止投屏并检查 NA20/NT10 连接。',
   INPUT_CONTEXT_CHANGED:'The device input context changed. Release it before enabling control again.',
   INPUT_CLEANUP_PENDING:'Waiting for the device to confirm that existing touches have been released.',
   TYPED_INPUT_MIGRATION_PENDING:'Update both devices to a compatible input version.',TARGET_RETIRED:'This share has ended.',
@@ -74,7 +82,8 @@ export function touchbackView(state,context={}){
   return{phase,label,tone,message,permission:permission?'Allowed':'Off',request:requested?'Requested':'Off',
     input:validActive&&synced?typeLabels(state.acceptedInputTypes):'Not active',supported:typeLabels(cap?.inputTypes),
     mode:{value:context.inputModeKnown===false?'unknown':state?.inputMode==='touch-to-mouse'?'touch-to-mouse':'native',visible:context.canSetInputMode===true,enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&!['opening','closing','cleanup_blocked'].includes(phase),
-      description:context.inputModeKnown===false?'':state?.inputMode==='touch-to-mouse'?'Gesture Control · 触摸手势转换为点击、右键、滚动和拖拽，真实鼠标仍可使用。':'Native Input · 触摸和鼠标保持各自类型，按发送端支持的类型传输。'},
+      gestureSupported:state?.gestureControlSupported!==false,
+      description:context.inputModeKnown===false?'':state?.gestureControlSupported===false?'当前来源仅支持原生 Touch，请使用“原生输入”；手势操控需要 Mouse 能力。':state?.inputMode==='touch-to-mouse'?'Gesture Control · 触摸手势转换为点击、右键、滚动和拖拽，真实鼠标仍可使用。':'Native Input · 触摸和鼠标保持各自类型，按发送端支持的类型传输。'},
     gestures:{visible:context.canSetInputMode===true&&state?.inputMode==='touch-to-mouse',enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&!['opening','closing','cleanup_blocked'].includes(phase),value:gestureSettings},
     action,quality:{visible:qualityVisible,enabled:synced&&!busy&&exists&&!['opening','closing','cleanup_blocked'].includes(phase)&&qualityState!=='unsupported',
       preference,label:qualityVisible?(qualityLabels[qualityState]??'Waiting for quality state'):'Follows the shared source'},
@@ -89,7 +98,7 @@ export class TouchbackPanel{
     const d=this.container.ownerDocument,make=(tag,className,parent)=>{const node=d.createElement(tag);node.className=className;parent?.append(node);return node;};
     const node=make('article','touchback-target');node.dataset.touchbackTarget='';
     const heading=make('header','touchback-target-heading',node),title=make('strong','touchback-title',heading),badge=make('span','touchback-badge',heading);badge.dataset.touchbackPhase='';
-    const message=make('p','touchback-guidance',node);message.setAttribute('role','status');message.setAttribute('aria-live','polite');
+    const source=make('p','touchback-source',node),message=make('p','touchback-guidance',node);message.setAttribute('role','status');message.setAttribute('aria-live','polite');
     const gates=make('dl','touchback-gates',node),values={};
     for(const [name,label]of [['permission','Receiver permission'],['request','Control request'],['input','Input']]){const group=make('div','',gates);make('dt','',group).textContent=label;values[name]=make('dd','',group);}
     const actions=make('div','touchback-target-actions',node),button=make('button','secondary-action touchback-toggle',actions);button.type='button';button.dataset.touchbackToggle='';
@@ -111,7 +120,7 @@ export class TouchbackPanel{
     const apply=make('button','secondary-action',gestures);apply.type='button';apply.dataset.touchbackGestures='';apply.textContent='Apply gestures';const gestureHint=make('span','touchback-gesture-hint',gestures);gestureHint.setAttribute('role','status');
     const feedback=make('p','touchback-feedback',node);feedback.setAttribute('role','status');
     const details=make('details','touchback-details',node);make('summary','',details).textContent='Connection details';const technical=make('pre','',details);
-    const row={node,title,badge,message,values,button,quality,field,select,feedback,details,technical,modeField,modeSelect,modeDescription,gestures,gestureFields,rightClick,rightHoldMs,scrollDirection,scrollSpeed,halo,apply,gestureHint,dirty:false,entry:null,view:null};
+    const row={node,title,badge,source,message,values,button,quality,field,select,feedback,details,technical,modeField,modeSelect,modeDescription,gestures,gestureFields,rightClick,rightHoldMs,scrollDirection,scrollSpeed,halo,apply,gestureHint,dirty:false,entry:null,view:null};
     if(this.onToggle)button.addEventListener('click',()=>{if(!button.disabled)this.onToggle(row.entry,row.view.action.enable);});
     if(this.onResolution)select.addEventListener('change',()=>{if(!select.disabled)this.onResolution(row.entry,select.value);});
     if(this.onInputMode)modeSelect.addEventListener('change',()=>{if(!modeSelect.disabled)this.onInputMode(row.entry,modeSelect.value);});
@@ -129,10 +138,12 @@ export class TouchbackPanel{
       const row=this.rows.get(entry.key)??this.create(entry.key),settings={...context,...entry.context},view=touchbackView(entry.state,settings);row.entry=entry;row.view=view;
       const expected=previous?previous.nextSibling:this.container.firstChild;if(expected!==row.node)this.container.insertBefore(row.node,expected);previous=row.node;
       row.title.textContent=entry.title;row.badge.textContent=view.label;row.badge.dataset.tone=view.tone;row.message.textContent=view.message;
+      row.source.textContent=sourceSummary(entry.state?.source);row.source.hidden=!row.source.textContent;
       for(const name of ['permission','request','input'])row.values[name].textContent=view[name];
       row.button.textContent=settings.busy?'Applying...':view.action.label;row.button.disabled=!view.action.enabled;
       row.button.dataset.target=entry.key;row.button.dataset.enabled=String(view.action.enable);row.button.setAttribute('aria-pressed',String(entry.state?.controllerRequested===true));
       row.modeField.hidden=!view.mode.visible;row.modeSelect.disabled=!view.mode.enabled;row.modeSelect.dataset.target=entry.key;if(row.modeSelect.value!==view.mode.value)row.modeSelect.value=view.mode.value;
+      row.modeSelect.querySelector('option[value="touch-to-mouse"]').disabled=!view.mode.gestureSupported;
       row.modeDescription.hidden=!view.mode.visible||!view.mode.description;row.modeDescription.textContent=view.mode.description;
       row.gestures.hidden=!view.gestures.visible;
       if(row.dirty&&JSON.stringify(row.readGestures())===JSON.stringify(view.gestures.value))row.dirty=false;

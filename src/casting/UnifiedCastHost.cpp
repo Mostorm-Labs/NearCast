@@ -207,7 +207,7 @@ struct UnifiedCastHost::Impl {
     bool TryOpenTouchback(const Json& target){
         const auto parsed=ParseTouchTarget(target);if(!parsed||!ui||!web)return false;const auto key=target.dump();
         if(!touchbackMasterEnabled||!touchbackRequests[key]||!touchbackOptIn[key]||touchbackAttempted[key])return false;
-        const auto b=web->TouchbackBindingFor(*parsed);if(!b||!b->transportReady)return false;
+        const auto b=web->TouchbackBindingFor(*parsed);if(!b||!b->desktopSource||!b->transportReady)return false;
         if(!b->sourceReady){
             if(b->sourceUnavailableReason=="LOCAL_INPUT_DISABLED"&&!consentRequests.count(key)){
                 const auto request=control::NewControlUuid();
@@ -238,7 +238,11 @@ struct UnifiedCastHost::Impl {
                 touchbackFailures.erase(key);inputModeFailed.erase(key);inputModeSwitching.erase(key);
                 return hid->SetTouchbackEnabled(*parsed,false);
             }
-            if(!hid->SetTouchbackEnabled(*parsed,true,InputMode(key)))return false;
+            if(!hid->SupportsInputMode(*parsed,InputMode(key))){touchbackFailures[key]="INPUT_MODE_UNSUPPORTED";return false;}
+            if(!hid->SetTouchbackEnabled(*parsed,true,InputMode(key))){
+                const auto failed=hid->InputSnapshot(*parsed);touchbackFailures[key]=failed&&!failed->diagnosticReason.empty()?failed->diagnosticReason:"INPUT_OPEN_REJECTED";
+                Log::Write(Log::LogLevel::Error,Log::LogCategory::Hid,L"HID input enable failed: %hs",touchbackFailures[key].c_str());return false;
+            }
             const auto input=hid->InputSnapshot(*parsed);
             if(!input||input->state!=sources::UnifiedInputState::Active||!ui->SetTouchbackEnabled(*parsed,true,input->maxContacts,input->limits,InputMode(key),GestureSettings(key))){
                 hid->SetTouchbackEnabled(*parsed,false);return false;
@@ -248,7 +252,7 @@ struct UnifiedCastHost::Impl {
         const auto parsed=ParseTouchTarget(target);if(!parsed||!ui||!web||!ObserveTouchback(target))return false;const auto key=target.dump();
         if(enabled&&!touchbackOptIn[key])return false;
         const auto current=web->TouchbackBindingFor(*parsed);
-        if(enabled&&current&&!current->desktopSource){touchbackFailures[key]="DESKTOP_INPUT_ONLY";return false;}
+        if(enabled&&(!webcast::FullScreenWebCastInputSource(web->SourceInfoFor(*parsed))||(current&&!current->desktopSource))){touchbackFailures[key]="DESKTOP_INPUT_ONLY";return false;}
         if(enabled&&consentRequests.count(key))return true;
         if(enabled&&current&&(current->state==webcast::TouchbackStreamState::CleanupBlocked||current->state==webcast::TouchbackStreamState::Closing))return false;
         if(enabled){touchbackFailures.erase(key);inputModeFailed.erase(key);}
@@ -261,12 +265,18 @@ struct UnifiedCastHost::Impl {
     }
     std::optional<Json> ObserveInputMode(const Json& target){
         const auto state=ObserveTouchback(target);if(!state)return {};
+        const auto parsed=ParseTouchTarget(target);const bool hidSource=parsed&&hid&&ObserveHidTouchback(target)&&hid->SupportsDesktopTouchback(*parsed);
+        const auto source=hidSource?Json{{"platform","unknown"},{"clientKind","hardware"},{"product","na20-nt10"},{"displaySurface","monitor"},{"displayRole","unknown"}}:
+            parsed&&web?web->SourceInfoFor(*parsed):webcast::UnknownWebCastSource();
+        const bool supported=ObserveHidTouchback(target)?hid&&hid->SupportsDesktopTouchback(*parsed):webcast::FullScreenWebCastInputSource(source);
         const auto key=target.dump();return Json{{"target",target},{"inputMode",ui::TouchbackInputModeName(InputMode(key))},
-            {"gestureSettings",Json::parse(ui::TouchMouseSettingsJson(GestureSettings(key)))},{"switching",inputModeSwitching.count(key)!=0},{"state",*state}};
+            {"gestureSettings",Json::parse(ui::TouchMouseSettingsJson(GestureSettings(key)))},{"switching",inputModeSwitching.count(key)!=0},
+            {"supported",supported},{"source",source},{"gestureControlSupported",!ObserveHidTouchback(target)||(hid&&hid->SupportsInputMode(*parsed,ui::TouchbackInputMode::TouchToMouse))},{"state",*state}};
     }
     bool SetInputMode(const Json& target,const std::string& value,std::optional<ui::TouchMouseSettings> settings={}){
         const auto mode=ui::ParseTouchbackInputMode(value);const auto parsed=ParseTouchTarget(target);const auto state=ObserveTouchback(target);
         if(!mode||!parsed||!state||!ui)return false;const auto key=target.dump();
+        if(*mode==ui::TouchbackInputMode::TouchToMouse&&ObserveHidTouchback(target)&&!hid->SupportsInputMode(*parsed,*mode))return false;
         const bool modeChange=*mode!=InputMode(key),settingsChange=settings&&!(*settings==GestureSettings(key));
         if(!modeChange&&!settingsChange)return true;
         if(inputModeSwitching.count(key)||state->at("lifecycleState")=="opening"||state->at("lifecycleState")=="closing"||state->at("lifecycleState")=="cleanup_blocked")return false;
@@ -297,6 +307,14 @@ struct UnifiedCastHost::Impl {
             const auto parsed=message.contains("target")?ParseTouchTarget(message.at("target")):std::nullopt;
             if(!parsed||!web->TouchbackTargetMatches(peer,*parsed))return;
             const auto b=web->TouchbackBindingFor(*parsed);const auto key=message.at("target").dump();
+            if(message.value("sourceInfoChanged",false)){
+                if(b&&!b->desktopSource&&!SourceMayResume(*b)){
+                    EnableTouchback(message.at("target"),false);touchbackFailures[key]="DESKTOP_INPUT_ONLY";
+                }
+                // Also advances the private console's metadata cache while
+                // input is off; the standard state schema remains unchanged.
+                touchback.ModeChanged(message.at("target"));
+            }
             if(const auto pending=consentRequests.find(key);pending!=consentRequests.end()){
                 const auto consent=message.value("consent",Json::object());
                 if(consent.is_object()&&consent.value("requestId",std::string{})==pending->second.id&&consent.value("status",std::string{})!="pending"){
@@ -821,8 +839,18 @@ struct UnifiedCastHost::Impl {
             if(session!=snapshot.sessions.end())frame.regions.back().protocol=session->semantic.binding.protocol;
             frame.regions.back().sourceAspectRatio=sourceAspectRatio;
             frame.regions.back().admissionSequence=slot.admissionSequence;
-            if(frame.regions.back().protocol=="hid")frame.regions.back().touchbackSupported=hid&&hid->SupportsDesktopTouchback(frame.regions.back().target)&&hid->InputSnapshot(frame.regions.back().target).has_value();
-            if(frame.regions.back().protocol=="webcast"&&web)if(const auto binding=web->TouchbackBindingFor(frame.regions.back().target))frame.regions.back().desktopSource=binding->desktopSource;
+            if(frame.regions.back().protocol=="hid"){
+                auto& region=frame.regions.back();region.touchbackSourceSupported=hid&&hid->SupportsDesktopTouchback(region.target);
+                region.touchbackSupported=region.touchbackSourceSupported&&hid->InputSnapshot(region.target).has_value();
+                region.gestureControlSupported=hid&&hid->SupportsInputMode(region.target,ui::TouchbackInputMode::TouchToMouse);
+                if(region.touchbackSourceSupported)region.sourceInfoJson=Json{{"platform","unknown"},{"clientKind","hardware"},{"product","na20-nt10"},{"displaySurface","monitor"},{"displayRole","unknown"}}.dump();
+            }
+            if(frame.regions.back().protocol=="webcast"&&web){
+                auto& region=frame.regions.back();const auto source=web->SourceInfoFor(region.target);
+                region.sourceInfoJson=source.dump();region.desktopSource=webcast::FullScreenWebCastInputSource(source);
+                if(const auto binding=web->TouchbackBindingFor(region.target))
+                    region.touchbackSupported=binding->desktopSource&&binding->sourceReady&&binding->transportReady;
+            }
             if(frame.regions.back().protocol=="webcast"||frame.regions.back().protocol=="hid"){
                 const auto target=NativeTouchTarget(frame.regions.back().target);touchback.Refresh(target);
                 const auto states=touchback.Snapshot(Json::array({target}));

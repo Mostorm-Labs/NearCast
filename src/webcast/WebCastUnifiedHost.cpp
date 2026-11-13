@@ -101,7 +101,7 @@ struct WebCastUnifiedHost::Impl {
             },
             [this,key](const Json& message){if(options.controlMessage)try{options.controlMessage(key,message);}catch(...){fault("input_owner_rejected");}},
             [this,key]{fault("input_session_fault");const auto p=peers.find(mapKey(key));if(p!=peers.end())p->second->CloseControlChannel();});
-        auto* client=input.get();inputPeers.emplace(mapKey(key),std::move(input));client->Start(nowMs(),newInputSeed());
+        auto* client=input.get();inputPeers.emplace(mapKey(key),std::move(input));client->SourceInfo(signaling.SourceInfo(key));client->Start(nowMs(),newInputSeed());
     }
     void apply(Effects effects){
         std::deque<Effect> pending;for(auto& e:effects)pending.push_back(std::move(e));unsigned count=0;
@@ -116,6 +116,10 @@ struct WebCastUnifiedHost::Impl {
                 const auto input=inputPeers.find(mapKey(effect.peer));
                 if(input!=inputPeers.end()&&effect.payload.value("action",std::string{})=="nearcast-input-source")
                     input->second->Source(effect.payload.at("data"));
+                break;}
+            case EffectKind::SourceInfo:{
+                const auto input=inputPeers.find(mapKey(effect.peer));
+                if(input!=inputPeers.end())input->second->SourceInfo(effect.payload);
                 break;}
             case EffectKind::BinaryDataSend:
                 if(i==peers.end()||!i->second->SendData(effect.binary))++counters.faults;
@@ -266,6 +270,13 @@ void WebCastUnifiedHost::Poll(){
 }
 bool WebCastUnifiedHost::ApplyRetention(const nearcast::presentation::RetentionRequest& r){
     if(r.action!=nearcast::presentation::RetentionAction::Disconnect)return false;auto& s=*impl_;auto peer=s.provider.RetirePresentation(r.session);if(!peer)return s.localReceiver&&s.localReceiver->ApplyRetention(r);s.apply(s.signaling.Retire(*peer));return true;
+}
+Json WebCastUnifiedHost::SourceInfoFor(const nearcast::presentation::PresentationControlTarget& target)const{
+    for(const auto& peer:impl_->signaling.Peers()){
+        const auto session=impl_->provider.SessionForPeer(peer);
+        if(session&&*session==target.session)return impl_->signaling.SourceInfo(peer);
+    }
+    return impl_->localReceiver?impl_->localReceiver->SourceInfoFor(target):UnknownWebCastSource();
 }
 bool WebCastUnifiedHost::SendControlResponse(const PeerKey& key,const std::string& id,const std::string& method,const Json& result,const Json& error){
     auto& s=*impl_;if(key.id.rfind("local:",0)==0)return s.localReceiver&&s.localReceiver->SendControlResponse({key.id.substr(6),key.generation},id,method,result,error);

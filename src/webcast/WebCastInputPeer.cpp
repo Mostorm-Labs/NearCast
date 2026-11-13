@@ -30,7 +30,8 @@ bool WebCastInputPeer::ApplySource(){
     const bool mouse=std::find(types.begin(),types.end(),"mouse")!=types.end()&&capability.contains("mouse");
     axent::input::Limits limits;limits.allow_touch=touch;limits.allow_mouse=mouse;limits.allow_continuous_wheel=false;limits.modifier_mask=0;
     if(mouse){const auto& m=capability.at("mouse");limits.buttons_mask=m.at("buttonsMask").get<std::uint32_t>()&31;limits.modifier_mask=0;limits.allow_chords=m.at("allowChords").get<bool>();const auto& units=m.at("wheelUnits");limits.allow_detent_wheel=std::find(units.begin(),units.end(),"detent120")!=units.end();}
-    const bool available=source_.value("available",false)&&(touch||mouse);
+    const bool matches=!source_.contains("displaySurface")||source_["displaySurface"]==sourceInfo_["displaySurface"];
+    const bool available=FullScreenWebCastInputSource(sourceInfo_)&&matches&&source_.value("available",false)&&(touch||mouse);
     const auto id=source_.value("sourceBindingId",Json()).is_string()?source_.at("sourceBindingId").get<std::string>():std::string{};
     const auto contacts=touch?capability.at("touch").value("maxContacts",std::size_t(0)):0;
     if(router_.SetSource(peer_,id,available,contacts,capability.at("maxDataBytes").get<std::size_t>(),limits)){
@@ -52,9 +53,18 @@ bool WebCastInputPeer::Source(const Json& descriptor){
     if(applied&&control_&&Binding())control_({{"localInputSourceChange",true},{"target",Target()},{"consent",descriptor.value("controlConsent",Json::object())}});
     return applied;
 }
+bool WebCastInputPeer::SourceInfo(const Json& descriptor){
+    if(failed_||!ValidWebCastSource(descriptor))return false;
+    if(descriptor==sourceInfo_)return true;
+    const auto b=Binding();
+    if(b&&(b->streamId||!b->pendingCommandId.empty()))sourceChanged_=true;
+    sourceInfo_=descriptor;const bool applied=ApplySource();
+    if(applied&&control_&&Binding())control_({{"localInputSourceChange",true},{"sourceInfoChanged",true},{"target",Target()}});
+    return applied;
+}
 bool WebCastInputPeer::RequestConsent(const nearcast::presentation::PresentationControlTarget& target,const std::string& requestId,bool cancel){
     const auto binding=Binding();
-    if(!binding||!(binding->target==target)||!binding->transportReady||requestId.empty()||requestId.size()>128||!text_)return false;
+    if(!binding||(!cancel&&!binding->desktopSource)||!(binding->target==target)||!binding->transportReady||requestId.empty()||requestId.size()>128||!text_)return false;
     return text_({{"action","nearcast-input-target"},{"data",{{"version",1},{"contractFingerprint",WebCastTouchbackCapabilities().contractFingerprint},
         {"runtimeInstanceId",runtime_},{"target",Target()},{"controlRequest",{{"requestId",requestId},{"timeoutMs",8000},{"cancel",cancel}}}}}});
 }
@@ -64,7 +74,7 @@ bool WebCastInputPeer::Request(const std::string& method,const std::string& comm
     pending_[id]={command,method,stream};return Flush();
 }
 bool WebCastInputPeer::Open(const nearcast::presentation::PresentationControlTarget& target,const std::string& command,bool mouseOnly){
-    if(failed_||!ApplySource())return false;
+    if(failed_||!FullScreenWebCastInputSource(sourceInfo_)||!ApplySource())return false;
     const auto before=Binding();if(!before||!(before->target==target)||!router_.BeginOpen(peer_,command,mouseOnly))return false;
     const auto b=Binding();
     Json params={{"controlVersion",1},{"runtimeInstanceId",runtime_},{"target",Target()},{"sourceBindingId",b->sourceBindingId},
@@ -135,7 +145,7 @@ void WebCastInputPeer::Tick(std::uint64_t now){
     }Flush();
 }
 bool WebCastInputPeer::Send(const nearcast::presentation::PresentationControlTarget& target,TouchbackFrame frame){
-    if(failed_||sourceChanged_)return false;const auto prepared=router_.PrepareOutgoing(target,std::move(frame));
+    if(failed_||sourceChanged_||!FullScreenWebCastInputSource(sourceInfo_))return false;const auto prepared=router_.PrepareOutgoing(target,std::move(frame));
     if(!prepared){const auto b=Binding();return b&&b->state==TouchbackStreamState::CleanupBlocked?Fail():false;}
     const auto b=Binding();const auto frames=EncodeTouchbackFrames(*prepared,client_.MaxFrameBytes(),b->maxContacts,b->maxDataBytes,b->limits);
     if(frames.empty())return Fail();for(const auto& bytes:frames)if(!send_||!send_(bytes))return Fail();return true;
@@ -153,13 +163,22 @@ bool WebCastInputPeer::Respond(const std::string& id,const std::string& method,c
 }
 std::optional<TouchbackBinding> WebCastInputPeer::Binding()const{
     auto b=router_.Binding(peer_);if(!b)return {};
+    b->sourceInfo=sourceInfo_;
+    b->desktopSource=FullScreenWebCastInputSource(sourceInfo_);
     b->sourceChanged=sourceChanged_;
     if(!source_.is_null()){
-        b->desktopSource=!source_.contains("displaySurface")||(source_["displaySurface"].is_string()&&source_["displaySurface"]=="monitor");
         if(!source_.value("available",false))b->sourceUnavailableReason=source_.value("disabledReason",std::string("INPUT_SOURCE_UNAVAILABLE"));
         else {const auto& types=source_.at("inputCapability").at("inputTypes");if(types.empty())b->sourceUnavailableReason="NATIVE_INPUT_UNSUPPORTED";}
     }
-    if(sourceChanged_)b->diagnosticReason="INPUT_SOURCE_CHANGED";
+    if(!b->desktopSource){
+        b->sourceReady=false;
+        b->sourceUnavailableReason=NativeWebCastClient(sourceInfo_)&&sourceInfo_.at("displaySurface")=="unknown"?"CAPTURE_CHANGED":"DESKTOP_INPUT_ONLY";
+        b->diagnosticReason=b->sourceUnavailableReason;
+    }
+    else if(!source_.is_null()&&source_.contains("displaySurface")&&source_["displaySurface"]!=sourceInfo_["displaySurface"]){
+        b->sourceReady=false;b->sourceUnavailableReason="CAPTURE_CHANGED";b->diagnosticReason="CAPTURE_CHANGED";
+    }
+    else if(sourceChanged_)b->diagnosticReason="INPUT_SOURCE_CHANGED";
     else if(!b->sourceReady&&!source_.is_null()){
         if(!source_.value("available",false))b->diagnosticReason=source_.value("disabledReason",std::string("INPUT_SOURCE_UNAVAILABLE"));
         else b->diagnosticReason="NATIVE_INPUT_UNSUPPORTED";

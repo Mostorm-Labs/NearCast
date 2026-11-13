@@ -1,0 +1,728 @@
+{
+  "schemaVersion": 1,
+  "title": "NA20/NT10 typed input interoperability examples",
+  "status": "unpublished-development-contract",
+  "axtpVersion": "0.18.0-dev.feac6fa2a4b9",
+  "snapshotFingerprint": "feac6fa2a4b9c927708c077746166259ffeb7d5f06dc6972b29f1fc30954c2d0",
+  "warnings": [
+    "Synthetic examples; no evidence of successful NA20/NT10 hardware injection.",
+    "All sample identities and node addresses are illustrative, not fixed device values.",
+    "NA20 compatibility sourceBindingId is a temporary RX-issued reference, not an NT10 capability report.",
+    "Standard Framed JSON is used for RPC; these bytes do not define JSON_BINARY."
+  ],
+  "methods": [
+    {
+      "name": "input.openStream",
+      "id": 2561
+    },
+    {
+      "name": "input.closeStream",
+      "id": 2562
+    },
+    {
+      "name": "stream.getState",
+      "id": 1282
+    }
+  ],
+  "events": [
+    {
+      "name": "stream.stateChanged",
+      "id": 1281,
+      "eventMasks": "050101"
+    }
+  ],
+  "capabilityTouch": {
+    "capability": "input.stream",
+    "direction": "receiver_to_source",
+    "reliability": "ordered_reliable",
+    "profiles": [
+      "AXTP-TYPED-INPUT-V1"
+    ],
+    "formats": [
+      "input-sample-v1"
+    ],
+    "inputTypes": [
+      "touch"
+    ],
+    "maxDataBytes": 128,
+    "touch": {
+      "maxContacts": 10
+    }
+  },
+  "rpcExamples": [
+    {
+      "name": "open-touch-request",
+      "method": "input.openStream",
+      "role": "request",
+      "envelope": {
+        "sid": "12345678",
+        "op": 7,
+        "d": {
+          "id": 1001,
+          "method": "input.openStream",
+          "params": {
+            "controlVersion": 1,
+            "runtimeInstanceId": "11111111-1111-4111-8111-111111111111",
+            "target": {
+              "sessionId": "devsess-1",
+              "sessionGeneration": "1",
+              "slotId": "0",
+              "bindingGeneration": "1",
+              "lifecycleGeneration": "2"
+            },
+            "sourceBindingId": "na20-default-example",
+            "streamKind": "touchback",
+            "format": "input-sample-v1",
+            "inputTypes": [
+              "touch"
+            ],
+            "maxDataBytes": 4096,
+            "touch": {
+              "maxContacts": 10
+            },
+            "commandId": "nearcast-input-open-example-1"
+          }
+        }
+      },
+      "payloadEncoding": "0x01 + UTF-8 JSON",
+      "standardFrames64": [
+        "415801020032011003e9000a017b22736964223a223132333435363738222c226f70223a372c2264223a7b226964223a313030312c226d6574686f64223a4099",
+        "415801020032011003e9010a22696e7075742e6f70656e53747265616d222c22706172616d73223a7b22636f6e74726f6c56657273696f6e223a312c2272adda",
+        "415801020032011003e9020a756e74696d65496e7374616e63654964223a2231313131313131312d313131312d343131312d383131312d31313131313131fef5",
+        "415801020032011003e9030a3131313131222c22746172676574223a7b2273657373696f6e4964223a22646576736573732d31222c2273657373696f6e470b04",
+        "415801020032011003e9040a656e65726174696f6e223a2231222c22736c6f744964223a2230222c2262696e64696e6747656e65726174696f6e223a2231c98e",
+        "415801020032011003e9050a222c226c6966656379636c6547656e65726174696f6e223a2232227d2c22736f7572636542696e64696e674964223a226e614255",
+        "415801020032011003e9060a32302d64656661756c742d6578616d706c65222c2273747265616d4b696e64223a22746f7563686261636b222c22666f726dd102",
+        "415801020032011003e9070a6174223a22696e7075742d73616d706c652d7631222c22696e7075745479706573223a5b22746f756368225d2c226d6178448c59",
+        "415801020032011003e9080a6174614279746573223a343039362c22746f756368223a7b226d6178436f6e7461637473223a31307d2c22636f6d6d616e64b152",
+        "415801020026011003e9090a4964223a226e656172636173742d696e7075742d6f70656e2d6578616d706c652d31227d7d7dfe4c"
+      ]
+    },
+    {
+      "name": "open-touch-success",
+      "method": "input.openStream",
+      "role": "response",
+      "envelope": {
+        "sid": "12345678",
+        "op": 8,
+        "d": {
+          "id": 1001,
+          "status": {
+            "ok": true,
+            "code": 0
+          },
+          "result": {
+            "streamId": 7,
+            "format": "input-sample-v1",
+            "acceptedInputTypes": [
+              "touch"
+            ],
+            "maxDataBytes": 128,
+            "touch": {
+              "maxContacts": 10
+            },
+            "revision": "1",
+            "accepted": true
+          }
+        }
+      },
+      "payloadEncoding": "0x01 + UTF-8 JSON",
+      "standardFrames64": [
+        "415801020032011003e90005017b22736964223a223132333435363738222c226f70223a382c2264223a7b226964223a313030312c22737461747573223a8766",
+        "415801020032011003e901057b226f6b223a747275652c22636f6465223a307d2c22726573756c74223a7b2273747265616d4964223a372c22666f726d61ff3f",
+        "415801020032011003e9020574223a22696e7075742d73616d706c652d7631222c226163636570746564496e7075745479706573223a5b22746f756368226740",
+        "415801020032011003e903055d2c226d6178446174614279746573223a3132382c22746f756368223a7b226d6178436f6e7461637473223a31307d2c22720c61",
+        "41580102001f011003e9040565766973696f6e223a2231222c226163636570746564223a747275657d7d7d1614"
+      ]
+    },
+    {
+      "name": "open-not-supported",
+      "method": "input.openStream",
+      "role": "error",
+      "envelope": {
+        "sid": "12345678",
+        "op": 8,
+        "d": {
+          "id": 1001,
+          "status": {
+            "ok": false,
+            "code": 3,
+            "msg": "NOT_SUPPORTED",
+            "details": {
+              "diagnosticReason": "native_touch_unavailable"
+            }
+          }
+        }
+      },
+      "payloadEncoding": "0x01 + UTF-8 JSON",
+      "standardFrames64": [
+        "415801020032011003e90004017b22736964223a223132333435363738222c226f70223a382c2264223a7b226964223a313030312c22737461747573223ac315",
+        "415801020032011003e901047b226f6b223a66616c73652c22636f6465223a332c226d7367223a224e4f545f535550504f52544544222c2264657461696c38bd",
+        "415801020032011003e9020473223a7b22646961676e6f73746963526561736f6e223a226e61746976655f746f7563685f756e617661696c61626c65227d1044",
+        "415801020003011003e903047d7d7d9cd9"
+      ]
+    },
+    {
+      "name": "get-state-request",
+      "method": "stream.getState",
+      "role": "request",
+      "envelope": {
+        "sid": "12345678",
+        "op": 7,
+        "d": {
+          "id": 1002,
+          "method": "stream.getState",
+          "params": {
+            "streamId": 7
+          }
+        }
+      },
+      "payloadEncoding": "0x01 + UTF-8 JSON",
+      "standardFrames64": [
+        "415801020032011003ea0002017b22736964223a223132333435363738222c226f70223a372c2264223a7b226964223a313030322c226d6574686f64223abb9c",
+        "41580102002b011003ea01022273747265616d2e6765745374617465222c22706172616d73223a7b2273747265616d4964223a377d7d7db8ec"
+      ]
+    },
+    {
+      "name": "get-state-success",
+      "method": "stream.getState",
+      "role": "response",
+      "envelope": {
+        "sid": "12345678",
+        "op": 8,
+        "d": {
+          "id": 1002,
+          "status": {
+            "ok": true,
+            "code": 0
+          },
+          "result": {
+            "streamId": 7,
+            "state": "streaming",
+            "lastSeqId": 3,
+            "lastCursor": 3000,
+            "reason": "unknown"
+          }
+        }
+      },
+      "payloadEncoding": "0x01 + UTF-8 JSON",
+      "standardFrames64": [
+        "415801020032011003ea0004017b22736964223a223132333435363738222c226f70223a382c2264223a7b226964223a313030322c22737461747573223a3bca",
+        "415801020032011003ea01047b226f6b223a747275652c22636f6465223a307d2c22726573756c74223a7b2273747265616d4964223a372c227374617465fa80",
+        "415801020032011003ea0204223a2273747265616d696e67222c226c6173745365714964223a332c226c617374437572736f72223a333030302c227265616e3f",
+        "415801020011011003ea0304736f6e223a22756e6b6e6f776e227d7d7d8eff"
+      ]
+    },
+    {
+      "name": "state-closing-event",
+      "method": "stream.stateChanged",
+      "role": "event",
+      "envelope": {
+        "sid": "12345678",
+        "op": 6,
+        "d": {
+          "event": "stream.stateChanged",
+          "data": {
+            "streamId": 7,
+            "state": {
+              "streamId": 7,
+              "state": "closing",
+              "lastSeqId": 3,
+              "reason": "unknown"
+            }
+          }
+        }
+      },
+      "payloadEncoding": "0x01 + UTF-8 JSON",
+      "standardFrames64": [
+        "415801020032011003ec0004017b22736964223a223132333435363738222c226f70223a362c2264223a7b226576656e74223a2273747265616d2e7374613b0a",
+        "415801020032011003ec010474654368616e676564222c2264617461223a7b2273747265616d4964223a372c227374617465223a7b2273747265616d4964bb73",
+        "415801020032011003ec0204223a372c227374617465223a22636c6f73696e67222c226c6173745365714964223a332c22726561736f6e223a22756e6b6e3e41",
+        "415801020008011003ec03046f776e227d7d7d7d5221"
+      ]
+    },
+    {
+      "name": "close-request",
+      "method": "input.closeStream",
+      "role": "request",
+      "envelope": {
+        "sid": "12345678",
+        "op": 7,
+        "d": {
+          "id": 1003,
+          "method": "input.closeStream",
+          "params": {
+            "controlVersion": 1,
+            "runtimeInstanceId": "11111111-1111-4111-8111-111111111111",
+            "target": {
+              "sessionId": "devsess-1",
+              "sessionGeneration": "1",
+              "slotId": "0",
+              "bindingGeneration": "1",
+              "lifecycleGeneration": "2"
+            },
+            "streamKind": "touchback",
+            "streamId": 7,
+            "reason": "requested",
+            "finalSeqId": 3,
+            "commandId": "nearcast-input-close-example-1"
+          }
+        }
+      },
+      "payloadEncoding": "0x01 + UTF-8 JSON",
+      "standardFrames64": [
+        "415801020032011003eb0009017b22736964223a223132333435363738222c226f70223a372c2264223a7b226964223a313030332c226d6574686f64223a2366",
+        "415801020032011003eb010922696e7075742e636c6f736553747265616d222c22706172616d73223a7b22636f6e74726f6c56657273696f6e223a312c225f4b",
+        "415801020032011003eb020972756e74696d65496e7374616e63654964223a2231313131313131312d313131312d343131312d383131312d3131313131315aae",
+        "415801020032011003eb0309313131313131222c22746172676574223a7b2273657373696f6e4964223a22646576736573732d31222c2273657373696f6e24fc",
+        "415801020032011003eb040947656e65726174696f6e223a2231222c22736c6f744964223a2230222c2262696e64696e6747656e65726174696f6e223a22c0ed",
+        "415801020032011003eb050931222c226c6966656379636c6547656e65726174696f6e223a2232227d2c2273747265616d4b696e64223a22746f756368625581",
+        "415801020032011003eb060961636b222c2273747265616d4964223a372c22726561736f6e223a22726571756573746564222c2266696e616c53657149640e0c",
+        "415801020032011003eb0709223a332c22636f6d6d616e644964223a226e656172636173742d696e7075742d636c6f73652d6578616d706c652d31227d7d85dd",
+        "415801020001011003eb08097dedd6"
+      ]
+    },
+    {
+      "name": "close-success",
+      "method": "input.closeStream",
+      "role": "response",
+      "envelope": {
+        "sid": "12345678",
+        "op": 8,
+        "d": {
+          "id": 1003,
+          "status": {
+            "ok": true,
+            "code": 0
+          },
+          "result": {
+            "streamId": 7,
+            "closed": true,
+            "alreadyClosed": false,
+            "revision": "2"
+          }
+        }
+      },
+      "payloadEncoding": "0x01 + UTF-8 JSON",
+      "standardFrames64": [
+        "415801020032011003eb0003017b22736964223a223132333435363738222c226f70223a382c2264223a7b226964223a313030332c22737461747573223aa107",
+        "415801020032011003eb01037b226f6b223a747275652c22636f6465223a307d2c22726573756c74223a7b2273747265616d4964223a372c22636c6f7365a0ac",
+        "41580102002f011003eb020364223a747275652c22616c7265616479436c6f736564223a66616c73652c227265766973696f6e223a2232227d7d7d08d3"
+      ]
+    },
+    {
+      "name": "close-cleanup-pending",
+      "method": "input.closeStream",
+      "role": "error",
+      "envelope": {
+        "sid": "12345678",
+        "op": 8,
+        "d": {
+          "id": 1003,
+          "status": {
+            "ok": false,
+            "code": 15,
+            "msg": "UNAVAILABLE",
+            "details": {
+              "cleanupPending": true,
+              "diagnosticReason": "native_cleanup_unconfirmed"
+            }
+          }
+        }
+      },
+      "payloadEncoding": "0x01 + UTF-8 JSON",
+      "standardFrames64": [
+        "415801020032011003eb0004017b22736964223a223132333435363738222c226f70223a382c2264223a7b226964223a313030332c22737461747573223a6c7f",
+        "415801020032011003eb01047b226f6b223a66616c73652c22636f6465223a31352c226d7367223a22554e415641494c41424c45222c2264657461696c73138f",
+        "415801020032011003eb0204223a7b22636c65616e757050656e64696e67223a747275652c22646961676e6f73746963526561736f6e223a226e61746976340d",
+        "41580102001a011003eb0304655f636c65616e75705f756e636f6e6669726d6564227d7d7d7d6be9"
+      ]
+    }
+  ],
+  "dataExamples": [
+    {
+      "name": "touch-down",
+      "hex": "415801030018011000010001000000070000000100000000000003e80100070027104e2085fb",
+      "frameBytes": 38,
+      "expected": {
+        "streamId": 7,
+        "seqId": 1,
+        "cursor": 1000,
+        "dataBytes": 8,
+        "frameBytes": 38,
+        "inputType": "touch",
+        "records": [
+          {
+            "contactId": 7,
+            "phase": 0,
+            "x": 10000,
+            "y": 20000
+          }
+        ]
+      }
+    },
+    {
+      "name": "touch-move",
+      "hex": "415801030018011000020001000000070000000200000000000007d0010007012af85208828c",
+      "frameBytes": 38,
+      "expected": {
+        "streamId": 7,
+        "seqId": 2,
+        "cursor": 2000,
+        "dataBytes": 8,
+        "frameBytes": 38,
+        "inputType": "touch",
+        "records": [
+          {
+            "contactId": 7,
+            "phase": 1,
+            "x": 11000,
+            "y": 21000
+          }
+        ]
+      }
+    },
+    {
+      "name": "touch-up",
+      "hex": "41580103001801100003000100000007000000030000000000000bb8010007022af852085f7e",
+      "frameBytes": 38,
+      "expected": {
+        "streamId": 7,
+        "seqId": 3,
+        "cursor": 3000,
+        "dataBytes": 8,
+        "frameBytes": 38,
+        "inputType": "touch",
+        "records": [
+          {
+            "contactId": 7,
+            "phase": 2,
+            "x": 11000,
+            "y": 21000
+          }
+        ]
+      }
+    }
+  ],
+  "fragmentedTouch": {
+    "name": "ten-touch-down-in-64-byte-frames",
+    "maxFrameBytes": 64,
+    "frames": [
+      "41580103003201100001000200000008000000010000000000000fa00100010003e807d000020007d00fa00003000bb817700004000fa01f400005001388f984",
+      "415801030025011000010102271000060017702ee00007001b5836b00008001f403e8000090023284650000a0027104e20ab0a"
+    ],
+    "expected": {
+      "streamId": 8,
+      "seqId": 1,
+      "cursor": 4000,
+      "dataBytes": 71,
+      "frameBytes": 115,
+      "inputType": "touch",
+      "records": [
+        {
+          "contactId": 1,
+          "phase": 0,
+          "x": 1000,
+          "y": 2000
+        },
+        {
+          "contactId": 2,
+          "phase": 0,
+          "x": 2000,
+          "y": 4000
+        },
+        {
+          "contactId": 3,
+          "phase": 0,
+          "x": 3000,
+          "y": 6000
+        },
+        {
+          "contactId": 4,
+          "phase": 0,
+          "x": 4000,
+          "y": 8000
+        },
+        {
+          "contactId": 5,
+          "phase": 0,
+          "x": 5000,
+          "y": 10000
+        },
+        {
+          "contactId": 6,
+          "phase": 0,
+          "x": 6000,
+          "y": 12000
+        },
+        {
+          "contactId": 7,
+          "phase": 0,
+          "x": 7000,
+          "y": 14000
+        },
+        {
+          "contactId": 8,
+          "phase": 0,
+          "x": 8000,
+          "y": 16000
+        },
+        {
+          "contactId": 9,
+          "phase": 0,
+          "x": 9000,
+          "y": 18000
+        },
+        {
+          "contactId": 10,
+          "phase": 0,
+          "x": 10000,
+          "y": 20000
+        }
+      ]
+    }
+  },
+  "wire": {
+    "format": "input-sample-v1",
+    "byteOrder": "big-endian",
+    "streamHeaderBytes": 16,
+    "typeBytes": 1,
+    "maxDataBytes": 4096,
+    "inputTypes": {
+      "touch": 1,
+      "mouse": 2
+    },
+    "touch": {
+      "recordBytes": 7,
+      "maxContacts": 256,
+      "sampling": "complete",
+      "phases": {
+        "down": 0,
+        "move": 1,
+        "up": 2,
+        "cancel": 3
+      },
+      "fields": [
+        {
+          "name": "contactId",
+          "offset": 0,
+          "bytes": 2,
+          "type": "uint16"
+        },
+        {
+          "name": "phase",
+          "offset": 2,
+          "bytes": 1,
+          "type": "uint8"
+        },
+        {
+          "name": "x",
+          "offset": 3,
+          "bytes": 2,
+          "type": "uint16"
+        },
+        {
+          "name": "y",
+          "offset": 5,
+          "bytes": 2,
+          "type": "uint16"
+        }
+      ]
+    },
+    "mouse": {
+      "buttons": {
+        "left": 1,
+        "right": 2,
+        "middle": 4,
+        "back": 8,
+        "forward": 16
+      },
+      "modifiers": {
+        "shift": 1,
+        "ctrl": 2,
+        "alt": 4,
+        "meta": 8
+      },
+      "wheelUnits": {
+        "detent120": 0,
+        "regionQ16_16": 1
+      },
+      "wheelPhases": {
+        "none": 0,
+        "began": 1,
+        "changed": 2,
+        "ended": 3,
+        "cancelled": 4
+      },
+      "records": [
+        {
+          "name": "move",
+          "kind": 0,
+          "bytes": 11,
+          "fields": [
+            {
+              "name": "eventKind",
+              "offset": 0,
+              "bytes": 1,
+              "type": "uint8"
+            },
+            {
+              "name": "modifiers",
+              "offset": 1,
+              "bytes": 2,
+              "type": "uint16"
+            },
+            {
+              "name": "buttons",
+              "offset": 3,
+              "bytes": 4,
+              "type": "uint32"
+            },
+            {
+              "name": "x",
+              "offset": 7,
+              "bytes": 2,
+              "type": "uint16"
+            },
+            {
+              "name": "y",
+              "offset": 9,
+              "bytes": 2,
+              "type": "uint16"
+            }
+          ]
+        },
+        {
+          "name": "buttons",
+          "kind": 1,
+          "bytes": 11,
+          "fields": [
+            {
+              "name": "eventKind",
+              "offset": 0,
+              "bytes": 1,
+              "type": "uint8"
+            },
+            {
+              "name": "modifiers",
+              "offset": 1,
+              "bytes": 2,
+              "type": "uint16"
+            },
+            {
+              "name": "buttons",
+              "offset": 3,
+              "bytes": 4,
+              "type": "uint32"
+            },
+            {
+              "name": "x",
+              "offset": 7,
+              "bytes": 2,
+              "type": "uint16"
+            },
+            {
+              "name": "y",
+              "offset": 9,
+              "bytes": 2,
+              "type": "uint16"
+            }
+          ]
+        },
+        {
+          "name": "wheel",
+          "kind": 2,
+          "bytes": 21,
+          "fields": [
+            {
+              "name": "eventKind",
+              "offset": 0,
+              "bytes": 1,
+              "type": "uint8"
+            },
+            {
+              "name": "modifiers",
+              "offset": 1,
+              "bytes": 2,
+              "type": "uint16"
+            },
+            {
+              "name": "buttons",
+              "offset": 3,
+              "bytes": 4,
+              "type": "uint32"
+            },
+            {
+              "name": "x",
+              "offset": 7,
+              "bytes": 2,
+              "type": "uint16"
+            },
+            {
+              "name": "y",
+              "offset": 9,
+              "bytes": 2,
+              "type": "uint16"
+            },
+            {
+              "name": "wheelUnit",
+              "offset": 11,
+              "bytes": 1,
+              "type": "uint8"
+            },
+            {
+              "name": "wheelPhase",
+              "offset": 12,
+              "bytes": 1,
+              "type": "uint8"
+            },
+            {
+              "name": "wheelX",
+              "offset": 13,
+              "bytes": 4,
+              "type": "int32"
+            },
+            {
+              "name": "wheelY",
+              "offset": 17,
+              "bytes": 4,
+              "type": "int32"
+            }
+          ]
+        },
+        {
+          "name": "cancel",
+          "kind": 3,
+          "bytes": 1,
+          "fields": [
+            {
+              "name": "eventKind",
+              "offset": 0,
+              "bytes": 1,
+              "type": "uint8"
+            }
+          ]
+        },
+        {
+          "name": "modifiers",
+          "kind": 4,
+          "bytes": 3,
+          "fields": [
+            {
+              "name": "eventKind",
+              "offset": 0,
+              "bytes": 1,
+              "type": "uint8"
+            },
+            {
+              "name": "modifiers",
+              "offset": 1,
+              "bytes": 2,
+              "type": "uint16"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

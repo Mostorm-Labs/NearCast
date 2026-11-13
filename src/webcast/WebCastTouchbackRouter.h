@@ -2,6 +2,7 @@
 #include "presentation/PresentationControl.h"
 #include "webcast/TouchbackCodec.h"
 #include "webcast/WebCastSignaling.h"
+#include "webcast/WebCastSourceInfo.h"
 #include <map>
 #include <set>
 namespace nearcast::webcast {
@@ -13,7 +14,8 @@ struct TouchbackBinding {
     bool sourceReady=false,transportReady=false,enabled=false;
     bool sourceChanged=false;
     std::string sourceUnavailableReason;
-    bool desktopSource=true; // Legacy sources are still gated by proven native geometry.
+    bool desktopSource=false; // Full-screen native client, including Android.
+    Json sourceInfo=UnknownWebCastSource();
     std::uint32_t streamId=0,nextOutgoingSequence=1;
     std::size_t maxDataBytes=4096,maxContacts=32;
     axent::input::Limits limits;

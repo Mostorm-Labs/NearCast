@@ -20,7 +20,7 @@ void CheckTouchbackMasterPeer(){
         for(const auto& bytes:binary)endpoint.consume(bytes);
         for(const auto& candidate:candidates)incoming("ice-candidate",candidate);
         for(const auto& text:data){const auto j=Json::parse(text);if(j.value("action","")=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);else endpoint.product(j);}
-        if(sender.Open()&&!sourceSent){sender.Send(endpoint.source());sourceSent=true;}
+        if(sender.Open()&&!sourceSent){sender.Send(endpoint.sourceInfo());sender.Send(endpoint.source());sourceSent=true;}
         require(host.Poll(),"hidden master peer polls");
         while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
     };
@@ -64,5 +64,20 @@ void CheckTouchbackMasterPeer(){
     endpoint.rpc(*endpoint.heldOpenResponse);endpoint.heldOpenResponse.reset();endpoint.holdOpenResponse=false;
     wait([&]{return endpoint.activeStream==0;},"late native open success is released after master withdrawal");
     require(!state().at("effectiveEnabled").get<bool>(),"late open cannot restore captured input");
+    const auto mode=rpc.Success("nearcast.getInputMode",{{"target",target}});
+    require(mode.at("supported")==true&&mode.at("source").at("platform")=="windows"&&mode.at("source").at("displaySurface")=="monitor","control console receives source classification independently of permission");
+    auto android=endpoint.sourceInfo();android["data"]["revision"]="2";android["data"]["source"]["platform"]="android";android["data"]["source"]["clientKind"]="mobile";
+    sender.Send(android);
+    wait([&]{const auto value=rpc.Success("nearcast.getInputMode",{{"target",target}});return value.at("supported")==true&&value.at("source").at("platform")=="android";},"Android native client is an eligible full-screen route over real WebRTC");
+    rpc.Success("nearcast.setTouchbackMaster",{{"enabled",true},{"commandId","source-master-on"}});
+    endpoint.requestControl(true);wait([&]{return endpoint.activeStream!=0;},"source change fixture opens input");
+    wait([&]{return state().at("lifecycleState")=="active";},"source change fixture confirms open on hidden receiver");
+    auto info=android;info["data"]["revision"]="3";info["data"]["source"]["clientKind"]="web";info["data"]["source"]["product"]="webcast";
+    sender.Send(info);
+    wait([&]{return endpoint.activeStream==0&&!state().at("effectiveEnabled").get<bool>();},"web reclassification immediately stops samples and confirms release");
+    require(!rpc.Success("nearcast.getInputMode",{{"target",target}}).at("supported").get<bool>(),"web source remains video-only after release");
+    const auto responseCount=endpoint.productResponses.size();endpoint.requestControl(true);
+    wait([&]{return endpoint.productResponses.size()>responseCount;},"unsupported source receives explicit enable rejection");
+    require(!endpoint.productResponses.back().at("status").at("ok").get<bool>()&&endpoint.activeStream==0,"sender cannot bypass classification with an enable RPC");
     host.Stop();std::cout<<"Real WebRTC sender initiation, master rejection, owned release and late-open fencing passed\n";
 }

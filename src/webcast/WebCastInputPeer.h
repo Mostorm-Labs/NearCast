@@ -13,6 +13,7 @@ public:
     bool Start(std::uint64_t nowMs,std::uint32_t randomSeed);
     bool Present(const nearcast::presentation::PresentationControlTarget&);
     bool Source(const Json& descriptor);
+    bool SourceInfo(const Json&);
     bool RequestConsent(const nearcast::presentation::PresentationControlTarget&,const std::string& requestId,bool cancel=false);
     bool Receive(const std::vector<std::uint8_t>&,std::uint64_t nowMs);
     void Tick(std::uint64_t nowMs);
@@ -28,6 +29,7 @@ private:
     axent::control::FramedClient client_;
     WebCastTouchbackRouter router_;
     Json source_;
+    Json sourceInfo_=UnknownWebCastSource();
     std::map<std::uint32_t,Pending> pending_;
     std::uint64_t now_=0,nextQuery_=0;
     std::uint32_t nextRequest_=0;

@@ -37,6 +37,7 @@ public:
     bool SetTouchbackEnabled(const presentation::PresentationControlTarget&, bool enabled,nearcast::ui::TouchbackInputMode mode=nearcast::ui::TouchbackInputMode::Native);
     std::optional<UnifiedInputSnapshot> InputSnapshot(const presentation::PresentationControlTarget&) const;
     bool SupportsDesktopTouchback(const presentation::PresentationControlTarget&) const;
+    bool SupportsInputMode(const presentation::PresentationControlTarget&,nearcast::ui::TouchbackInputMode) const;
     bool SendTouch(const nearcast::ui::PresentationTouchSample&);
 private:
     struct Impl;

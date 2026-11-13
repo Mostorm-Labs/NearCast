@@ -1,6 +1,7 @@
 export interface GestureSettings {rightClick:'two-finger-tap'|'long-press'|'both';rightHoldMs:number;scrollDirection:'follow-finger'|'reverse';feedback:boolean;}
 export const defaultGestureSettings:Readonly<GestureSettings>;
 export function parseGestureSettings(value:unknown):GestureSettings|null;
+export function sourceSummary(source:unknown):string;
 export interface TouchbackContext {
   surface?: 'receiver'|'controller'; capability?: unknown; synchronized?: boolean;
   busy?: boolean; canSetEnabled?: boolean; canSetResolution?: boolean; canSetInputMode?: boolean; inputModeKnown?: boolean; feedback?: string;

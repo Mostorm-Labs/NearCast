@@ -1,4 +1,5 @@
 #include "sources/UnifiedHidReceiverHost.h"
+#include "sources/Na20TouchbackPolicy.h"
 #include "axent/testing/input_endpoint_fixture.hpp"
 #include "media/gstreamer/GStreamerRuntime.h"
 #include <chrono>
@@ -9,6 +10,23 @@
 using namespace nearcast;
 namespace {
 void require(bool value,const char* message){if(!value)throw std::runtime_error(message);}
+void deviceIdentityPolicy(){
+    axent::TransportDescriptor descriptor;descriptor.kind=axent::TransportKind::Hid;descriptor.id="hid:0581:2582:NA20-VID-PID-FIXTURE";
+    descriptor.vendor_id=0x0581;descriptor.product_id=0x2582;descriptor.online=true;
+    auto device=axent::AxtpAdapter::snapshot_from_descriptor(descriptor);
+    for(const auto* model:{"NA20","NX20","Wireless transceiver NX20 ","unrelated label",""}){
+        device.identity.model=model;require(sources::IsNa20DesktopInputDevice(device),"matching physical VID/PID is independent of product name");
+    }
+    device.identity.model="NA20";
+    for(const auto* id:{"hid:0581:2583:fixture","hid:0582:2582:fixture","hid:0581:25820:fixture","hid:581:2582:fixture","hid:0581:25gg:fixture","hid:0581:2582extra","hid:0581:2582:","axtp:0581:2582:fixture",""}){
+        device.id=id;require(!sources::IsNa20DesktopInputDevice(device),"wrong or malformed VID/PID cannot pass with a matching product name");
+    }
+    device.id="hid:0581:2582";require(sources::IsNa20DesktopInputDevice(device),"physical identity without serial remains eligible");
+    device.id=descriptor.id;device.connection.online=false;
+    require(!sources::IsNa20DesktopInputDevice(device),"offline descriptor cannot grant source eligibility");
+    device.connection.online=true;device.adapter="mock";require(!sources::IsNa20DesktopInputDevice(device),"non-AXTP descriptor cannot grant source eligibility");
+    device.adapter="axtp";device.connection.transport="tcp";require(!sources::IsNa20DesktopInputDevice(device),"non-HID descriptor cannot grant source eligibility");
+}
 template<class Predicate> void wait(Predicate condition,const char* message){
     const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
     while(std::chrono::steady_clock::now()<until){if(condition())return;std::this_thread::sleep_for(std::chrono::milliseconds(5));}
@@ -140,6 +158,8 @@ void defaultNa20Policy(){
     require(first->capability.source_binding_id.rfind("na20-default-",0)==0&&first->capability.input_types==std::vector{axent::input::Type::Touch}&&
         first->capability.limits.max_contacts==10&&!first->capability.limits.allow_mouse,"default is bounded Touch only");
     require(hid.InputSnapshot(firstTarget)->state==sources::UnifiedInputState::Preparing&&endpoint.opens()==0,"default capability does not enable local gate");
+    require(hid.SupportsInputMode(firstTarget,ui::TouchbackInputMode::Native)&&!hid.SupportsInputMode(firstTarget,ui::TouchbackInputMode::TouchToMouse),"Touch-only NA20 cannot offer gesture Mouse conversion");
+    require(!hid.SetTouchbackEnabled(firstTarget,true,ui::TouchbackInputMode::TouchToMouse)&&endpoint.opens()==0&&hid.InputSnapshot(firstTarget)->diagnosticReason=="INPUT_MODE_UNSUPPORTED","unsupported gesture mode fails before an endpoint open and preserves its reason");
     require(hid.SetTouchbackEnabled(firstTarget,true)&&endpoint.opens()==1&&endpoint.physical_opens()==1,"real same-session open still required");
     const auto firstStream=hid.InputSnapshot(firstTarget)->streamId;
     ui::PresentationTouchSample sample{firstTarget,1000,{{firstTarget,ui::PresentationTouchPhase::Down,1,.5,.5}}};
@@ -150,6 +170,8 @@ void defaultNa20Policy(){
     descriptor.key.generation=2;publish(axent::MediaStreamEventKind::Opened);video();
     wait([&]{return runtime->SessionSnapshot(projection.presentationSession)->model.videoTrackGeneration==2&&!runtime->Snapshot().presentedSessions.empty();},"replacement media presents");
     hid.Poll();require(!host.input_source(projection.axentSessionId)&&endpoint.opens()==1,"unreleased old owner blocks replacement default");
+    const auto blocked=hid.InputSnapshot(target());
+    require(blocked&&blocked->state==sources::UnifiedInputState::Blocked&&blocked->streamId==0&&blocked->diagnosticReason=="INPUT_PREVIOUS_CONTEXT_CLEANUP_PENDING","new presentation exposes old physical cleanup blocker instead of reporting missing source");
     endpoint.release_ready(true);
     wait([&]{hid.Poll();return host.input_source(projection.axentSessionId).has_value();},"release retry permits fresh default binding");
     const auto second=host.input_source(projection.axentSessionId);const auto secondTarget=target();
@@ -166,5 +188,5 @@ int main(){try{
     config.runtimeBinDirectory=root+"/bin";config.pluginPath=config.pluginSystemPath=root+"/lib/gstreamer-1.0";
     config.pluginScanner=root+"/libexec/gstreamer-1.0/gst-plugin-scanner.exe";
     require(media::gstreamer::ConfigureGStreamerRuntime(config),"bootstrap Gst");
-    run();defaultNa20Policy();std::cout<<"HID product input: device report and default NA20 policy, same-session Touch, source replacement and cleanup passed (simulated endpoint)\n";return 0;
+    deviceIdentityPolicy();run();defaultNa20Policy();std::cout<<"HID product input: physical VID/PID, device report and default NA20 policy, same-session Touch, source replacement and cleanup passed (simulated endpoint)\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

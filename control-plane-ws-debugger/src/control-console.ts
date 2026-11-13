@@ -24,7 +24,7 @@ export class ControlConsole {
   private legacyMessage = "";
   private legacyMethod = "";
   private nameDirty = false;
-  private inputModes=new Map<string,{inputMode:string;revision:string;gestureSettings?:JsonObject}>();
+  private inputModes=new Map<string,{inputMode:string;revision:string;gestureSettings?:JsonObject;gestureControlSupported?:boolean;supported?:boolean;source?:JsonObject}>();
   private modeQueries=new Map<number,{key:string;revision:string}>();
   private nextModeQuery=0;
   private touchbackPanel: TouchbackPanel;
@@ -123,7 +123,7 @@ export class ControlConsole {
   }
   acceptLegacyResponse(id:number,ok:boolean,result?:JsonObject,statusCode?:number){
     const query=this.modeQueries.get(id);
-    if(query){this.modeQueries.delete(id);const mode=ok&&(result?.inputMode==="native"||result?.inputMode==="touch-to-mouse")?String(result.inputMode):"unknown";this.inputModes.set(query.key,{inputMode:mode,revision:query.revision,gestureSettings:parseGestureSettings(result?.gestureSettings)?result?.gestureSettings as JsonObject:undefined});if(this.state)this.update(this.state);return;}
+    if(query){this.modeQueries.delete(id);const mode=ok&&(result?.inputMode==="native"||result?.inputMode==="touch-to-mouse")?String(result.inputMode):"unknown";this.inputModes.set(query.key,{inputMode:mode,revision:query.revision,gestureSettings:parseGestureSettings(result?.gestureSettings)?result?.gestureSettings as JsonObject:undefined,gestureControlSupported:result?.gestureControlSupported!==false,supported:result?.supported===true,source:object(result?.source)??undefined});if(this.state)this.update(this.state);return;}
     if(this.legacyPending!==id)return;
     if(this.legacyMethod==="nearcast.setInputMode")this.inputModes.clear();
     if(result?.reason==="UNKNOWN_OUTCOME"||statusCode===0x0006||statusCode===0x003e){this.requestTimedOut(id);return;}
@@ -291,7 +291,7 @@ export class ControlConsole {
       }
       const mode=cached?.revision===revision?cached.inputMode:undefined;
       const source=Array.isArray(snapshot?.sessions)?snapshot.sessions.map(object).find(s=>object(s?.session)?.id===session?.id&&object(s?.session)?.generation===session?.generation):undefined;
-      return {key:choice.key,title:`Slot ${Number(choice.target.slotId)+1} · ${source?.protocol==="hid"?"NearCast":"WebCast"}`,target:choice.target,state:state?{...state,inputMode:mode,gestureSettings:cached?.gestureSettings}:state,
+      return {key:choice.key,title:`Slot ${Number(choice.target.slotId)+1} · ${source?.protocol==="hid"?"NearCast":"WebCast"}`,target:choice.target,state:state?{...state,inputMode:mode,gestureSettings:cached?.gestureSettings,gestureControlSupported:cached?.gestureControlSupported,supported:cached?.supported??false,source:cached?.source}:state,
         context:{inputModeKnown:mode==="native"||mode==="touch-to-mouse"}};
     }):[];
     this.touchbackPanel.update(entries,{surface:"controller",capability:touchCapability,synchronized:fresh,busy:!!this.busyCommand||!!this.legacyPending,

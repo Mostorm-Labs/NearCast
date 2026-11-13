@@ -1,7 +1,7 @@
 #include "sources/UnifiedHidReceiverHost.h"
 #include "sources/AxentInputProducer.h"
+#include "sources/Na20TouchbackPolicy.h"
 #include <algorithm>
-#include <cctype>
 #include <set>
 #include <tuple>
 #include <objbase.h>
@@ -258,8 +258,27 @@ std::optional<UnifiedInputSnapshot> UnifiedHidReceiverHost::InputSnapshot(
     const presentation::PresentationControlTarget& target) const
 {
     const auto found = impl_->inputRoutes.find(Impl::Key(target));
-    if (found == impl_->inputRoutes.end() || found->second.owner->State() == UnifiedInputState::Retired) return {};
-    return found->second.owner->Snapshot();
+    if(found!=impl_->inputRoutes.end()&&found->second.owner->State()!=UnifiedInputState::Retired)return found->second.owner->Snapshot();
+    // Preserve blocked cleanup diagnostics across presentation replacement on
+    // the same physical session. The new target must never address/send the
+    // previous owner's input or report that it is merely missing a source.
+    if(impl_->provider)for(const auto& projection:impl_->provider->Snapshot().projections)if(projection.presentationSession==target.session){
+        for(const auto& route:impl_->inputRoutes)if(route.second.source.capability.authenticated_session==projection.axentSessionId){
+            const auto previous=route.second.owner->Snapshot();
+            if(previous.state==UnifiedInputState::Blocked||previous.state==UnifiedInputState::Closing){
+                auto blocked=previous;blocked.state=UnifiedInputState::Blocked;blocked.streamId=0;blocked.inputTypes.clear();
+                blocked.diagnosticReason="INPUT_PREVIOUS_CONTEXT_CLEANUP_PENDING";return blocked;
+            }
+        }
+    }
+    return {};
+}
+bool UnifiedHidReceiverHost::SupportsInputMode(const presentation::PresentationControlTarget& target,ui::TouchbackInputMode mode)const{
+    const auto found=impl_->inputRoutes.find(Impl::Key(target));if(found==impl_->inputRoutes.end())return false;
+    const auto& cap=found->second.source.capability;
+    if(mode==ui::TouchbackInputMode::Native)return !cap.input_types.empty();
+    return std::find(cap.input_types.begin(),cap.input_types.end(),axent::input::Type::Mouse)!=cap.input_types.end()&&
+        cap.limits.allow_mouse&&(cap.limits.buttons_mask&3)==3&&cap.limits.allow_detent_wheel&&cap.limits.max_data_bytes>=22;
 }
 
 bool UnifiedHidReceiverHost::SendTouch(const nearcast::ui::PresentationTouchSample& sample)
@@ -270,11 +289,8 @@ bool UnifiedHidReceiverHost::SendTouch(const nearcast::ui::PresentationTouchSamp
 bool UnifiedHidReceiverHost::SupportsDesktopTouchback(const presentation::PresentationControlTarget& target)const{
     if(!impl_->provider)return false;
     for(const auto& projection:impl_->provider->Snapshot().projections)if(projection.presentationSession==target.session){
-        for(const auto& entry:impl_->inventory.contexts())if(entry.first==projection.inventoryKey){
-            auto model=entry.second.snapshot.identity.model;
-            std::transform(model.begin(),model.end(),model.begin(),[](unsigned char c){return static_cast<char>(std::toupper(c));});
-            return model.find("NA20")!=std::string::npos;
-        }
+        for(const auto& entry:impl_->inventory.contexts())if(entry.first==projection.inventoryKey)
+            return entry.second.online&&entry.second.eligible&&!entry.second.ambiguous&&IsNa20DesktopInputDevice(entry.second.snapshot);
     }
     return false;
 }

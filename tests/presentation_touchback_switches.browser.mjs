@@ -12,6 +12,9 @@ try{
   const target={sessionId:'switch-fixture',sessionGeneration:'1',slotId:0,bindingGeneration:'1',lifecycleGeneration:'1'};
   const frame={type:'frame',rows:[{target,enabled:false,effective:false,visible:true,interactive:true,toolbar:{x:1190,y:300,width:56,height:104},inputControl:{visible:true,enabled:false,supported:true,masterEnabled:true,tone:'neutral',bounds:{x:1190,y:90,width:44,height:44}}}],window:{visible:true,bounds:{x:0,y:0,width:1280,height:56}},touchback:{masterEnabled:true,available:true,targets:[{target,protocol:'webcast',supported:true,receiverOptIn:false,controllerRequested:false,lifecycleState:'inactive',acceptedInputTypes:[]}],capability:{inputTypes:['touch','mouse'],formats:['input-sample-v1'],protocols:['webcast','hid']}},meeting:{supported:false,section:'input',menuOpen:true}};
   await page.evaluate(frame=>deliver(frame),frame);
+  frame.touchback.targets[0].source={platform:'windows',clientKind:'desktop',product:'nearhub-cast',displaySurface:'monitor'};
+  await page.evaluate(frame=>deliver(frame),frame);
+  assert.equal(await page.locator('.touchback-source').textContent(),'Windows · 桌面客户端 · 整个屏幕');
   await page.locator('#input-master').click();
   const master=await page.evaluate(()=>requests.find(m=>m.type==='touchback-master'));assert.equal(master.enabled,false);
   await page.evaluate(requestId=>deliver({type:'ack',requestId,accepted:true}),master.requestId);
@@ -26,5 +29,9 @@ try{
   await page.evaluate(requestId=>deliver({type:'ack',requestId,accepted:true}),await page.evaluate(()=>requests.findLast(m=>m.type==='touchback-opt-in').requestId));
   frame.rows[0].inputControl.enabled=false;frame.rows[0].inputControl.supported=false;frame.rows[0].inputControl.tone='neutral';await page.evaluate(frame=>deliver(frame),frame);
   const count=await page.evaluate(()=>requests.filter(m=>m.type==='touchback-opt-in').length);await page.locator('.source-input-toggle').click();assert.equal(await page.evaluate(()=>requests.filter(m=>m.type==='touchback-opt-in').length),count);assert.match(await page.evaluate(()=>requests.findLast(m=>m.type==='touchback-notice').message),/NA20/);
+  frame.window.visible=true;frame.touchback.targets[0].protocol='hid';frame.touchback.targets[0].gestureControlSupported=false;await page.evaluate(frame=>deliver(frame),frame);
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-input-mode] option[value="touch-to-mouse"]')?.disabled===true);
+  assert.equal(await page.locator('[data-touchback-input-mode] option[value="touch-to-mouse"]').evaluate(option=>option.disabled),true,'Touch-only NA20 cannot select gesture conversion');
+  assert.match(await page.locator('.touchback-mode-description').textContent(),/原生 Touch/);
   assert.deepEqual(errors,[]);console.log('PASS: product page master switch, per-source enable/stop, active color, hidden titlebar and unsupported-source toast requests');
 }finally{await browser.close();}

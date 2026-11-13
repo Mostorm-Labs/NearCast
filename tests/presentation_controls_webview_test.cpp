@@ -1199,6 +1199,7 @@ void touchbackModeHost(){
     SetWindowPos(parent,nullptr,100,100,1000,700,SWP_NOZORDER|SWP_NOACTIVATE);
     nearcast::presentation::PresentationControlTarget target{{"touch-fixture",1},0,1,1};
     ControlsFrame frame;frame.regions={{target,{0,0,0,1280,720},false,false}};frame.regions[0].protocol="webcast";
+    frame.regions[0].desktopSource=true;frame.regions[0].touchbackSupported=true;
     host.Update(frame);check(host.RaiseWindow(),"owned touchback fixture raised");activateOwnedFixture(parent);
     struct RestoreInput {POINT cursor{};RestoreInput(){GetCursorPos(&cursor);}~RestoreInput(){INPUT up{};up.type=INPUT_MOUSE;up.mi.dwFlags=MOUSEEVENTF_LEFTUP;SendInput(1,&up,sizeof(up));SetCursorPos(cursor.x,cursor.y);}} restore;
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"native touch fixture available");

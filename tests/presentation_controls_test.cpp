@@ -138,6 +138,8 @@ int main() {
         }
         ControlsFrame touchFrame;touchFrame.regions={{a,{0,0,0,640,720},false,false},{b,{1,640,0,640,720},false,false}};
         touchFrame.regions[0].protocol="webcast";touchFrame.regions[1].protocol="airplay";
+        check(!SupportsTouchbackSource(touchFrame.regions[0]),"unclassified WebCast is video-only");
+        touchFrame.regions[0].desktopSource=true;touchFrame.regions[0].touchbackSupported=true;
         PresentationTouchbackInput input;input.Update(touchFrame,1280,720);
         std::uint64_t sampleId=0;
         const auto pointer=[&](PresentationTouchPhase phase,std::uint32_t id,double x,double y){++sampleId;input.Sample(sampleId,sampleId*1000,{{id,phase,x,y}});};
@@ -160,7 +162,7 @@ int main() {
         pointer(PresentationTouchPhase::Move,1,320,360);check(input.TakeSamples().empty(),"rebind requires a fresh Down");
         pointer(PresentationTouchPhase::Down,1,320,360);input.TakeSamples();input.Update(touchFrame,2560,1440);samples=input.TakeSamples();
         check(samples.size()==1&&samples[0].contacts[0].phase==PresentationTouchPhase::Cancel,"physical resize cancels the old coordinate projection");
-        touchFrame.regions[1].protocol="webcast";input.Update(touchFrame,1280,720);
+        touchFrame.regions[1].protocol="webcast";touchFrame.regions[1].desktopSource=true;touchFrame.regions[1].touchbackSupported=true;input.Update(touchFrame,1280,720);
         ++sampleId;input.Sample(sampleId,sampleId*1000,{{1,PresentationTouchPhase::Down,320,360},{2,PresentationTouchPhase::Down,960,360}});samples=input.TakeSamples();
         check(samples.size()==2&&samples[0].target==touchFrame.regions[0].target&&samples[1].target==b,"one OS sample splits only at different presentation targets");
         input.SetEnabled(false);samples=input.TakeSamples();check(samples.size()==2,"disable releases both targets");
@@ -187,8 +189,10 @@ int main() {
         samples=input.TakeSamples();check(!input.Enabled()&&samples.size()<=65&&!samples.empty()&&samples.back().contacts[0].phase==PresentationTouchPhase::Cancel,"queue pressure disables input while preserving terminal Cancel");
         touchFrame.regions[0].protocol="airplay";touchFrame.regions[1].geometry.visible=false;input.Update(touchFrame,1280,720);
         check(!input.Available()&&!input.SetEnabled(true),"no visible WebCast means input cannot be enabled");
-        touchFrame.regions[0].protocol="hid";input.Update(touchFrame,1280,720);
+        touchFrame.regions[0].protocol="hid";touchFrame.regions[0].touchbackSupported=false;input.Update(touchFrame,1280,720);
         check(!input.Available()&&!input.SetTargetEnabled(touchFrame.regions[0].target,true),"HID without authenticated input capability cannot capture Touch");
+        touchFrame.regions[0].touchbackSourceSupported=true;input.Update(touchFrame,1280,720);
+        check(SupportsTouchbackSource(touchFrame.regions[0])&&!input.Available()&&!input.SetTargetEnabled(touchFrame.regions[0].target,true),"supported NA20 awaiting input context must not be mislabeled as unsupported or capture input");
         touchFrame.regions[0].touchbackSupported=true;input.Update(touchFrame,1280,720);
         check(input.SetTargetEnabled(touchFrame.regions[0].target,true,2),"authenticated HID target arms the common sampler");
         pointer(PresentationTouchPhase::Down,23,320,360);samples=input.TakeSamples();
@@ -198,6 +202,7 @@ int main() {
         input.SetInputActive(true);pointer(PresentationTouchPhase::Down,24,320,360);input.TakeSamples();
         touchFrame.regions[0].touchbackSupported=false;input.Update(touchFrame,1280,720);samples=input.TakeSamples();
         check(!input.TargetArmed(touchFrame.regions[0].target)&&samples.size()==1&&samples.front().contacts.front().phase==PresentationTouchPhase::Cancel,"HID capability withdrawal cancels capture before dropping readiness");
+        check(SupportsTouchbackSource(touchFrame.regions[0]),"native readiness withdrawal does not change the NA20 source category");
         std::cout<<"Presentation controls geometry, reveal, expiry and bridge tests passed\n";
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; }
 }

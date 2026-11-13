@@ -28,7 +28,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
         for(const auto& bytes:binary)endpoint.consume(bytes);
         for(const auto& candidate:candidates)incoming("ice-candidate",candidate);
         for(const auto& text:data){const auto j=Json::parse(text);if(j.value("action","")=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);else endpoint.product(j);}
-        if(sender.Open()&&!sourceSent){sender.Send(endpoint.source());sourceSent=true;}
+        if(sender.Open()&&!sourceSent){sender.Send(endpoint.sourceInfo());sender.Send(endpoint.source());sourceSent=true;}
         require(host.Poll(),"window pause owner polls");
         while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
     };

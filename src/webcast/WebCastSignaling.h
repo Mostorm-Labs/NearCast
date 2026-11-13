@@ -13,7 +13,7 @@ struct PeerKey {
     std::uint64_t generation = 0;
     bool operator==(const PeerKey& other) const { return id == other.id && generation == other.generation; }
 };
-enum class EffectKind { SocketSend, DataSend, BinaryDataSend, PeerOpened, PeerClosed, RemoteSignal, ShareState, ControlMessage, CodeChanged, Restored, Fault };
+enum class EffectKind { SocketSend, DataSend, BinaryDataSend, PeerOpened, PeerClosed, RemoteSignal, ShareState, SourceInfo, ControlMessage, CodeChanged, Restored, Fault };
 struct Effect {
     EffectKind kind;
     PeerKey peer;
@@ -51,8 +51,10 @@ public:
     std::string PrivatePairCode() const;
     std::string PrivateReconnectionToken() const;
     std::vector<PeerKey> Peers() const;
+    Json SourceInfo(const PeerKey&) const;
 private:
-    struct Peer { PeerKey key; bool channelOpen = false; bool shareKnown=false,sharing=false; std::uint64_t shareRevision=0; };
+    struct Peer { PeerKey key; bool channelOpen = false; bool shareKnown=false,sharing=false; std::uint64_t shareRevision=0;
+        bool sourceKnown=false;std::uint64_t sourceRevision=0;Json source; };
     Peer* Find(const PeerKey&);
     Effects ApplyShareState(Peer&,const Json&);
     Effects SignalShareState(Peer&,const std::string&,const Json&);

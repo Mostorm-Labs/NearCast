@@ -12,6 +12,15 @@ inline const char* LocalWebCastSenderPage(){return u8R"html(<!doctype html>
 (()=>{'use strict';
 const $=id=>document.getElementById(id),status=text=>{$('status').textContent=text;};
 let ws,pc,dc,stream,room,user,host,token='',closed=true,epoch=0,retry,chain=Promise.resolve(),ice=[];
+let sourceRevision=0n,sourceKey='';
+const platform=()=>{const p=navigator.userAgentData?.platform??navigator.platform??'',a=navigator.userAgent??'';return /Android/i.test(a)?'android':/iPhone|iPad|iPod/i.test(a)||(/Mac/i.test(p)&&navigator.maxTouchPoints>1)?'ios':/Win/i.test(p)?'windows':/Mac/i.test(p)?'macos':/Linux/i.test(p)?'linux':'unknown';};
+function publishSource(){
+ if(dc?.readyState!=='open'||!room||!user||!host)return;
+ const surface=stream?.getVideoTracks()[0]?.getSettings?.().displaySurface;
+ const source={platform:platform(),clientKind:'web',product:'webcast',displaySurface:['monitor','window','browser'].includes(surface)?surface:'unknown'},key=JSON.stringify(source);
+ if(key!==sourceKey){sourceKey=key;sourceRevision++;}
+ dc.send(JSON.stringify({action:'nearcast-source',data:{version:1,roomId:room,senderUserId:user,receiverUserId:host,revision:String(sourceRevision),source}}));
+}
 const send=m=>{if(ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify(m));};
 const context=()=>({roomId:room,userId:user,hostUserId:host,targetId:host});
 const signal=(type,payload)=>{if(dc?.readyState==='open')dc.send(JSON.stringify({action:'webrtc-signal',data:{type,payload}}));else send({type,...context(),[type==='ice-candidate'?'candidate':type]:payload});};
@@ -22,12 +31,13 @@ async function apply(type,payload){
  if(type==='answer'){await active.setRemoteDescription(payload);if(closed||tag!==epoch||pc!==active)return;for(const c of ice.splice(0))await active.addIceCandidate(c);}
  else if(type==='ice-candidate'){if(active.remoteDescription)await active.addIceCandidate(payload);else if(ice.length<128)ice.push(payload);}
 }
-function stopShare(){const active=stream;stream=null;if(active)for(const t of active.getTracks())t.stop();if(pc)for(const t of pc.getTransceivers())if(t.sender.track)pc.removeTrack(t.sender);$('preview').srcObject=null;$('preview').hidden=true;$('stop').disabled=true;}
+function stopShare(){const active=stream;stream=null;if(!closed)publishSource();if(active)for(const t of active.getTracks())t.stop();if(pc)for(const t of pc.getTransceivers())if(t.sender.track)pc.removeTrack(t.sender);$('preview').srcObject=null;$('preview').hidden=true;$('stop').disabled=true;}
 function disconnect(){closed=true;epoch++;clearTimeout(retry);send({type:'leave',...context()});stopShare();if(dc)dc.close();if(pc)pc.close();if(ws)ws.close();ws=pc=dc=null;room=user=host=undefined;token='';ice=[];chain=Promise.resolve();$('share').disabled=$('disconnect').disabled=true;$('connect').disabled=false;status('已断开连接');}
 function peer(){
  const active=pc=new RTCPeerConnection({iceServers:[]});dc=pc.createDataChannel('control');
  pc.onicecandidate=e=>{if(!closed&&pc===active&&e.candidate)signal('ice-candidate',e.candidate.toJSON());};
- dc.onopen=()=>{if(closed||pc!==active)return;$('share').disabled=false;status('已连接，请选择要分享的屏幕或窗口');};
+ sourceRevision=0n;sourceKey='';
+ dc.onopen=()=>{if(closed||pc!==active)return;publishSource();$('share').disabled=false;status('已连接，请选择要分享的屏幕或窗口');};
  dc.onclose=()=>{if(!closed&&pc===active){stopShare();$('share').disabled=true;status('投屏连接已关闭，请重新连接');}};
  dc.onmessage=e=>{if(closed||pc!==active)return;try{const m=JSON.parse(e.data);if(m.action==='leave'){disconnect();status('接收端已结束本路投屏');}else if(m.action==='webrtc-signal')ordered(()=>apply(m.data.type,m.data.payload));}catch{status('收到无效控制消息');}};
  pc.onconnectionstatechange=()=>{if(pc===active&&pc.connectionState==='failed'){stopShare();$('share').disabled=true;status('投屏连接失败，请重新连接');}};
@@ -60,7 +70,7 @@ $('share').onclick=async()=>{
   // Capture starts only from this user gesture. Reconnect never replays consent.
   captured=await navigator.mediaDevices.getDisplayMedia({video:true,audio:$('audio').checked});
   if(closed||tag!==epoch||!pc){for(const t of captured.getTracks())t.stop();return;}
-  stopShare();stream=captured;replaced=true;
+  stopShare();stream=captured;replaced=true;publishSource();
   for(const track of stream.getTracks())pc.addTrack(track,stream);
   for(const t of pc.getTransceivers())if(t.sender.track){const kind=t.sender.track.kind;const codecs=RTCRtpSender.getCapabilities(kind)?.codecs.filter(c=>c.mimeType.toLowerCase()===(kind==='video'?'video/h264':'audio/opus'))||[];if(!codecs.length||!t.setCodecPreferences)throw new Error('codec');t.setCodecPreferences(codecs);}
   $('preview').srcObject=stream;$('preview').hidden=false;$('stop').disabled=false;

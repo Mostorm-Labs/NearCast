@@ -1,5 +1,8 @@
 # Receiver master policy and sender permission
 
+NA20/NT10 firmware requirements and interoperability examples:
+[NA20_NT10_TOUCHBACK_INTEGRATION.md](NA20_NT10_TOUCHBACK_INTEGRATION.md).
+
 The receiver master switch defaults to enabled for the current process. It does
 not grant any route control. Turning it off immediately disarms local Touch and
 Mouse sampling, discards queued input and closes all route owners. Re-enabling
@@ -25,10 +28,40 @@ target/generation fences and describe each route independently.
 
 ## Supported sources and presentation
 
-Only desktop sharing by the NearHub Cast client and authenticated NA20 HID
+WebCast sender/platform/capture classification uses the independently replayed
+[`nearcast-source` product message](WEBCAST_SOURCE_METADATA.md). Only an explicit
+Windows/macOS `nearhub-cast` desktop client or Android `nearhub-cast` mobile
+native client sharing `monitor` is eligible. Android declares `clientKind=mobile`;
+this reserves receiver protocol support, not an implemented Android input
+provider or hardware acceptance. Web,
+window/tab, missing and unknown declarations remain video-only. The declaration
+does not grant input permission; capability, source binding and open remain
+mandatory. RX and the console show the current platform/client/capture together.
+NA20 + NT10 captures a desktop display by product definition, including extended
+monitors. RX sends source-relative normalized coordinates. NT10/the computer
+input endpoint owns mapping into the actually captured display, never an assumed
+primary monitor. VID/PID does not establish the upstream OS or physical mapping;
+successful input open is still required.
+
+Only full-screen sharing by these NearHub Cast native clients and authenticated NA20 HID
 sources with a usable typed input binding can enable control. Browser window
 sharing and other protocols show a desktop-only explanation. NA20 eligibility
 is derived from the authenticated device inventory, never from input bytes.
+NA20 eligibility uses physical USB `VID=0x0581`, `PID=0x2582` from Axent's
+canonical HID inventory ID, with an online, eligible, unambiguous binding to
+the presented session. USB product strings (including `Wireless transceiver
+NX20`) do not determine support, and matching names cannot authorize other IDs.
+Source eligibility is shown separately from input readiness: a supported NA20
+awaiting its typed source must show its readiness reason, rather than the
+unsupported-protocol explanation. Native capture still requires a proven input
+source and successful stream open.
+The default NA20 compatibility source offers native Touch only. Gesture Control
+requires an explicit Mouse capability with left/right buttons and wheel; it is
+disabled until those capabilities are available. A previous physical session's
+blocked input owner remains visible after presentation replacement as
+`INPUT_PREVIOUS_CONTEXT_CLEANUP_PENDING`, without exposing its stream ID as a
+controllable context for the replacement target. AXTP adapter open failures
+retain their canonical numeric status in diagnostics.
 
 The receiver settings contain the master switch; each picture has its own
 control toggle. Active control is green, preparing is yellow. Failure briefly

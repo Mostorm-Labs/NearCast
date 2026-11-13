@@ -49,6 +49,21 @@ int main() { try {
     offer["userId"]="stranger"; check(s.Receive(epoch,offer.dump()).empty(), "unjoined peer has no signaling authority");
     offer["userId"]="a"; offer["roomId"]="other"; check(s.Receive(epoch,offer.dump()).empty(), "foreign room signal rejected");
     s.ChannelState(a,true);
+    Json origin={{"action","nearcast-source"},{"data",{{"version",1},{"roomId","room"},{"senderUserId","a"},{"receiverUserId","host"},{"revision","1"},
+        {"source",{{"platform","windows"},{"clientKind","desktop"},{"product","nearhub-cast"},{"displaySurface","monitor"}}}}}};
+    check(s.SourceInfo(a).at("clientKind")=="unknown","legacy sender starts unknown");
+    check(one(s.ReceiveData(a,origin.dump()),EffectKind::SourceInfo).payload==origin["data"]["source"],"classification travels independently of input authorization");
+    check(s.ReceiveData(a,origin.dump()).empty(),"metadata replay is idempotent");
+    auto badOrigin=origin;badOrigin["data"]["senderUserId"]="b";badOrigin["data"]["revision"]="2";
+    check(s.ReceiveData(a,badOrigin.dump()).empty(),"source cannot claim another sender");
+    for(const auto field:{"platform","clientKind","displaySurface"}){badOrigin=origin;badOrigin["data"]["revision"]="2";badOrigin["data"]["source"][field]="invalid";check(s.ReceiveData(a,badOrigin.dump()).empty(),"invalid source enums rejected");}
+    for(const auto revision:{"0","01","-1","18446744073709551616"}){badOrigin=origin;badOrigin["data"]["revision"]=revision;check(s.ReceiveData(a,badOrigin.dump()).empty(),"stale and malformed revisions cannot replace source");}
+    badOrigin=origin;badOrigin["data"]["roomId"]="foreign";badOrigin["data"]["revision"]="2";check(s.ReceiveData(a,badOrigin.dump()).empty(),"foreign room source rejected");
+    check(s.SourceInfo(b).at("clientKind")=="unknown","one sender cannot classify another peer");
+    s.ChannelState(a,false);check(s.ReceiveData(a,origin.dump()).empty(),"closed channel has no source authority");s.ChannelState(a,true);
+    check(s.SourceInfo(a)==origin["data"]["source"],"channel replacement retains media peer source");
+    auto android=origin;android["data"]["revision"]="2";android["data"]["source"]["platform"]="android";android["data"]["source"]["clientKind"]="mobile";
+    check(one(s.ReceiveData(a,android.dump()),EffectKind::SourceInfo).payload==android["data"]["source"],"Android mobile classification reaches exact admitted peer");
     Json source={{"action","nearcast-input-source"},{"data",{
         {"version",1},{"contractFingerprint","feac6fa2a4b9c927708c077746166259ffeb7d5f06dc6972b29f1fc30954c2d0"},
         {"roomId","room"},{"senderUserId","a"},{"receiverUserId","host"},{"available",true},

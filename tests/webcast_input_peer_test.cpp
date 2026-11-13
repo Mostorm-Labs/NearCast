@@ -5,6 +5,7 @@
 using namespace nearcast::webcast;
 void check(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
 using Bytes=std::vector<std::uint8_t>;
+const Json desktop={{"platform","windows"},{"clientKind","desktop"},{"product","nearhub-cast"},{"displaySurface","monitor"}};
 // Independent standard-frame fixture encoder; no production encoding helper is
 // used to manufacture the expected server handshake or RPC response.
 Bytes frame(unsigned type,const Bytes& payload){
@@ -20,8 +21,19 @@ int main(){try{
     WebCastInputPeer peer({"sender",1},"rx-runtime-1",[&](const auto& b){sent.push_back(b);return true;},[&](const auto& j){texts.push_back(j);return true;},[&](const auto& j){events.push_back(j);},[&]{++faults;});
     check(peer.Present(target),"media presentation provides current full target");
     check(peer.Start(100,123),"paired control DC starts standard input client");
+    check(peer.SourceInfo(desktop),"explicit desktop monitor source precedes input capability");
     check(sent.size()==1&&sent[0][3]==1&&texts.size()==1&&texts[0]["action"]=="nearcast-input-target","standard OPEN and independent product target descriptor");sent.clear();
     const Json capability={{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}};
+    for(const auto& classification:Json::array({UnknownWebCastSource(),Json{{"platform","windows"},{"clientKind","web"},{"product","webcast"},{"displaySurface","monitor"}},
+        Json{{"platform","windows"},{"clientKind","desktop"},{"product","nearhub-cast"},{"displaySurface","window"}},
+        Json{{"platform","macos"},{"clientKind","desktop"},{"product","nearhub-cast"},{"displaySurface","browser"}},
+        Json{{"platform","android"},{"clientKind","web"},{"product","nearhub-cast"},{"displaySurface","monitor"}},
+        Json{{"platform","android"},{"clientKind","mobile"},{"product","nearhub-cast"},{"displaySurface","window"}},
+        Json{{"platform","ios"},{"clientKind","mobile"},{"product","nearhub-cast"},{"displaySurface","monitor"}}})){
+        WebCastInputPeer videoOnly({"video",1},"rx-runtime-1",[](const auto&){return true;},[](const auto&){return true;},{},{});
+        check(videoOnly.Present(target)&&videoOnly.SourceInfo(classification)&&videoOnly.Source({{"available",true},{"sourceBindingId","native"},{"inputCapability",capability}}),"video-only classification accepted without trusting native capability");
+        check(!videoOnly.Binding()->desktopSource&&!videoOnly.Binding()->sourceReady&&!videoOnly.Open(target,"forbidden")&&!videoOnly.RequestConsent(target,"no-prompt"),"web, unknown, windows and tabs never enable input");
+    }
     check(peer.Source({{"available",true},{"sourceBindingId","source-1"},{"inputCapability",capability}}),"validated source descriptor installs native limits");
     check(!peer.Open(target,"too-early"),"source and channel alone do not grant APP_READY");
     check(peer.Receive(frame(1,{2,0,1,0,0,4,2,0x10,0,0x1e,1,1,0x0a,2,3,0xe8,0x0b,1,0}),101),"standard ACCEPT");
@@ -55,7 +67,7 @@ int main(){try{
         sent.clear();unsigned invalidated=0;
         WebCastInputPeer changed({"sender",2},"rx-runtime-1",[&](const auto& bytes){sent.push_back(bytes);return true;},[](const auto&){return true;},{},[&]{++invalidated;});
         Json source={{"available",true},{"sourceBindingId","source-1"},{"geometryRevision","1"},{"inputCapability",capability}};
-        check(changed.Present(target)&&changed.Start(100,123)&&changed.Source(source),"independent geometry owner starts");sent.clear();
+        check(changed.Present(target)&&changed.Start(100,123)&&changed.SourceInfo(desktop)&&changed.Source(source),"independent geometry owner starts");sent.clear();
         check(changed.Receive(frame(1,{2,0,1,0,0,4,2,0x10,0,0x1e,1,1,0x0a,2,3,0xe8,0x0b,1,0}),101)&&changed.Receive(rpc({{"sid",""},{"op",0},{"d",Json::object()}}),102)&&changed.Receive(rpc({{"sid","12345678"},{"op",3},{"d",Json::object()}}),103),"independent source handshake");
         check(changed.Open(target,"changed-open"),"context prepare before source change");const auto prepare=request(sent.back());sent.clear();
         const auto prepared=rpc({{"sid","12345678"},{"op",8},{"d",{{"id",prepare["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",result}}}});
@@ -87,7 +99,7 @@ int main(){try{
         sent.clear();WebCastInputPeer mousePeer({"mouse",1},"rx-runtime-1",[&](const auto& bytes){sent.push_back(bytes);return true;},[](const auto&){return true;},{},{});
         auto cap=capability;cap["inputTypes"]=includeTouch?Json::array({"touch","mouse"}):Json::array({"mouse"});if(!includeTouch)cap.erase("touch");
         cap["mouse"]={{"buttonsMask",31},{"modifierMask",15},{"allowChords",true},{"wheelUnits",{"detent120","regionQ16_16"}},{"continuousScroll",true}};
-        check(mousePeer.Present(target)&&mousePeer.Start(100,123)&&mousePeer.Source({{"available",true},{"sourceBindingId","mouse-source"},{"inputCapability",cap}}),"Mouse capability installs");sent.clear();
+        check(mousePeer.Present(target)&&mousePeer.Start(100,123)&&mousePeer.SourceInfo(desktop)&&mousePeer.Source({{"available",true},{"sourceBindingId","mouse-source"},{"inputCapability",cap}}),"Mouse capability installs");sent.clear();
         check(mousePeer.Receive(frame(1,{2,0,1,0,0,4,2,0x10,0,0x1e,1,1,0x0a,2,3,0xe8,0x0b,1,0}),101)&&mousePeer.Receive(rpc({{"sid",""},{"op",0},{"d",Json::object()}}),102)&&mousePeer.Receive(rpc({{"sid","12345678"},{"op",3},{"d",Json::object()}}),103),"Mouse peer handshake");
         check(mousePeer.Open(target,"mouse-open"),"Mouse peer opens");const auto q=request(sent.back());sent.clear();const auto& params=q["d"]["params"];
         check(params["inputTypes"]==cap["inputTypes"]&&params["mouse"]["modifierMask"]==0&&params["mouse"]["wheelUnits"]==Json::array({"detent120"}),"request reflects real RX capture constraints");
@@ -100,7 +112,7 @@ int main(){try{
     }
     sent.clear();WebCastInputPeer converted({"converted",1},"rx-runtime-1",[&](const auto& bytes){sent.push_back(bytes);return true;},[](const auto&){return true;},{},{});
     auto mixed=capability;mixed["inputTypes"]={"touch","mouse"};mixed["mouse"]={{"buttonsMask",31},{"modifierMask",0},{"allowChords",true},{"wheelUnits",{"detent120"}},{"continuousScroll",false}};
-    check(converted.Present(target)&&converted.Start(100,123)&&converted.Source({{"available",true},{"sourceBindingId","conversion-source"},{"inputCapability",mixed}}),"conversion has real Mouse source");sent.clear();
+    check(converted.Present(target)&&converted.Start(100,123)&&converted.SourceInfo(desktop)&&converted.Source({{"available",true},{"sourceBindingId","conversion-source"},{"inputCapability",mixed}}),"conversion has real Mouse source");sent.clear();
     check(converted.Receive(frame(1,{2,0,1,0,0,4,2,0x10,0,0x1e,1,1,0x0a,2,3,0xe8,0x0b,1,0}),101)&&converted.Receive(rpc({{"sid",""},{"op",0},{"d",Json::object()}}),102)&&converted.Receive(rpc({{"sid","12345678"},{"op",3},{"d",Json::object()}}),103),"conversion handshake");
     check(converted.Open(target,"conversion-open",true),"explicit conversion opens Mouse-only");auto convertedOpen=request(sent.back());sent.clear();
     check(convertedOpen["d"]["params"]["inputTypes"]==Json::array({"mouse"})&&!convertedOpen["d"]["params"].contains("touch"),"conversion does not negotiate or leak raw Touch");
@@ -111,5 +123,22 @@ int main(){try{
     check(converted.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",modeClose["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",{{"streamId",21},{"closed",true},{"revision","3"}}}}}}),105),"mode close confirmed");
     check(converted.Open(target,"native-again"),"can restore native after confirmed cleanup");
     check(request(sent.back())["d"]["params"]["inputTypes"]==Json::array({"touch","mouse"}),"native reopen restores source types after Mouse-only stream");
+    auto window=desktop;window["displaySurface"]="window";
+    check(converted.SourceInfo(window)&&!converted.Binding()->desktopSource&&converted.Binding()->sourceChanged&&!converted.Send(target,touch),"classification change fences even an in-flight native open");
+    auto mac=desktop;mac["platform"]="macos";check(FullScreenWebCastInputSource(mac),"macOS desktop monitor is an eligible category");
+    auto phone=desktop;phone["platform"]="android";check(!FullScreenWebCastInputSource(phone),"desktop kind cannot authorize an unsupported platform");
+    phone["clientKind"]="mobile";
+    check(FullScreenWebCastInputSource(phone),"Android native client full screen is eligible");
+    std::vector<Bytes> androidSent;
+    WebCastInputPeer androidPeer({"android",1},"rx-runtime-1",[&](const auto& bytes){androidSent.push_back(bytes);return true;},[](const auto&){return true;},{},{});
+    check(androidPeer.Present(target)&&androidPeer.SourceInfo(phone)&&androidPeer.Start(100,123),"Android classification binds authenticated peer");
+    check(androidPeer.Binding()->desktopSource&&!androidPeer.Binding()->sourceReady&&!androidPeer.Open(target,"classification-only"),"Android classification alone cannot open input");
+    check(androidPeer.Receive(frame(1,{2,0,1,0,0,4,2,0x10,0,0x1e,1,1,0x0a,2,3,0xe8,0x0b,1,0}),101)&&androidPeer.Receive(rpc({{"sid",""},{"op",0},{"d",Json::object()}}),102)&&androidPeer.Receive(rpc({{"sid","12345678"},{"op",3},{"d",Json::object()}}),103),"Android uses unchanged AXTP handshake");
+    check(androidPeer.Source({{"available",false},{"sourceBindingId",nullptr},{"disabledReason","LOCAL_INPUT_DISABLED"},{"inputCapability",capability}})&&androidPeer.RequestConsent(target,"android-permission")&&!androidPeer.Open(target,"denied"),"Android still requires sender permission");
+    check(androidPeer.Source({{"available",true},{"sourceBindingId","android-display"},{"displaySurface","monitor"},{"inputCapability",capability}})&&androidPeer.Open(target,"android-open"),"Android native input capability permits open");
+    const auto androidOpen=request(androidSent.back());auto androidResult=result;androidResult["streamId"]=31;
+    check(androidPeer.Receive(rpc({{"sid","12345678"},{"op",8},{"d",{{"id",androidOpen["d"]["id"]},{"status",{{"ok",true},{"code",0}}},{"result",androidResult}}}}),104)&&androidPeer.Send(target,touch),"Android confirmed stream carries typed Touch");
+    phone["clientKind"]="web";
+    check(androidPeer.SourceInfo(phone)&&!androidPeer.Send(target,touch)&&!androidPeer.Open(target,"web-reopen"),"Android browser cannot inherit native input");
     std::cout<<"Production peer handshake, source binding, open, two-finger sample and confirmed close passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

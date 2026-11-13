@@ -57,6 +57,7 @@ public:
     bool ApplyRetention(const nearcast::presentation::RetentionRequest&);
     bool SendTouchback(const nearcast::presentation::PresentationControlTarget&, const TouchbackFrame&);
     std::optional<TouchbackBinding> TouchbackBindingFor(const nearcast::presentation::PresentationControlTarget&) const;
+    Json SourceInfoFor(const nearcast::presentation::PresentationControlTarget&) const;
     bool TouchbackTargetMatches(const PeerKey&, const nearcast::presentation::PresentationControlTarget&) const;
     void FenceTouchback(const nearcast::presentation::PresentationControlTarget&);
     bool RetryTouchback(const nearcast::presentation::PresentationControlTarget&);

@@ -109,7 +109,7 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
             if(j["action"]=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);
             else inputServer.product(j);
         }
-        if(sender.Open()&&!sourceSent){sender.Send(inputServer.source());sourceSent=true;}
+        if(sender.Open()&&!sourceSent){sender.Send(inputServer.sourceInfo());sender.Send(inputServer.source());sourceSent=true;}
         host.Poll();
         if(sender.Open()&&runtime->Snapshot().presentedSessions.empty())
             check(!host.WaitingForSharePeers().empty(),"decoder priming cannot create an empty/hideable UI frame between waiting and presentation");

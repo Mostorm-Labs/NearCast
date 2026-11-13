@@ -363,10 +363,11 @@ struct PresentationControlsHost::Impl {
             {"capability",{{"inputTypes",{"touch","mouse"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast","hid"}},{"inputModes",{"native","touch-to-mouse"}}}},
             {"targets",nlohmann::json::array()}};
         for(const auto& row:latest.regions)if(row.geometry.visible){
-            nlohmann::json state={{"target",targetJson(row.target)},{"protocol",row.protocol},{"supported",SupportsTouchback(row)},
+            nlohmann::json state={{"target",targetJson(row.target)},{"protocol",row.protocol},{"supported",SupportsTouchbackSource(row)},{"gestureControlSupported",row.gestureControlSupported},
                 {"receiverOptIn",row.touchbackOptIn},{"controllerRequested",row.touchbackRequested},{"effectiveEnabled",row.touchbackEffective},
                 {"lifecycleState",row.touchbackState},{"diagnosticReason",row.touchbackReason},{"revision",row.touchbackRevision},
                 {"inputMode",TouchbackInputModeName(row.inputMode)},{"gestureSettings",nlohmann::json::parse(TouchMouseSettingsJson(row.gestureSettings))},{"acceptedInputTypes",row.touchbackInputTypes},{"resolutionPreference","inherit"},{"resolutionState","inherit"}};
+            if(!row.sourceInfoJson.empty())state["source"]=nlohmann::json::parse(row.sourceInfoJson);
             if(row.touchbackStreamId)state["streamId"]=*row.touchbackStreamId;
             if(!row.touchbackFormat.empty())state["format"]=row.touchbackFormat;
             message["touchback"]["targets"].push_back(std::move(state));
@@ -406,7 +407,7 @@ struct PresentationControlsHost::Impl {
             message["rows"].push_back({{"target",targetJson(row.region.target)},
                 {"enabled",row.region.enabled},{"effective",row.region.effective},{"visible",row.visible},{"audioLocked",row.region.audioLocked},
                 {"interactive",model.ControlAllowed(row.region.target,now)},
-                {"inputControl",{{"visible",controlVisible},{"enabled",row.region.touchbackRequested||row.region.touchbackOptIn},{"tone",tone},{"supported",SupportsTouchback(row.region)},{"masterEnabled",latest.touchbackMasterEnabled},
+                {"inputControl",{{"visible",controlVisible},{"enabled",row.region.touchbackRequested||row.region.touchbackOptIn},{"tone",tone},{"supported",SupportsTouchbackSource(row.region)},{"masterEnabled",latest.touchbackMasterEnabled},
                     {"bounds",{{"x",control.x/d},{"y",control.y/d},{"width",control.width/d},{"height",control.height/d}}}}},
                 {"toolbar",{{"x",r.x/d},{"y",r.y/d},{"width",r.width/d},{"height",r.height/d}}}});
             if(controlVisible){HRGN button=CreateRectRgn(static_cast<int>(control.x),static_cast<int>(control.y),static_cast<int>(control.x+control.width),static_cast<int>(control.y+control.height));CombineRgn(region,region,button,RGN_OR);DeleteObject(button);}
@@ -933,7 +934,7 @@ struct PresentationControlsHost::Impl {
             if(auto parsed=ParsePresentationControl(request.dump())){
                 bool accepted=false;
                 {std::lock_guard<std::mutex> lock(mutex);
-                    accepted=touchbackRequests.size()<32&&CurrentTarget(parsed->target)&&std::any_of(frame.regions.begin(),frame.regions.end(),[&](const auto& region){return region.target==parsed->target&&region.geometry.visible&&(SupportsTouchback(region)||(!modeRequest&&!gestureRequest&&!j["enabled"].get<bool>()));});
+                    accepted=touchbackRequests.size()<32&&CurrentTarget(parsed->target)&&std::any_of(frame.regions.begin(),frame.regions.end(),[&](const auto& region){return region.target==parsed->target&&region.geometry.visible&&(SupportsTouchbackSource(region)||(!modeRequest&&!gestureRequest&&!j["enabled"].get<bool>()));});
                     if(accepted)touchbackRequests.push_back({parsed->target,(modeRequest||gestureRequest)?false:j["enabled"].get<bool>(),parsed->requestId,modeRequest?ParseTouchbackInputMode(j["inputMode"].get<std::string>()):std::nullopt,gestureRequest});
                 }
                 if(!accepted){inputNotice="反控仅支持客户端投屏与 NA20 的桌面采集";inputNoticeUntil=GetTickCount64()+4000;Refresh();Post({{"type","ack"},{"requestId",parsed->requestId},{"accepted",false}});}

@@ -31,6 +31,8 @@ struct Server {
     bool holdOpenResponse=false;std::optional<Json> heldOpenResponse;
     explicit Server(std::function<void(const Bytes&)> output):send(std::move(output)){}
     void rpc(const Json& value){const auto text=value.dump();Bytes payload={1};payload.insert(payload.end(),text.begin(),text.end());send(frame(2,payload));}
+    Json sourceInfo()const{return {{"action","nearcast-source"},{"data",{{"version",1},{"roomId","r"},{"senderUserId","s"},{"receiverUserId","h"},{"revision","1"},
+        {"source",{{"platform","windows"},{"clientKind","desktop"},{"product","nearhub-cast"},{"displaySurface","monitor"}}}}}};}
     Json source()const{auto result=Json {{"action","nearcast-input-source"},{"data",{{"version",1},{"contractFingerprint",WebCastTouchbackCapabilities().contractFingerprint},
         {"sourceBindingId",sourceAvailable?Json(sourceBindingId):Json(nullptr)},{"roomId","r"},{"senderUserId","s"},{"receiverUserId","h"},{"geometryRevision",sourceAvailable?Json(geometryRevision):Json(nullptr)},{"available",sourceAvailable},{"disabledReason",sourceAvailable?Json(nullptr):Json(sourceDisabledReason)},
         {"inputCapability",{{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}}}}}};

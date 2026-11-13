@@ -28,7 +28,7 @@ class Peer{
 const tracks=[];
 vm.runInNewContext(script,{document:{getElementById:element},window:{addEventListener:(type,fn)=>events.set(type,fn)},location:{href:'https://127.0.0.1:9999/#/sender'},URL,
  WebSocket:Socket,RTCPeerConnection:Peer,RTCRtpSender:{getCapabilities:kind=>({codecs:[{mimeType:kind==='video'?'video/H264':'audio/opus'},{mimeType:kind==='video'?'video/VP8':'audio/PCMU'}]})},
- navigator:{mediaDevices:{async getDisplayMedia(){captures++;if(cancelCapture)throw {name:'NotAllowedError'};const current=['video','audio'].map(kind=>({kind,stopped:false,stop(){this.stopped=true;}}));tracks.push(...current);return {getTracks:()=>current,getVideoTracks:()=>current.filter(t=>t.kind==='video')};}}},
+ navigator:{platform:'Win32',mediaDevices:{async getDisplayMedia(){captures++;if(cancelCapture)throw {name:'NotAllowedError'};const current=['video','audio'].map(kind=>({kind,stopped:false,getSettings:()=>({displaySurface:'monitor'}),stop(){this.stopped=true;}}));tracks.push(...current);return {getTracks:()=>current,getVideoTracks:()=>current.filter(t=>t.kind==='video')};}}},
  setTimeout:fn=>{timers.set(++serial,fn);return serial;},clearTimeout:id=>timers.delete(id)});
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function connect(user='sender'){
@@ -38,9 +38,11 @@ function connect(user='sender'){
  assert.equal(ws.sent.at(-1).type,'join');ws.message({type:'joined',userId:user,roomId:'room',hostUserId:'host'});return ws;
 }
 let ws=connect();await settle();const pc=peers.at(-1);pc.dc.onopen();
+assert.equal(pc.dc.sent.find(m=>m.action==='nearcast-source').data.source.clientKind,'web');
 assert.equal(captures,0,'connecting the data-first peer never requests screen capture');
 assert.ok(ws.sent.some(m=>m.type==='offer')||pc.dc.sent.some(m=>m.data?.type==='offer'));
 await element('share').onclick();await settle();assert.equal(captures,1);
+assert.deepEqual(JSON.parse(JSON.stringify(pc.dc.sent.filter(m=>m.action==='nearcast-source').at(-1).data.source)),{platform:'windows',clientKind:'web',product:'webcast',displaySurface:'monitor'});
 assert.equal(element('stop').disabled,false);assert.equal(element('preview').srcObject.getTracks().length,2);
 for(const t of pc.transceivers)assert.equal(t.codecs.length,1,'only native-supported H264/Opus codecs are offered');
 assert.ok(pc.dc.sent.some(m=>m.action==='webrtc-signal'&&m.data.type==='offer'),'media renegotiates over established control channel');

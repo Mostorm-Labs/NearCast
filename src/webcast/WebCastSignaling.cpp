@@ -1,5 +1,6 @@
 #include "webcast/WebCastSignaling.h"
 #include "webcast/TouchbackCapabilities.h"
+#include "webcast/WebCastSourceInfo.h"
 #include <axent/control/control_contract.hpp>
 #include <limits>
 #include <stdexcept>
@@ -189,6 +190,20 @@ Effects WebCastSignaling::SignalShareState(Peer& peer,const std::string& type,co
 Effects WebCastSignaling::ReceiveData(const PeerKey& key,const std::string& text) {
     auto peer=Find(key); if(!peer||!peer->channelOpen) return {};
     auto j=parse(text); if(!j.is_object()) return {};
+    if(str(j,"action")=="nearcast-source"){
+        const auto data=j.find("data");if(text.size()>2048||data==j.end()||!data->is_object()||data->size()!=6)return {};
+        const auto& d=*data;
+        if(!d.contains("version")||!d["version"].is_number_integer()||d["version"]!=1||
+           str(d,"roomId")!=roomId_||str(d,"senderUserId")!=key.id||str(d,"receiverUserId")!=receiverId_||
+           !d.contains("source")||!ValidWebCastSource(d["source"]))return {};
+        const auto revision=str(d,"revision",20);
+        if(revision.empty()||(revision.size()>1&&revision[0]=='0'))return {};
+        std::uint64_t number=0;
+        for(const auto c:revision){if(c<'0'||c>'9'||number>(std::numeric_limits<std::uint64_t>::max()-(c-'0'))/10)return {};number=number*10+(c-'0');}
+        if(!number||(peer->sourceKnown&&number<=peer->sourceRevision))return {};
+        peer->sourceKnown=true;peer->sourceRevision=number;peer->source=d["source"];
+        return {{EffectKind::SourceInfo,key,peer->source}};
+    }
     if(str(j,"action")=="nearcast-share-state") {
         const auto data=j.find("data");
         if(text.size()>2048||data==j.end()||!data->is_object())return {};
@@ -228,6 +243,10 @@ Effects WebCastSignaling::ReceiveData(const PeerKey& key,const std::string& text
     const auto type=str(*data,"type"); auto payload=data->find("payload");
     if(payload!=data->end()&&validSignal(type,*payload)){auto out=SignalShareState(*peer,type,*payload);out.push_back({EffectKind::RemoteSignal,key,{{"type",type},{"payload",*payload}}});return out;}
     return {};
+}
+Json WebCastSignaling::SourceInfo(const PeerKey& key)const{
+    const auto it=peers_.find(key.id);
+    return it!=peers_.end()&&it->second.key==key&&it->second.sourceKnown?it->second.source:UnknownWebCastSource();
 }
 Effects WebCastSignaling::SendProductMessage(const PeerKey& key,const std::string& action,const Json& data) {
     const auto peer=Find(key);if(!peer||!peer->channelOpen||action!="nearcast-input-target"||!data.is_object())return {};

@@ -106,7 +106,16 @@ bool UnifiedInputStreamOwner::Open()
     return true;
 }
 
-bool UnifiedInputStreamOwner::Enable(ui::TouchbackInputMode mode) { mode_=mode;return Open(); }
+bool UnifiedInputStreamOwner::Enable(ui::TouchbackInputMode mode) {
+    const auto& cap=producer_.Capability();
+    if(mode==ui::TouchbackInputMode::TouchToMouse&&
+        (std::find(cap.input_types.begin(),cap.input_types.end(),axent::input::Type::Mouse)==cap.input_types.end()||
+         !cap.limits.allow_mouse||(cap.limits.buttons_mask&3)!=3||!cap.limits.allow_detent_wheel||cap.limits.max_data_bytes<22)){
+        if(state_==UnifiedInputState::Preparing||state_==UnifiedInputState::Paused||state_==UnifiedInputState::Faulted){state_=UnifiedInputState::Faulted;diagnosticReason_="INPUT_MODE_UNSUPPORTED";}
+        return false;
+    }
+    mode_=mode;return Open();
+}
 
 bool UnifiedInputStreamOwner::Send(const nearcast::ui::PresentationTouchSample& sample)
 {

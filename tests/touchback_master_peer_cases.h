@@ -11,7 +11,7 @@ void CheckTouchbackMasterPeer(){
     std::string error;require(host.Start(std::move(options),error),"hidden master peer product starts");
     wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"1234","maxMembers":32})");host.Poll();
     wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();
-    webcast_fixture::Sender sender;typed_input_fixture::Server endpoint([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;
+    webcast_fixture::Sender sender;typed_input_fixture::Server endpoint([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;endpoint.mouseSupported=true;
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     incoming("offer",sender.Offer());
     auto pump=[&]{
@@ -33,6 +33,7 @@ void CheckTouchbackMasterPeer(){
     endpoint.requestControl(true);
     wait([&]{return endpoint.activeStream!=0&&state().at("lifecycleState")=="active";},"sender initiation grants exact route and RX opens the typed stream");
     require(state().at("receiverOptIn").get<bool>()&&state().at("controllerRequested").get<bool>(),"sender request updates RX switch intent without local dialog");
+    require(state().at("acceptedInputTypes")==Json::array({"mouse"})&&endpoint.openedTypes.front()==Json::array({"mouse"}),"sender-initiated control uses the RX gesture default too");
     require(!host.Controls()->ControlsVisible(),"successful control cannot expose native top bar while hidden");
     const auto target=state().at("target");
     // The receiver's local opt-in remains set while its controller gate stops;

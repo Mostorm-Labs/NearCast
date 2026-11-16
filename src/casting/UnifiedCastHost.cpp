@@ -105,7 +105,7 @@ struct UnifiedCastHost::Impl {
     std::map<std::string,ui::TouchMouseSettings> gestureSettings;
     ui::TouchMouseSettings GestureSettings(const std::string& key)const{const auto it=gestureSettings.find(key);return it==gestureSettings.end()?ui::TouchMouseSettings{}:it->second;}
     std::set<std::string> inputModeSwitching,inputModeFailed;
-    ui::TouchbackInputMode InputMode(const std::string& key)const{const auto it=inputModes.find(key);return it==inputModes.end()?ui::TouchbackInputMode::Native:it->second;}
+    ui::TouchbackInputMode InputMode(const std::string& key)const{const auto it=inputModes.find(key);return it==inputModes.end()?ui::DefaultTouchbackInputMode:it->second;}
     std::map<std::string,Json> pendingTouchbackStreams;
     static Json NativeTouchTarget(const presentation::PresentationControlTarget& t){return {{"sessionId",t.session.id},{"sessionGeneration",std::to_string(t.session.generation)},{"slotId",std::to_string(t.slotId)},{"bindingGeneration",std::to_string(t.bindingGeneration)},{"lifecycleGeneration",std::to_string(t.lifecycleGeneration)}};}
     Json MasterState()const{return {{"enabled",touchbackMasterEnabled},{"revision",std::to_string(touchbackMasterRevision)}};}

@@ -10,7 +10,8 @@ struct UnifiedHidReceiverOptions {
     HidReceiverProviderOptions media;
     std::string runtimeInstanceId;
     // Product bring-up policy while NA20 has no input capability/source report.
-    // It offers Touch; the real R2 open response still determines readiness.
+    // It offers Mouse for RX gesture conversion; the real R2 open response
+    // still determines readiness. An authenticated device report wins.
     bool assumeNa20Touchback = false;
 };
 // Same NA20/H265 compatibility and media/probe settings as the existing product HID source.

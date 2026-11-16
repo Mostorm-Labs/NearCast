@@ -1,5 +1,10 @@
 # RX Touchback 控制面与界面合同
 
+2026-11-13 输入默认值：新目标默认「手势操控」，RX 将触摸转换成 Mouse，
+真实鼠标仍发送 Mouse。原生输入保留为显式选择，不因默认模式缺少 Mouse 能力而
+偷偷改发 Touch。NA20 未上报能力时使用有界 Mouse 兼容策略，详见
+[默认手势与 NA20 协商](../implementation/RX_GESTURE_DEFAULT_NA20.md)。
+
 2026-11-13 补充：反控总开关、客户端主动申请、8 秒发送端授权及逐路提示见
 [RX_TOUCHBACK_MASTER.md](RX_TOUCHBACK_MASTER.md)。下文的旧双门禁描述应结合该产品扩展阅读；
 冻结 R2 输入格式不变，已配对客户端只能开启自己的当前目标，且不能越过 RX 总开关。
@@ -32,9 +37,9 @@ NearCast 负责本地授权、逐路开关、错误提示、UI；Axent 负责公
 
 ```json
 {
-  "inputTypes": ["touch"],
+  "inputTypes": ["touch", "mouse"],
   "formats": ["input-sample-v1"],
-  "protocols": ["webcast"],
+  "protocols": ["webcast", "hid"],
   "supportsControlPlane": true
 }
 ```
@@ -48,8 +53,10 @@ NearCast 负责本地授权、逐路开关、错误提示、UI；Axent 负责公
   source-quality 后端。显式调用返回 NOT_SUPPORTED / TOUCHBACK_OPTION_UNSUPPORTED。
   `resolutionPreference=inherit`、`resolutionState=inherit`；界面只显示跟随共享源。
   正式协议定义仍可供以后真正实现能力的后端使用。
-- 不宣告或接受旧 `cast.setTouchbackMode`。输入类型由采样自身表达；RX 初版
-  只采 Touch，TX 默认按原始事件类型注入。Mouse 采集/强制转换不在本轮范围。
+- 不宣告或接受旧 `cast.setTouchbackMode`。输入类型由采样自身表达；
+  `nearcast.getInputMode` / `nearcast.setInputMode` 选择 RX 产品输入策略。
+  默认 `touch-to-mouse` 仅请求 Mouse，显式 `native` 请求实际共同支持的类型。
+  两种策略互斥，切换须先释放旧输入上下文；不改变 R2 wire 格式。
 
 `format` / `streamId` 是**实际建成的输入上下文**，不是开关的先决占位字段。
 未开流时没有这两个字段是合法的，不应因此把已实现 R2 的软件判成未迁移。

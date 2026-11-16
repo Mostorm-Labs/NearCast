@@ -8,6 +8,7 @@ void check(bool ok,const char* message){if(!ok)throw std::runtime_error(message)
 int main(){try{
     PresentationControlTarget target{{"mouse",1},0,1,1};
     ControlsFrame frame;frame.regions={{target,{0,0,0,1280,720},false,false}};frame.regions[0].protocol="webcast";
+    frame.regions[0].desktopSource=true;frame.regions[0].touchbackSupported=true;frame.regions[0].inputMode=TouchbackInputMode::Native;
     PresentationTouchbackInput input;input.Update(frame,1280,720);
     Limits limits;limits.allow_continuous_wheel=false;limits.modifier_mask=0;
     check(input.SetTargetEnabled(target,true,10,100,limits),"arm mouse and touch target");

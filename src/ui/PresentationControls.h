@@ -14,6 +14,7 @@
 
 namespace nearcast::ui {
 enum class TouchbackInputMode { Native, TouchToMouse };
+inline constexpr auto DefaultTouchbackInputMode=TouchbackInputMode::TouchToMouse;
 inline const char* TouchbackInputModeName(TouchbackInputMode mode){return mode==TouchbackInputMode::TouchToMouse?"touch-to-mouse":"native";}
 inline std::optional<TouchbackInputMode> ParseTouchbackInputMode(const std::string& mode){if(mode=="native")return TouchbackInputMode::Native;if(mode=="touch-to-mouse")return TouchbackInputMode::TouchToMouse;return {};}
 // Product gesture policy. These are not AXTP protocol capabilities.
@@ -53,7 +54,7 @@ struct ControlsRegion {
     // capability/source binding is valid. Source classification alone cannot
     // authorize input, and missing WebCast metadata stays unknown.
     bool touchbackSupported=false;
-    TouchbackInputMode inputMode=TouchbackInputMode::Native;
+    TouchbackInputMode inputMode=DefaultTouchbackInputMode;
     TouchMouseSettings gestureSettings;
     bool desktopSource=false; // Full-screen native client, including Android.
     std::string sourceInfoJson;

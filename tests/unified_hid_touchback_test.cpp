@@ -2,6 +2,7 @@
 #include "sources/Na20TouchbackPolicy.h"
 #include "axent/testing/input_endpoint_fixture.hpp"
 #include "media/gstreamer/GStreamerRuntime.h"
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -61,6 +62,7 @@ void run(){
     source.capability.max_frame_bytes=4096; // Transport may narrow this without changing the trusted source.
     std::string reason;require(host.set_input_source(projection.axentSessionId,source,&reason),"trusted source enters authenticated device integration");
     hid.Poll();require(hid.InputSnapshot(target).has_value(),"HID owner consumes Axent input_source");
+    require(!hid.SupportsInputMode(target,ui::DefaultTouchbackInputMode),"real Touch-only device report is never widened by the Mouse gesture default");
     require(hid.SetTouchbackEnabled(target,true),"real host opens same-session R2 input");
     auto opened=*hid.InputSnapshot(target);require(opened.state==sources::UnifiedInputState::Active&&opened.maxContacts==10,"negotiated readiness is observable");
     hid.Poll();require(hid.InputSnapshot(target)->streamId==opened.streamId&&hid.InputSnapshot(target)->state==sources::UnifiedInputState::Active,
@@ -155,15 +157,34 @@ void defaultNa20Policy(){
     wait([&]{hid.Poll();return host.input_source(projection.axentSessionId).has_value();},"media creates default NA20 source without report");
     const auto first=host.input_source(projection.axentSessionId);
     const auto firstTarget=target();
-    require(first->capability.source_binding_id.rfind("na20-default-",0)==0&&first->capability.input_types==std::vector{axent::input::Type::Touch}&&
-        first->capability.limits.max_contacts==10&&!first->capability.limits.allow_mouse,"default is bounded Touch only");
+    require(first->capability.source_binding_id.rfind("na20-default-",0)==0&&first->capability.input_types==std::vector{axent::input::Type::Mouse}&&
+        first->capability.limits.max_contacts==0&&!first->capability.limits.allow_touch&&first->capability.limits.allow_mouse&&
+        first->capability.limits.buttons_mask==3&&first->capability.limits.modifier_mask==0&&!first->capability.limits.allow_chords&&
+        first->capability.limits.allow_detent_wheel&&!first->capability.limits.allow_continuous_wheel,"default is bounded Mouse without speculative Touch or modifiers");
     require(hid.InputSnapshot(firstTarget)->state==sources::UnifiedInputState::Preparing&&endpoint.opens()==0,"default capability does not enable local gate");
-    require(hid.SupportsInputMode(firstTarget,ui::TouchbackInputMode::Native)&&!hid.SupportsInputMode(firstTarget,ui::TouchbackInputMode::TouchToMouse),"Touch-only NA20 cannot offer gesture Mouse conversion");
-    require(!hid.SetTouchbackEnabled(firstTarget,true,ui::TouchbackInputMode::TouchToMouse)&&endpoint.opens()==0&&hid.InputSnapshot(firstTarget)->diagnosticReason=="INPUT_MODE_UNSUPPORTED","unsupported gesture mode fails before an endpoint open and preserves its reason");
-    require(hid.SetTouchbackEnabled(firstTarget,true)&&endpoint.opens()==1&&endpoint.physical_opens()==1,"real same-session open still required");
+    require(hid.SupportsInputMode(firstTarget,ui::DefaultTouchbackInputMode),"Mouse-only NA20 offers the default gesture mode");
+    require(hid.SetTouchbackEnabled(firstTarget,true,ui::DefaultTouchbackInputMode)&&endpoint.opens()==1&&endpoint.physical_opens()==1,"default gestures require a real same-session open");
+    require(hid.InputSnapshot(firstTarget)->inputTypes==std::vector<std::string>{"mouse"},"NA20 opens Mouse-only without Touch");
     const auto firstStream=hid.InputSnapshot(firstTarget)->streamId;
-    ui::PresentationTouchSample sample{firstTarget,1000,{{firstTarget,ui::PresentationTouchPhase::Down,1,.5,.5}}};
-    require(hid.SendTouch(sample),"default-policy Touch uses standard STREAM");
+    ui::ControlsFrame inputFrame;inputFrame.canvasWidth=1280;inputFrame.canvasHeight=720;
+    inputFrame.regions={{firstTarget,{0,0,0,1280,720},false,false}};
+    auto& region=inputFrame.regions.front();region.protocol="hid";region.touchbackSupported=true;
+    ui::PresentationTouchbackInput input;input.Update(inputFrame,1280,720);
+    const auto negotiated=*hid.InputSnapshot(firstTarget);
+    require(input.SetTargetEnabled(firstTarget,true,0,0,negotiated.limits,region.inputMode),"default UI mode arms conversion on the negotiated NA20 Mouse stream");
+    input.Sample(1,1000,{{1,ui::PresentationTouchPhase::Down,640,360}});
+    require(input.TakeSamples().empty(),"touch Down waits for gesture classification");
+    input.Sample(2,101000,{{1,ui::PresentationTouchPhase::Up,640,360}});
+    auto clicks=input.TakeSamples();require(clicks.size()==2,"physical tap converts to a Mouse button lifecycle");
+    for(const auto& sample:clicks)require(hid.SendTouch(sample),"converted Mouse uses standard STREAM on the existing AXTP session");
+    input.Sample(3,200000,{{2,ui::PresentationTouchPhase::Down,640,360}});
+    input.Sample(4,250000,{{2,ui::PresentationTouchPhase::Move,640,400}});
+    auto scroll=input.TakeSamples();require(scroll.size()==1&&scroll.front().mouse.kind==axent::input::MouseKind::Wheel,"swipe converts to Mouse Wheel");
+    require(hid.SendTouch(scroll.front()),"NA20 receives converted wheel without Touch");
+    const auto packets=endpoint.packets();
+    require(packets.size()==3&&std::all_of(packets.begin(),packets.end(),[](const auto& p){return p.sample.type==axent::input::Type::Mouse&&p.sample.contacts.empty();})&&
+        packets[0].sample.mouse.buttons==1&&packets[1].sample.mouse.buttons==0&&packets[2].sample.mouse.wheel_y==240,"decoded NA20 wire samples preserve click release and wheel distance with no raw Touch");
+    auto sample=scroll.front();
     endpoint.release_ready(false);publish(axent::MediaStreamEventKind::Closed);
     wait([&]{return !runtime->SessionSnapshot(projection.presentationSession)->model.videoTrackOpen;},"video close observed");
     hid.Poll();require(!host.input_source(projection.axentSessionId)&&!hid.SendTouch(sample),"source close fences default input");
@@ -177,9 +198,15 @@ void defaultNa20Policy(){
     const auto second=host.input_source(projection.axentSessionId);const auto secondTarget=target();
     require(second->capability.source_binding_id!=first->capability.source_binding_id,"new media gets a fresh compatibility reference");
     require(hid.InputSnapshot(secondTarget)->state==sources::UnifiedInputState::Preparing&&endpoint.opens()==1,"replacement still waits for local enable");
-    require(hid.SetTouchbackEnabled(secondTarget,true)&&hid.InputSnapshot(secondTarget)->streamId!=firstStream&&endpoint.physical_opens()==1,
+    require(hid.SetTouchbackEnabled(secondTarget,true,ui::DefaultTouchbackInputMode)&&hid.InputSnapshot(secondTarget)->streamId!=firstStream&&endpoint.physical_opens()==1,
         "replacement gets new input stream on unchanged physical session");
     require(hid.SetTouchbackEnabled(secondTarget,false),"default input closes");
+    const auto reported=endpoint.source(projection.axentSessionId,host.input_session_generation(projection.axentSessionId));
+    require(host.set_input_source(projection.axentSessionId,reported),"real device descriptor replaces the compatibility assumption");
+    hid.Poll();
+    require(host.input_source(projection.axentSessionId)->capability.source_binding_id==reported.capability.source_binding_id&&
+        !hid.SupportsInputMode(secondTarget,ui::DefaultTouchbackInputMode)&&hid.SupportsInputMode(secondTarget,ui::TouchbackInputMode::Native),
+        "enabled compatibility policy never overrides the real Touch-only report or silently changes mode");
     hid.Stop();runtime->Stop();
 }
 }
@@ -188,5 +215,5 @@ int main(){try{
     config.runtimeBinDirectory=root+"/bin";config.pluginPath=config.pluginSystemPath=root+"/lib/gstreamer-1.0";
     config.pluginScanner=root+"/libexec/gstreamer-1.0/gst-plugin-scanner.exe";
     require(media::gstreamer::ConfigureGStreamerRuntime(config),"bootstrap Gst");
-    deviceIdentityPolicy();run();defaultNa20Policy();std::cout<<"HID product input: physical VID/PID, device report and default NA20 policy, same-session Touch, source replacement and cleanup passed (simulated endpoint)\n";return 0;
+    deviceIdentityPolicy();run();defaultNa20Policy();std::cout<<"HID product input: physical VID/PID, device reports, default NA20 Mouse gestures, same-session typed input, replacement and cleanup passed (simulated endpoint)\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

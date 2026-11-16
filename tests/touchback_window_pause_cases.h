@@ -38,6 +38,9 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     wait([&]{return endpoint.ready&&!endpoint.target.is_null()&&!host.Runtime()->Snapshot().presentedSessions.empty();},"R2 handshake and actual media bind the target");
     Rpc rpc(host);auto state=[&]{const auto s=rpc.Snapshot();require(s.at("touchback").size()==1,"one window pause target");return s.at("touchback").at(0);};
     const auto target=state().at("target");
+    // Pause/resize tests exercise native Touch explicitly. The input-mode
+    // case below verifies that a new product target instead defaults to Mouse.
+    if(!inputModeOnly)rpc.Success("nearcast.setInputMode",{{"target",target},{"inputMode","native"},{"commandId",control::NewControlUuid()}});
     auto enabled=[&](bool value){
         if(value)wait([&]{const auto s=state();return s.at("lifecycleState")!="closing"&&s.at("lifecycleState")!="opening";},"previous input transition completes before a new explicit Enable");
         return rpc.Success("cast.setTouchbackEnabled",{{"target",target},{"enabled",value},{"commandId",control::NewControlUuid()}});
@@ -69,9 +72,9 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     catch(...){std::cerr<<"consent state="<<state().dump()<<'\n';throw;}
     activate();
     wait([&]{return state().at("effectiveEnabled").get<bool>();},"foreground R2 input context becomes effective");
-    // Leave settings through its real toggle before injecting into the picture.
-    // On smaller runner desktops, the panel otherwise overlaps the test point.
-    wait([&]{return clickNamed(L"Receiver settings");},"close receiver settings before physical picture input");
+    // The product hides settings when control becomes active. If they remain
+    // visible, close them through the real toggle before picture input.
+    wait([&]{return !host.Controls()->ControlsVisible()||clickNamed(L"Receiver settings");},"receiver settings leave the picture before physical input");
     activate();
     Sleep(30);pump();
     const auto stream=endpoint.activeStream,opened=endpoint.nextStream;
@@ -93,12 +96,19 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     if(inputModeOnly){
         auto mode=[&]{return rpc.Success("nearcast.getInputMode",{{"target",target}});};
         auto select=[&](const char* value){return rpc.Success("nearcast.setInputMode",{{"target",target},{"inputMode",value},{"commandId",control::NewControlUuid()}});};
-        require(mode().at("inputMode")=="native","default mode through actual private route");
+        require(mode().at("inputMode")=="touch-to-mouse"&&state().at("acceptedInputTypes")==Json::array({"mouse"})&&
+            endpoint.openedTypes.front()==Json::array({"mouse"}),"new product target defaults to gestures and opens Mouse-only over actual R2");
+        const auto defaultBegin=endpoint.samples.size();
+        Sleep(20);inject(1,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);pump();Sleep(50);inject(1,POINTER_FLAG_UP);
+        wait([&]{return endpoint.samples.size()>=defaultBegin+2;},"default gesture tap reaches peer as a Mouse click");
+        for(auto i=defaultBegin;i<endpoint.samples.size();++i)require(endpoint.samples[i].inputType==axent::input::Type::Mouse,"default gesture never sends native Touch");
+        select("native");wait([&]{return state().at("effectiveEnabled").get<bool>()&&endpoint.activeStream!=stream;},"explicit native choice reopens the default gesture stream");
+        const auto nativeStream=endpoint.activeStream;
         Sleep(20);inject(1,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
         wait([&]{return endpoint.contacts.size()==1;},"hold native Touch before mode switch");
         const auto buffers=host.WebCast()->Snapshot().videoBuffers;
         select("touch-to-mouse");
-        wait([&]{return state().at("effectiveEnabled").get<bool>()&&endpoint.activeStream!=stream;},"mode switch reopens Mouse-only without another enable");
+        wait([&]{return state().at("effectiveEnabled").get<bool>()&&endpoint.activeStream!=nativeStream;},"mode switch reopens Mouse-only without another enable");
         require(endpoint.contacts.empty()&&endpoint.openedTypes.back()==Json::array({"mouse"})&&state().at("acceptedInputTypes")==Json::array({"mouse"}),"switch releases Touch and negotiates only Mouse");
         require(mode().at("inputMode")=="touch-to-mouse"&&state().at("receiverOptIn").get<bool>()&&state().at("controllerRequested").get<bool>(),"mode selection and both gates remain observed");
         inject(1,POINTER_FLAG_UP);

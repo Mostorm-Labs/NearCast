@@ -113,9 +113,18 @@ struct UnifiedHidReceiverHost::Impl {
             capability.authenticated_session = projection.axentSessionId;
             capability.source_binding_id = std::move(binding);
             capability.route_ready = true;
-            capability.input_types = {axent::input::Type::Touch};
-            capability.limits.allow_mouse = false;
-            capability.limits.max_contacts = 10;
+            // Product compatibility assumption, not a device capability report.
+            // Offer Mouse for RX gesture conversion on the desktop route.
+            // The same-session open response remains authoritative.
+            capability.input_types = {axent::input::Type::Mouse};
+            capability.limits.allow_touch = false;
+            capability.limits.allow_mouse = true;
+            capability.limits.max_contacts = 0;
+            capability.limits.buttons_mask = 3;
+            capability.limits.modifier_mask = 0;
+            capability.limits.allow_chords = false;
+            capability.limits.allow_detent_wheel = true;
+            capability.limits.allow_continuous_wheel = false;
             capability.limits.max_data_bytes = 4096;
             if (host.set_input_source(projection.axentSessionId, source))
                 defaultSources.emplace(projection.axentSessionId, DefaultSource{key, *state->videoBranchHandle, std::move(source)});

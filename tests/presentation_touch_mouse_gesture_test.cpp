@@ -8,6 +8,7 @@ void check(bool value,const char* message){if(!value)throw std::runtime_error(me
 int main(){try{
     PresentationControlTarget target{{"gesture",1},0,1,1};ControlsFrame frame;
     frame.regions={{target,{0,0,0,1280,720},false,false}};frame.regions[0].protocol="webcast";
+    frame.regions[0].desktopSource=true;frame.regions[0].touchbackSupported=true;
     PresentationTouchbackInput input;input.Update(frame,1280,720);Limits limits;limits.allow_touch=false;limits.modifier_mask=0;limits.allow_continuous_wheel=false;
     check(input.SetTargetEnabled(target,true,0,100,limits,TouchbackInputMode::TouchToMouse),"arm conversion on Mouse-only stream");
     std::uint64_t id=0;
@@ -95,6 +96,7 @@ int main(){try{
     settings.scrollSpeed=2;
     limits.allow_touch=true;input.SetTargetEnabled(target,true,10,2900000,limits,TouchbackInputMode::Native);
     out=sample(12000000,{{10,PresentationTouchPhase::Down,640,360}});check(out.size()==1&&out[0].inputType==Type::Touch,"native mode is exclusive and still sends real Touch");
+    check(!input.GestureFeedback(12000000),"native input never displays a gesture halo");
     input.CancelAll();input.TakeSamples();input.SetTargetEnabled(target,false);input.TakeSamples();
     limits.allow_touch=false;input.SetTargetEnabled(target,true,0,3100000,limits,TouchbackInputMode::TouchToMouse);
     sample(12200000,{{11,PresentationTouchPhase::Down,640,360}});

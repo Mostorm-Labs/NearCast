@@ -13,6 +13,7 @@ int main(){try{
     check(!PresentationTouchSampleTimeUs(UINT64_MAX,UINT64_MAX,1),"clock conversion cannot wrap the microsecond cursor");
     const PresentationControlTarget target{{"sample",1},0,1,1};
     ControlsFrame frame;frame.regions={{target,{0,0,0,1280,720},false,false}};frame.regions[0].protocol="webcast";
+    frame.regions[0].desktopSource=true;frame.regions[0].touchbackSupported=true;frame.regions[0].inputMode=TouchbackInputMode::Native;
     PresentationTouchbackInput input;input.Update(frame,1280,720);check(input.SetTargetEnabled(target,true),"target opt-in");
     input.Sample(1,100,{{70000,PresentationTouchPhase::Down,320,360},{90000,PresentationTouchPhase::Down,960,360}});
     auto samples=input.TakeSamples();

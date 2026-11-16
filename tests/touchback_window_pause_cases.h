@@ -40,7 +40,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     const auto target=state().at("target");
     // Pause/resize tests exercise native Touch explicitly. The input-mode
     // case below verifies that a new product target instead defaults to Mouse.
-    if(!inputModeOnly)rpc.Success("nearcast.setInputMode",{{"target",target},{"inputMode","native"},{"commandId",control::NewControlUuid()}});
+    if(!inputModeOnly)rpc.Success("cast.setInputMode",{{"target",target},{"inputMode","native"},{"commandId",control::NewControlUuid()}});
     auto enabled=[&](bool value){
         if(value)wait([&]{const auto s=state();return s.at("lifecycleState")!="closing"&&s.at("lifecycleState")!="opening";},"previous input transition completes before a new explicit Enable");
         return rpc.Success("cast.setTouchbackEnabled",{{"target",target},{"enabled",value},{"commandId",control::NewControlUuid()}});
@@ -94,8 +94,8 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     NativeTouchInjector touchDevice;
     auto inject=[&](UINT32 id,DWORD flags){require(GetAncestor(WindowFromPoint(touch),GA_ROOT)==parent,"Touch point remains inside owned window");POINTER_TOUCH_INFO info{};info.pointerInfo.pointerType=PT_TOUCH;info.pointerInfo.pointerId=id;info.pointerInfo.ptPixelLocation=touch;info.pointerInfo.pointerFlags=flags;LARGE_INTEGER now{};require(QueryPerformanceCounter(&now)!=FALSE,"fixture current Touch timestamp");info.pointerInfo.PerformanceCount=now.QuadPart;touchDevice.Send({info});};
     if(inputModeOnly){
-        auto mode=[&]{return rpc.Success("nearcast.getInputMode",{{"target",target}});};
-        auto select=[&](const char* value){return rpc.Success("nearcast.setInputMode",{{"target",target},{"inputMode",value},{"commandId",control::NewControlUuid()}});};
+        auto mode=[&]{return rpc.Success("cast.getInputMode",{{"target",target}});};
+        auto select=[&](const char* value){return rpc.Success("cast.setInputMode",{{"target",target},{"inputMode",value},{"commandId",control::NewControlUuid()}});};
         require(mode().at("inputMode")=="touch-to-mouse"&&state().at("acceptedInputTypes")==Json::array({"mouse"})&&
             endpoint.openedTypes.front()==Json::array({"mouse"}),"new product target defaults to gestures and opens Mouse-only over actual R2");
         const auto defaultBegin=endpoint.samples.size();
@@ -126,7 +126,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
         wait([&]{return endpoint.mouseButtons==1;},"moving after 500 ms commits remote drag");
         auto gestures=mode().at("gestureSettings");require(gestures.at("scrollSpeed")==1&&gestures.at("rightHoldMs")==2000&&gestures.at("rightClick")=="both"&&gestures.at("scrollDirection")=="reverse","default gestures use 1x scrolling, 2000 ms or two-finger right click and reversed scrolling");
         const auto settingsStream=endpoint.activeStream;gestures["rightHoldMs"]=1100;gestures["scrollDirection"]="reverse";
-        rpc.Success("nearcast.setInputMode",{{"target",target},{"gestureSettings",gestures},{"commandId",control::NewControlUuid()}});
+        rpc.Success("cast.setInputMode",{{"target",target},{"gestureSettings",gestures},{"commandId",control::NewControlUuid()}});
         wait([&]{return endpoint.mouseButtons==0;},"applying settings releases existing synthetic drag");
         require(endpoint.activeStream==settingsStream&&state().at("effectiveEnabled").get<bool>()&&mode().at("gestureSettings")==gestures,"settings update retains stream, both gates and observed configuration");
         inject(3,POINTER_FLAG_UP);touch.x-=40;

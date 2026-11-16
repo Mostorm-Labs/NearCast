@@ -113,7 +113,7 @@ struct UnifiedCastHost::Impl {
     std::string lastScrollDiagnostic;
     std::chrono::steady_clock::time_point nextScrollDiagnostic{};
     static Json NativeTouchTarget(const presentation::PresentationControlTarget& t){return {{"sessionId",t.session.id},{"sessionGeneration",std::to_string(t.session.generation)},{"slotId",std::to_string(t.slotId)},{"bindingGeneration",std::to_string(t.bindingGeneration)},{"lifecycleGeneration",std::to_string(t.lifecycleGeneration)}};}
-    Json MasterState()const{return {{"enabled",touchbackMasterEnabled},{"revision",std::to_string(touchbackMasterRevision)}};}
+    Json MasterState()const{return {{"enabled",touchbackMasterEnabled},{"revision",std::to_string(touchbackMasterRevision)},{"runtimeInstanceId",options.webcast.runtimeInstanceId}};}
     bool SetMaster(bool enabled){
         if(touchbackMasterEnabled==enabled)return true;
         touchbackMasterEnabled=enabled;++touchbackMasterRevision;
@@ -122,6 +122,7 @@ struct UnifiedCastHost::Impl {
             std::vector<Json> targets;for(const auto& entry:touchbackRequests)targets.push_back(Json::parse(entry.first));
             for(const auto& target:targets){touchbackOptIn[target.dump()]=false;EnableTouchback(target,false);touchback.Refresh(target);}
         }
+        endpoint.PublishUnifiedEvents({{"cast.touchbackMasterChanged",{{"state",MasterState()}}}});
         return true;
     }
     static const char* TouchbackPhase(webcast::TouchbackStreamState state){
@@ -276,7 +277,7 @@ struct UnifiedCastHost::Impl {
         const bool supported=ObserveHidTouchback(target)?hid&&hid->SupportsDesktopTouchback(*parsed):webcast::FullScreenWebCastInputSource(source);
         const auto key=target.dump();return Json{{"target",target},{"inputMode",ui::TouchbackInputModeName(InputMode(key))},
             {"gestureSettings",Json::parse(ui::TouchMouseSettingsJson(GestureSettings(key)))},{"switching",inputModeSwitching.count(key)!=0},
-            {"supported",supported},{"source",source},{"gestureControlSupported",!ObserveHidTouchback(target)||(hid&&hid->SupportsInputMode(*parsed,ui::TouchbackInputMode::TouchToMouse))},{"state",*state}};
+            {"supported",supported},{"source",source},{"gestureControlSupported",!ObserveHidTouchback(target)||(hid&&hid->SupportsInputMode(*parsed,ui::TouchbackInputMode::TouchToMouse))},{"state",touchback.Snapshot(Json::array({target})).at(0)}};
     }
     bool SetInputMode(const Json& target,const std::string& value,std::optional<ui::TouchMouseSettings> settings={}){
         const auto mode=ui::ParseTouchbackInputMode(value);const auto parsed=ParseTouchTarget(target);const auto state=ObserveTouchback(target);
@@ -1058,9 +1059,10 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
             const auto settings=params.contains("gestureSettings")?ui::ParseTouchMouseSettings(params.at("gestureSettings").dump()):std::nullopt;
             return s.SetInputMode(target,params.value("inputMode",std::string(ui::TouchbackInputModeName(s.InputMode(target.dump())))),settings);
         };
+        s.touchback.runtimeInstanceId=config.runtimeInstanceId;
         s.touchback.typedInputReady=true;
         s.touchback.changed=[&s](const Json& event){s.endpoint.PublishUnifiedEvents({{"cast.touchbackChanged",event}});};
-        callbacks.touchback=[&s](const std::string& method,const Json& params){return s.OnOwner([&s,method,params]{return method=="nearcast.getTouchbackMaster"||method=="nearcast.setTouchbackMaster"?s.touchback.MasterCall(method,params):method.rfind("nearcast.",0)==0?s.touchback.ModeCall(method,params):s.touchback.Call(method,params);});};
+        callbacks.touchback=[&s](const std::string& method,const Json& params){return s.OnOwner([&s,method,params]{return method=="cast.getTouchbackMaster"||method=="cast.setTouchbackMaster"?s.touchback.MasterCall(method,params):(method=="cast.getInputMode"||method=="cast.setInputMode")?s.touchback.ModeCall(method,params):s.touchback.Call(method,params);});};
         Json inputProtocols=Json::array();if(s.Enabled("webcast"))inputProtocols.push_back("webcast");if(s.Enabled("hid"))inputProtocols.push_back("hid");
         if(!inputProtocols.empty())config.touchbackCapability={{"capability","cast.touchback"},{"protocols",inputProtocols},
             {"inputTypes",Json::array({"touch","mouse"})},{"formats",Json::array({"input-sample-v1"})},
@@ -1068,7 +1070,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         config.webcastBackendCapability=control::WebCastBackendCapability();
         config.airplayCapability={{"supportsEvents",true},{"supportsLiveRename",true},{"passwordPolicy","startup-only"}};
         config.legacyMethods=Json::array({"cast.getSession","cast.stopSession","cast.getAudio","cast.setAudio","cast.setMuted",
-            "cast.getAirPlayName","cast.setAirPlayName","cast.getPinCodeConfig","cast.getWindowState","cast.setWindowState","cast.getBackendStatus","nearcast.getInputMode","nearcast.setInputMode","nearcast.getTouchbackMaster","nearcast.setTouchbackMaster"});
+            "cast.getAirPlayName","cast.setAirPlayName","cast.getPinCodeConfig","cast.getWindowState","cast.setWindowState","cast.getBackendStatus"});
         config.startup=s.startup;config.store=s.store;config.initialStore=std::move(observed);
         config.settingsCapability["supportsPersistence"]=static_cast<bool>(s.store);
         s.control=std::make_unique<control::UnifiedControlService>(std::move(config),std::move(callbacks));

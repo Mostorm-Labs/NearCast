@@ -61,8 +61,8 @@ inline constexpr std::array<ControlRouteDefinition,14> kUnifiedControlMethodRout
     {std::nullopt,"cast.getWebCastBackendState"},{std::nullopt,"cast.setPresentationFocus"},
     {std::nullopt,"cast.getTouchbackState"},{std::nullopt,"cast.setTouchbackEnabled"},
     {std::nullopt,"cast.setTouchbackResolutionPreference"},
-    {0x7F30,"nearcast.getInputMode",true},{0x7F31,"nearcast.setInputMode",true},
-    {0x7F32,"nearcast.getTouchbackMaster",true},{0x7F33,"nearcast.setTouchbackMaster",true}}};
+    {std::nullopt,"cast.getInputMode"},{std::nullopt,"cast.setInputMode"},
+    {std::nullopt,"cast.getTouchbackMaster"},{std::nullopt,"cast.setTouchbackMaster"}}};
 
 inline constexpr std::array<ControlRouteDefinition, 23> kControlPlaneMethodRoutes = {
     kCastGetSessionRoute,

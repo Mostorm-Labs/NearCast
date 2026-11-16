@@ -9,7 +9,12 @@
 [RX_TOUCHBACK_MASTER.md](RX_TOUCHBACK_MASTER.md)。下文的旧双门禁描述应结合该产品扩展阅读；
 冻结 R2 输入格式不变，已配对客户端只能开启自己的当前目标，且不能越过 RX 总开关。
 
-2026-11-06。适用于 NearCast RX 的 `codex/touchback-rx-joint-debug`。
+2026-11-16：输入策略与总开关已进入 AXTP 开发合同，方法 0x1620–0x1623，
+总开关事件 0x1616；写操作增加 controlVersion:1 / runtimeInstanceId 校验。
+Control Plane 按能力列表使用标准 cast.* 名称，旧 nearcast.* 私有路由已移除。
+手势 scrollSpeed 缺省为 1×，范围 0.5–4，不影响实体鼠标滚轮。
+
+2026-11-06 原始 R2 记录。适用于 NearCast RX 的 `codex/touchback-rx-joint-debug`。
 本文描述 R2 合同在 RX 产品中的控制行为；AXTP 字段与数值事实源仍为
 [AXTP input 规范](../../third_party/axent/third_party/axtp/specs/48-input-stream.md)、
 [R2 设计](../architecture/TYPED_INPUT_PROTOCOL_R2_REVIEW.md)。本次不新增 wire 字段、
@@ -54,7 +59,7 @@ NearCast 负责本地授权、逐路开关、错误提示、UI；Axent 负责公
   `resolutionPreference=inherit`、`resolutionState=inherit`；界面只显示跟随共享源。
   正式协议定义仍可供以后真正实现能力的后端使用。
 - 不宣告或接受旧 `cast.setTouchbackMode`。输入类型由采样自身表达；
-  `nearcast.getInputMode` / `nearcast.setInputMode` 选择 RX 产品输入策略。
+  `cast.getInputMode` / `cast.setInputMode` 选择 RX 产品输入策略。
   默认 `touch-to-mouse` 仅请求 Mouse，显式 `native` 请求实际共同支持的类型。
   两种策略互斥，切换须先释放旧输入上下文；不改变 R2 wire 格式。
 

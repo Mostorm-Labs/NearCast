@@ -93,7 +93,7 @@ NA20／NT10 当前首次真机开流返回 NOT_SUPPORTED(3)，尚无实机反控
 ## 接收端呈现与查询
 
 反控卡片显示 `Windows · 桌面客户端 · 整个屏幕` 等来源信息；未知来源明确显示未知。
-私有控制方法 `nearcast.getInputMode` 返回附加的 `source` 与 `supported`，控制台与 RX
+私有控制方法 `cast.getInputMode` 返回附加的 `source` 与 `supported`，控制台与 RX
 使用同一分类规则。正式 AXTP `cast.getTouchbackState` 的 schema 不增加这些产品字段。
 
 外部网页／其他发送端需自行实现本声明。升级 RX 不会自动给旧网页补充客户端事实。

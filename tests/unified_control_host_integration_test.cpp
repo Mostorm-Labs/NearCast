@@ -92,7 +92,11 @@ struct Rpc {
         }
         throw std::runtime_error("isolated AXTP response timeout");
     }
-    Json Call(const char* method,const Json& params) {
+    Json Call(const char* method,Json params) {
+        if(std::string(method)=="cast.setInputMode"||std::string(method)=="cast.setTouchbackMaster"){
+            if(!params.contains("controlVersion"))params["controlVersion"]=1;
+            if(!params.contains("runtimeInstanceId"))params["runtimeInstanceId"]=host.Control()->RuntimeInstanceId();
+        }
         const auto id=++next;socket.sendText(Json{{"sid",sid},{"op",7},{"d",{{"id",id},{"method",method},{"params",params}}}}.dump());return Take(8,id).at("d");
     }
     Json Success(const char* method,const Json& params) {
@@ -130,14 +134,18 @@ void CheckTouchbackMaster(){
     options.startupOverrides={{"enabledProtocols",Json::array()}};
     std::string error;require(host.Start(std::move(options),error),"master fixture starts without protocols or user windows");
     Rpc rpc(host);const auto cap=rpc.Success("cast.getControlCapabilities",Json::object());
-    require(std::find(cap["methods"].begin(),cap["methods"].end(),"nearcast.setTouchbackMaster")!=cap["methods"].end(),"master methods are advertised on actual AXTP endpoint");
-    require(rpc.Success("nearcast.getTouchbackMaster",Json::object()).at("enabled").get<bool>(),"master initially enabled without granting a route");
+    require(std::find(cap["methods"].begin(),cap["methods"].end(),"cast.setTouchbackMaster")!=cap["methods"].end(),"master methods are advertised on actual AXTP endpoint");
+    require(rpc.Success("cast.getTouchbackMaster",Json::object()).at("enabled").get<bool>(),"master initially enabled without granting a route");
     const Json off={{"enabled",false},{"commandId","master-off"}};
-    require(!rpc.Success("nearcast.setTouchbackMaster",off).at("enabled").get<bool>(),"actual private AXTP route disables master");
-    const auto disabled=rpc.Success("nearcast.setTouchbackMaster",off);
+    require(!rpc.Success("cast.setTouchbackMaster",off).at("enabled").get<bool>(),"standard AXTP route disables master");
+    const auto disabled=rpc.Success("cast.setTouchbackMaster",off);
     require(disabled.at("revision")=="1"&&!disabled.at("enabled").get<bool>(),"master replay is idempotent on product owner");
-    require(!rpc.Call("nearcast.setTouchbackMaster",{{"enabled",true},{"commandId","master-off"}}).at("status").at("ok").get<bool>(),"conflicting master command cannot enable input");
-    require(rpc.Success("nearcast.setTouchbackMaster",{{"enabled",true},{"commandId","master-on"}}).at("revision")=="2","new command restores master without route authorization");
+    require(!rpc.Call("cast.setTouchbackMaster",{{"enabled",true},{"commandId","master-off"}}).at("status").at("ok").get<bool>(),"conflicting master command cannot enable input");
+    require(rpc.Success("cast.setTouchbackMaster",{{"enabled",true},{"commandId","master-on"}}).at("revision")=="2","new command restores master without route authorization");
+    require(rpc.Events("cast.touchbackMasterChanged")==2,"standard master event emitted once per actual change");
+    auto stale=Json{{"enabled",false},{"commandId","stale-master"},{"controlVersion",1},{"runtimeInstanceId",control::NewControlUuid()}};
+    require(!rpc.Call("cast.setTouchbackMaster",stale).at("status").at("ok").get<bool>(),"stale runtime cannot disable current master");
+    require(rpc.Success("cast.getTouchbackMaster",Json::object()).at("enabled").get<bool>(),"stale runtime leaves master unchanged");
     host.Stop();std::cout<<"Actual AXTP receiver master query, mutation, replay and conflict passed\n";
 }
 void CheckStartupSelections(const std::filesystem::path& data) {

@@ -308,6 +308,10 @@ struct UnifiedControlService::Impl {
             result["airplayControl"]=options.airplayCapability;result["events"].push_back("cast.airplayChanged");result["statusSections"].push_back("airplay");
         }
         for(const auto& method:options.legacyMethods)result["methods"].push_back(method);
+        if(owner.touchback){
+            for(const auto* name:{"cast.getInputMode","cast.setInputMode","cast.getTouchbackMaster","cast.setTouchbackMaster"})result["methods"].push_back(name);
+            result["events"].push_back("cast.touchbackMasterChanged");
+        }
         if(options.touchbackCapability.is_object()){
             result["touchback"]=options.touchbackCapability;
             for(const auto* method:{"cast.getTouchbackState","cast.setTouchbackEnabled"})result["methods"].push_back(method);
@@ -391,7 +395,7 @@ struct UnifiedControlService::Impl {
         try {
             if(params.dump().size()>options.limits.maxRequestBytes)return Error(Status::busy(),"REQUEST_LIMIT");
             if(method=="cast.getControlCapabilities")return {Status::success(),Capabilities()};
-            if(method=="nearcast.getTouchbackMaster"||method=="nearcast.setTouchbackMaster"||method=="nearcast.getInputMode"||method=="nearcast.setInputMode"||method=="cast.getTouchbackState"||method=="cast.setTouchbackEnabled"||method=="cast.setTouchbackResolutionPreference"){
+            if(method=="cast.getTouchbackMaster"||method=="cast.setTouchbackMaster"||method=="cast.getInputMode"||method=="cast.setInputMode"||method=="cast.getTouchbackState"||method=="cast.setTouchbackEnabled"||method=="cast.setTouchbackResolutionPreference"){
                 if(method=="cast.setTouchbackResolutionPreference"&&!options.supportsTouchbackResolutionPreference)return Error(Status::not_supported(),"TOUCHBACK_OPTION_UNSUPPORTED");
                 auto handler=owner.touchback;lock.unlock();
                 return handler?handler(method,params):Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");

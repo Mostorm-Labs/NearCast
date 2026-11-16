@@ -82,36 +82,43 @@ Json TouchbackControl::Snapshot(const Json& targets){
     for(const auto& target:targets)if(target.is_object())result.push_back(State(target));return result;
 }
 TouchbackControl::Result TouchbackControl::ModeCall(const std::string& method,const Json& params){
-    const bool write=method=="nearcast.setInputMode";
-    if(!write&&method!="nearcast.getInputMode")return Error(Status::not_supported(),"METHOD_UNSUPPORTED");
-    if(!params.is_object()||(write?(params.size()<3||params.size()>4):params.size()!=1)||!params.contains("target")||!axent::control::validate_payload("cast.getTouchbackState",axent::control::PayloadRole::Request,{{"target",params.at("target")}}))return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+    const bool write=method=="cast.setInputMode";
+    if(!write&&method!="cast.getInputMode")return Error(Status::not_supported(),"METHOD_UNSUPPORTED");
+    if(!axent::control::validate_payload(method,axent::control::PayloadRole::Request,params))return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+    if(write&&params.at("controlVersion")!=1)return Error(Status::not_supported(),"CONTROL_VERSION_UNSUPPORTED");
+    if(write&&(runtimeInstanceId.empty()||params.at("runtimeInstanceId")!=runtimeInstanceId))return Error(Status::invalid_state(),"STALE_RUNTIME");
     const auto target=params.at("target");const auto observed=observe?observe(target):std::nullopt;
     if(!observed||observed->value("target",Json())!=target)return Error(Status::invalid_state(),"STALE_TARGET");
     if(!observeMode)return Error(Status::not_supported(),"INPUT_MODE_UNAVAILABLE");
     if(!write){const auto state=observeMode(target);return state?Result{Status::success(),*state}:Error(Status::invalid_state(),"STALE_TARGET");}
-    for(const auto& item:params.items())if(item.key()!="target"&&item.key()!="commandId"&&item.key()!="inputMode"&&item.key()!="gestureSettings")return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
-    if((!params.contains("inputMode")&&!params.contains("gestureSettings"))||(params.contains("inputMode")&&(!params["inputMode"].is_string()||(params["inputMode"]!="native"&&params["inputMode"]!="touch-to-mouse")))||!params.contains("commandId")||!params["commandId"].is_string()||params["commandId"].get_ref<const std::string&>().empty()||params["commandId"].get_ref<const std::string&>().size()>128)return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+    if((!params.contains("inputMode")&&!params.contains("gestureSettings"))||params.at("commandId").get_ref<const std::string&>().empty())return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+    Json options={{"target",target},{"commandId",params.at("commandId")},{"controlVersion",params.at("controlVersion")},{"runtimeInstanceId",params.at("runtimeInstanceId")}};
+    if(params.contains("inputMode"))options["inputMode"]=params.at("inputMode");
     if(params.contains("gestureSettings")){
-        const auto& g=params["gestureSettings"];
-        if(!g.is_object()||g.size()!=4+g.count("scrollSpeed")||!g.contains("rightClick")||(g["rightClick"]!="two-finger-tap"&&g["rightClick"]!="long-press"&&g["rightClick"]!="both")||!g.contains("rightHoldMs")||!g["rightHoldMs"].is_number_integer()||g["rightHoldMs"]<600||g["rightHoldMs"]>2000||!g.contains("scrollDirection")||(g["scrollDirection"]!="follow-finger"&&g["scrollDirection"]!="reverse")||!g.contains("feedback")||!g["feedback"].is_boolean())return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
-        if(g.contains("scrollSpeed")&&(!g["scrollSpeed"].is_number()||!std::isfinite(g["scrollSpeed"].get<double>())||g["scrollSpeed"]<0.5||g["scrollSpeed"]>4))return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+        options["gestureSettings"]=Json::object();
+        for(const auto* field:{"rightClick","rightHoldMs","scrollDirection","feedback","scrollSpeed"})
+            if(params.at("gestureSettings").contains(field))options["gestureSettings"][field]=params.at("gestureSettings").at(field);
     }
+    const Json command={{"method",method},{"params",options}};
     const auto id=params.at("commandId").get<std::string>();const auto now=std::chrono::steady_clock::now();
     for(auto it=replay_.begin();it!=replay_.end();)if(now-it->second.time>std::chrono::minutes(5))it=replay_.erase(it);else ++it;
-    if(const auto old=replay_.find(id);old!=replay_.end())return old->second.command==params?Result{old->second.result.status,observeMode(target).value_or(Json::object())}:Error(Status::invalid_argument(),"COMMAND_ID_CONFLICT");
+    if(const auto old=replay_.find(id);old!=replay_.end())return old->second.command==command?Result{old->second.result.status,observeMode(target).value_or(Json::object())}:Error(Status::invalid_argument(),"COMMAND_ID_CONFLICT");
     if(replay_.size()>=1024)return Error(Status::busy(),"REPLAY_LIMIT");
-    if(!(setInputOptions?setInputOptions(target,params):(!params.contains("gestureSettings")&&setInputMode&&setInputMode(target,params.at("inputMode").get<std::string>()))))return Error(Status::unavailable(),"INPUT_MODE_UNAVAILABLE");
-    const Result result{Status::success(),observeMode(target).value_or(Json::object())};replay_.emplace(id,Replay{params,result,now});Refresh(target);return result;
+    if(!(setInputOptions?setInputOptions(target,options):(!params.contains("gestureSettings")&&setInputMode&&setInputMode(target,params.at("inputMode").get<std::string>()))))return Error(Status::unavailable(),"INPUT_MODE_UNAVAILABLE");
+    const Result result{Status::success(),observeMode(target).value_or(Json::object())};replay_.emplace(id,Replay{command,result,now});Refresh(target);return result;
 }
 TouchbackControl::Result TouchbackControl::MasterCall(const std::string& method,const Json& params){
-    const bool write=method=="nearcast.setTouchbackMaster";
-    if(!write&&method!="nearcast.getTouchbackMaster")return Error(Status::not_supported(),"METHOD_UNSUPPORTED");
+    const bool write=method=="cast.setTouchbackMaster";
+    if(!write&&method!="cast.getTouchbackMaster")return Error(Status::not_supported(),"METHOD_UNSUPPORTED");
     if(!observeMaster||!setMasterEnabled)return Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");
-    if(!params.is_object()||(!write&&!params.empty())||(write&&(params.size()!=2||!params.contains("enabled")||!params["enabled"].is_boolean()||!params.contains("commandId")||!params["commandId"].is_string()||params["commandId"].get_ref<const std::string&>().empty()||params["commandId"].get_ref<const std::string&>().size()>128)))return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+    if(!axent::control::validate_payload(method,axent::control::PayloadRole::Request,params))return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
+    if(write&&params.at("controlVersion")!=1)return Error(Status::not_supported(),"CONTROL_VERSION_UNSUPPORTED");
+    if(write&&(runtimeInstanceId.empty()||params.at("runtimeInstanceId")!=runtimeInstanceId))return Error(Status::invalid_state(),"STALE_RUNTIME");
+    if(write&&params.at("commandId").get_ref<const std::string&>().empty())return Error(Status::invalid_argument(),"INVALID_ARGUMENT");
     if(!write)return {Status::success(),observeMaster()};
     const auto id=params.at("commandId").get<std::string>();const auto now=std::chrono::steady_clock::now();
     for(auto it=replay_.begin();it!=replay_.end();)if(now-it->second.time>std::chrono::minutes(5))it=replay_.erase(it);else ++it;
-    const Json command={{"method",method},{"params",params}};
+    const Json command={{"method",method},{"params",{{"enabled",params.at("enabled")},{"commandId",params.at("commandId")},{"controlVersion",params.at("controlVersion")},{"runtimeInstanceId",params.at("runtimeInstanceId")}}}};
     if(const auto old=replay_.find(id);old!=replay_.end())return old->second.command==command?Result{old->second.result.status,observeMaster()}:Error(Status::invalid_argument(),"COMMAND_ID_CONFLICT");
     if(replay_.size()>=1024)return Error(Status::busy(),"REPLAY_LIMIT");
     if(!setMasterEnabled(params.at("enabled").get<bool>()))return Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");
@@ -131,15 +138,16 @@ TouchbackControl::Result TouchbackControl::Call(const std::string& method,const 
     if(requested&&state.at("lifecycleState")=="closing")return Error(Status::invalid_state(),"INPUT_CLOSING");
     const auto commandId=params.at("commandId").get<std::string>();const auto now=std::chrono::steady_clock::now();
     for(auto it=replay_.begin();it!=replay_.end();)if(now-it->second.time>std::chrono::minutes(5))it=replay_.erase(it);else ++it;
+    const Json command={{"method",method},{"params",params}};
     const auto old=replay_.find(commandId);
-    if(old!=replay_.end())return old->second.command==params?Result{old->second.result.status,state}:Error(Status::invalid_argument(),"COMMAND_ID_CONFLICT");
+    if(old!=replay_.end())return old->second.command==command?Result{old->second.result.status,state}:Error(Status::invalid_argument(),"COMMAND_ID_CONFLICT");
     if(replay_.size()>=1024)return Error(Status::busy(),"REPLAY_LIMIT");
     if(requested&&!state.value("receiverOptIn",false))return Error(Status::not_supported(),"RECEIVER_OPT_IN_REQUIRED");
     const auto before=states_.count(key)?states_.at(key):state;
     if(resolution){if(!setResolution||!setResolution(target,params.at("resolutionPreference").get<std::string>()))return Error(Status::not_supported(),"TOUCHBACK_OPTION_UNSUPPORTED");}
     else if(!setEnabled||!setEnabled(target,requested))return Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");
     state=State(target);state["revision"]=std::to_string(++revisions_[key]);states_[key]=state;
-    const Result result{Status::success(),state};replay_.emplace(commandId,Replay{params,result,now});
+    const Result result{Status::success(),state};replay_.emplace(commandId,Replay{command,result,now});
     if(changed)changed({{"state",state},{"changedFields",Changes(before,state)},{"accepted",true}});return result;
 }
 }

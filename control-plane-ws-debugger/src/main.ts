@@ -766,7 +766,8 @@ function handleIncoming(data: unknown): void {
         try { if (webcastBackend.observeEvent(eventName, eventData)) requestBackendSnapshot(); }
         catch (error) { addErrorLog("Invalid WebCast backend event", error); requestCapabilities(); }
       }
-      if(eventName === "cast.touchbackChanged"){unified.stale=true;requestUnifiedSnapshot();}
+      if(eventName === "cast.touchbackMasterChanged")operatorConsole.invalidateMaster();
+      if(eventName === "cast.touchbackChanged"||eventName === "cast.touchbackMasterChanged"){unified.stale=true;requestUnifiedSnapshot();}
       if (eventData && unified.observeEvent(eventName, eventData)) {
         if (unified.capabilities) requestUnifiedSnapshot(); else requestCapabilities();
       }
@@ -985,7 +986,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
       unified.acceptOperation(result);
       // P1 progress is queried, not inferred from P0 operation events.
       unified.stale = true; requestUnifiedSnapshot();
-    } else if (["cast.setMuted","cast.setAudio","cast.setAirPlayName","cast.stopSession","cast.setWindowState","cast.setTouchbackEnabled","cast.setTouchbackResolutionPreference","nearcast.setInputMode"].includes(request.method)) {
+    } else if (["cast.setMuted","cast.setAudio","cast.setAirPlayName","cast.stopSession","cast.setWindowState","cast.setTouchbackEnabled","cast.setTouchbackResolutionPreference","cast.setInputMode","cast.setTouchbackMaster"].includes(request.method)) {
       unified.stale=true;requestUnifiedSnapshot();
     }
   } catch (error) {

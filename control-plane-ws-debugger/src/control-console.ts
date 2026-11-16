@@ -27,12 +27,15 @@ export class ControlConsole {
   private inputModes=new Map<string,{inputMode:string;revision:string;gestureSettings?:JsonObject;gestureControlSupported?:boolean;supported?:boolean;source?:JsonObject}>();
   private modeQueries=new Map<number,{key:string;revision:string}>();
   private nextModeQuery=0;
+  private master?:JsonObject;
+  private masterQuery?:number;
+  private masterFailed=false;
   private touchbackPanel: TouchbackPanel;
   constructor(private readonly root: HTMLElement) {
     root.innerHTML = `<div class="console-heading"><div><h2>Receiver controls</h2></div><button class="secondary-action" data-refresh>Refresh state</button></div>
       <div class="console-health" role="status"></div><div class="receiver-overview"></div>
       <div class="receiver-actions"><button class="secondary-action" data-global-action="raise">Show receiver</button><button class="secondary-action" data-global-action="mute">Mute all</button><button class="secondary-action danger-action" data-global-action="stop-all">Stop all…</button><span class="global-confirm" role="status"></span></div>
-      <div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Layout & view</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>State events <span class="presentation-event-count">0</span></summary><p>Only complete synchronized state is displayed. Inspect full frames in Advanced.</p><ol class="presentation-event-list"></ol></details></section><section class="touchback-workspace" aria-label="Touchback control"><h3>Remote control</h3><p class="touchback-state" role="status"></p><div class="touchback-controls"></div></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Audio selection and actual output readiness are shown separately. Check the screen and speakers for media quality.</p>
+      <div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Layout & view</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>State events <span class="presentation-event-count">0</span></summary><p>Only complete synchronized state is displayed. Inspect full frames in Advanced.</p><ol class="presentation-event-list"></ol></details></section><section class="touchback-workspace" aria-label="Touchback control"><h3>Remote control</h3><button class="secondary-action" data-touchback-master disabled>Receiver input: unknown</button><p class="touchback-state" role="status"></p><div class="touchback-controls"></div></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Audio selection and actual output readiness are shown separately. Check the screen and speakers for media quality.</p>
       <section class="airplay-workspace"><h3>AirPlay</h3><p class="airplay-state" role="status"></p><label class="airplay-name-label">Receiver name<div class="setting-edit"><input data-airplay-name maxlength="63" autocomplete="off"><button class="secondary-action" data-airplay-rename>Rename</button></div></label><p class="password-policy"></p><details><summary>Authentication activity</summary><ol class="authentication-events"></ol></details></section>
       <section class="codes-workspace"><h3>Current pairing codes</h3><button class="secondary-action" data-refresh-codes>Refresh codes</button><p>AirPlay <strong data-code="airplay"></strong></p><p>WebCast <strong data-code="webcast"></strong></p><small>Current authentication / selected backend only. Credentials are redacted in Traffic and exports.</small></section>
       <section class="backend-workspace"><h3>WebCast backend</h3><div class="backend-state"></div></section></section>
@@ -42,13 +45,13 @@ export class ControlConsole {
       <p class="console-error" role="alert" hidden></p><div class="console-operation" role="status" aria-live="polite">No command sent.</div>`;
     this.touchbackPanel=new TouchbackPanel(root.querySelector<HTMLElement>(".touchback-controls")!,{onGestureSettings:(entry,settings)=>{
       if(!this.state)return;
-      try{const params=this.state.unified.prepare("nearcast.setInputMode",{gestureSettings:{...settings}},entry.key);this.sendLegacy("nearcast.setInputMode",params);}
+      try{const params=this.state.unified.prepare("cast.setInputMode",{gestureSettings:{...settings}},entry.key);this.sendLegacy("cast.setInputMode",params);}
       catch(error){this.state.error("Gesture settings were not sent",error);}
     }});
     root.addEventListener("change", e => {
       const element = e.target as HTMLInputElement | HTMLSelectElement;
       if(element.matches("[data-touchback-input-mode]")&&this.state){
-        try{const params=this.state.unified.prepare("nearcast.setInputMode",{inputMode:element.value},element.dataset.target!);this.sendLegacy("nearcast.setInputMode",params);}
+        try{const params=this.state.unified.prepare("cast.setInputMode",{inputMode:element.value},element.dataset.target!);this.sendLegacy("cast.setInputMode",params);}
         catch(error){this.state.error("Input mode request was not sent",error);}return;
       }
       if(element.matches("[data-touchback-resolution]")&&this.state){
@@ -69,12 +72,16 @@ export class ControlConsole {
         root.querySelectorAll<HTMLElement>("[data-setting-group]").forEach(row => row.hidden = row.dataset.settingGroup !== button.dataset.group);
         root.querySelector(".setting-rows")!.scrollTop = 0; return;
       }
-      if (button.hasAttribute("data-refresh")) { for(const [key,mode]of this.inputModes)if(mode.inputMode==="unknown")this.inputModes.delete(key);this.state.refresh(); return; }
+      if (button.hasAttribute("data-refresh")) {this.invalidateMaster(); for(const [key,mode]of this.inputModes)if(mode.inputMode==="unknown")this.inputModes.delete(key);this.state.refresh(); return; }
       if (button.hasAttribute("data-refresh-codes")) { this.state.refreshCodes(); return; }
       if (button.hasAttribute("data-query")) { this.query(); return; }
       if (button.hasAttribute("data-dismiss-command")) { this.busyCommand = undefined; if (this.pollTimer) clearTimeout(this.pollTimer); this.pollTimer = undefined; this.update(this.state); return; }
       if (button.hasAttribute("data-cancel-stop")) { this.confirmStop = undefined; this.update(this.state); return; }
       try {
+        if(button.hasAttribute("data-touchback-master")){
+          if(typeof this.master?.enabled!=="boolean")throw new Error("Refresh receiver master state first");
+          this.sendLegacy("cast.setTouchbackMaster",this.state.unified.prepare("cast.setTouchbackMaster",{enabled:!this.master.enabled}));return;
+        }
         if(button.hasAttribute("data-touchback-toggle")){
           const params=this.state.unified.prepare("cast.setTouchbackEnabled",{enabled:button.dataset.enabled==="true"},button.dataset.target!);
           this.sendLegacy("cast.setTouchbackEnabled",params);return;
@@ -121,17 +128,21 @@ export class ControlConsole {
     const alert = this.root.querySelector<HTMLElement>(".console-error")!;
     alert.textContent = message; alert.hidden = false;
   }
+  invalidateMaster(){this.master=undefined;this.masterQuery=undefined;this.masterFailed=false;}
   acceptLegacyResponse(id:number,ok:boolean,result?:JsonObject,statusCode?:number){
+    if(this.masterQuery===id){this.masterQuery=undefined;this.master=ok&&typeof result?.enabled==="boolean"&&result.runtimeInstanceId===this.epoch?result:undefined;this.masterFailed=!this.master;if(this.state)this.update(this.state);return;}
+    if(this.legacyPending===id&&this.legacyMethod==="cast.setTouchbackMaster")this.invalidateMaster();
     const query=this.modeQueries.get(id);
     if(query){this.modeQueries.delete(id);const mode=ok&&(result?.inputMode==="native"||result?.inputMode==="touch-to-mouse")?String(result.inputMode):"unknown";this.inputModes.set(query.key,{inputMode:mode,revision:query.revision,gestureSettings:parseGestureSettings(result?.gestureSettings)?result?.gestureSettings as JsonObject:undefined,gestureControlSupported:result?.gestureControlSupported!==false,supported:result?.supported===true,source:object(result?.source)??undefined});if(this.state)this.update(this.state);return;}
     if(this.legacyPending!==id)return;
-    if(this.legacyMethod==="nearcast.setInputMode")this.inputModes.clear();
+    if(this.legacyMethod==="cast.setInputMode")this.inputModes.clear();
     if(result?.reason==="UNKNOWN_OUTCOME"||statusCode===0x0006||statusCode===0x003e){this.requestTimedOut(id);return;}
     this.legacyPending=undefined;
     if(ok&&this.state)this.state.unified.stale=true;
     this.legacyMessage=ok?`${this.legacyMethod}: request accepted${result?.publishState?` · Discovery: ${result.publishState}`:""}. Refreshing observed state; acceptance is not cleanup or publication proof.`:`${this.legacyMethod}: request failed${result?.reason?`: ${result.reason}`:""}. No retry was sent.`;
   }
   requestTimedOut(id:number){
+    if(this.masterQuery===id){this.masterQuery=undefined;this.master=undefined;this.masterFailed=true;return;}
     const query=this.modeQueries.get(id);if(query){this.modeQueries.delete(id);this.inputModes.set(query.key,{inputMode:"unknown",revision:query.revision});if(this.state)this.update(this.state);return;}
     if(this.legacyPending!==id)return;this.legacyPending=undefined;
     if(this.state)this.state.unified.stale=true;
@@ -182,7 +193,7 @@ export class ControlConsole {
     const { unified, backend, connected } = state, snapshot = unified.snapshot, caps = unified.capabilities;
     this.root.querySelector<HTMLButtonElement>("[data-refresh]")!.disabled = !connected;
     const epoch = caps?.runtimeInstanceId;
-    if (epoch && epoch !== this.epoch) { this.inputModes.clear();this.modeQueries.clear();this.drafts.clear(); this.confirmStop = undefined; this.busyCommand = undefined; this.resumeQueryAfterSync = false; if(this.legacyPending)this.requestTimedOut(this.legacyPending);this.epoch = epoch; }
+    if (epoch && epoch !== this.epoch) { this.invalidateMaster(); this.inputModes.clear();this.modeQueries.clear();this.drafts.clear(); this.confirmStop = undefined; this.busyCommand = undefined; this.resumeQueryAfterSync = false; if(this.legacyPending)this.requestTimedOut(this.legacyPending);this.epoch = epoch; }
     const operation = unified.lastOperation;
     if (this.busyCommand && unified.lastCommand?.commandId !== this.busyCommand) this.busyCommand = undefined;
     if (this.busyCommand && operation?.commandId === this.busyCommand && operation.state !== "queued") {
@@ -190,7 +201,7 @@ export class ControlConsole {
     }
     if (!connected && this.pollTimer) { clearTimeout(this.pollTimer); this.pollTimer = undefined; }
     if (!connected && this.busyCommand) this.resumeQueryAfterSync = true;
-    if(!connected){this.modeQueries.clear();this.inputModes.clear();}
+    if(!connected){this.invalidateMaster();this.modeQueries.clear();this.inputModes.clear();}
     if(!connected&&this.legacyPending)this.requestTimedOut(this.legacyPending);
     const fresh = connected && !unified.stale && !!snapshot, locked = !fresh || !!this.busyCommand || this.legacyPending!==undefined;
     if (fresh && this.busyCommand && this.resumeQueryAfterSync) {
@@ -208,6 +219,14 @@ export class ControlConsole {
       ["Audio",audio?.masterMuted===true?"Master muted":`${displayValue(audio?.mixMode)} · ${displayValue(audio?.controlMode)}`]
     ].map(([title,value])=>`<div><span>${escape(title)}</span><strong>${fresh?escape(value):"—"}</strong></div>`).join("");
     const supported=Array.isArray(caps?.methods)?caps.methods:[];
+    if(fresh&&supported.includes("cast.getTouchbackMaster")&&!this.master&&!this.masterQuery&&!this.masterFailed){
+      this.masterQuery=-1;
+      this.masterQuery=state.send("cast.getTouchbackMaster",{});
+    }
+    const masterButton=this.root.querySelector<HTMLButtonElement>("[data-touchback-master]")!;
+    masterButton.disabled=locked||!this.master||!supported.includes("cast.setTouchbackMaster");
+    masterButton.textContent=`Receiver input: ${typeof this.master?.enabled==="boolean"?(this.master.enabled?"On":"Off"):"unknown"}`;
+    masterButton.setAttribute("aria-pressed",String(this.master?.enabled===true));
     for(const [action,method] of [["raise","cast.setWindowState"],["mute","cast.setMuted"],["stop-all","cast.stopSession"]]){
       const button=this.root.querySelector<HTMLButtonElement>(`[data-global-action="${action}"]`)!;
       button.disabled=locked||!supported.includes(method);
@@ -281,11 +300,11 @@ export class ControlConsole {
         return target?.sessionId===session?.id&&target?.sessionGeneration===session?.generation&&target?.slotId===String(choice.target.slotId)&&target?.bindingGeneration===choice.target.bindingGeneration&&target?.lifecycleGeneration===choice.target.lifecycleGeneration;
       }):undefined;
       const revision=String(state?.revision??""),cached=this.inputModes.get(choice.key);
-      if(fresh&&state&&methods.includes("nearcast.getInputMode")&&cached?.revision!==revision&&![...this.modeQueries.values()].some(query=>query.key===choice.key)){
+      if(fresh&&state&&methods.includes("cast.getInputMode")&&cached?.revision!==revision&&![...this.modeQueries.values()].some(query=>query.key===choice.key)){
         // send() synchronously renders the console. Reserve this query first
         // so nested renders cannot enqueue the same read again.
         const marker=--this.nextModeQuery,query={key:choice.key,revision};this.modeQueries.set(marker,query);
-        try{const params=unified.prepare("nearcast.getInputMode",{},choice.key),id=this.state!.send("nearcast.getInputMode",params);
+        try{const params=unified.prepare("cast.getInputMode",{},choice.key),id=this.state!.send("cast.getInputMode",params);
           if(id!==undefined)this.modeQueries.set(id,query);
         }finally{this.modeQueries.delete(marker);}
       }
@@ -296,7 +315,7 @@ export class ControlConsole {
     }):[];
     this.touchbackPanel.update(entries,{surface:"controller",capability:touchCapability,synchronized:fresh,busy:!!this.busyCommand||!!this.legacyPending,
       canSetEnabled:methods.includes("cast.setTouchbackEnabled")&&touchCapability?.supportsControlPlane===true,
-      canSetInputMode:methods.includes("nearcast.setInputMode"),canSetResolution:methods.includes("cast.setTouchbackResolutionPreference")});
+      canSetInputMode:methods.includes("cast.setInputMode"),canSetResolution:methods.includes("cast.setTouchbackResolutionPreference")});
     this.root.querySelector(".source-count")!.textContent = String(choices.length);
     this.root.querySelector(".source-cards")!.innerHTML = choices.length ? choices.map(choice => {
       const session = object(choice.target.session), same = (value: JsonValue) => { const s = object(value); return !!s && !!session && s.id === session.id && s.generation === session.generation; };

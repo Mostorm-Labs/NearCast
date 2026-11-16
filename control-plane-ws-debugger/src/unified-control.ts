@@ -144,12 +144,19 @@ export class UnifiedDebugState {
         return ref?.id === session.id && ref?.generation === session.generation;
       });
       const key = JSON.stringify(target);
-      return [{ key, label: `Slot ${String(target.slotId)} · ${String(source?.protocol ?? "?")} · ${String(session.id)} / ${String(session.generation)}`, target: clone(target) }];
+      return [{ key, label: `Slot ${String(target.slotId)} 路 ${String(source?.protocol ?? "?")} 路 ${String(session.id)} / ${String(session.generation)}`, target: clone(target) }];
     });
   }
   prepare(method: string, base: JsonObject, targetKey = ""): JsonObject {
+    if(method==="cast.getTouchbackMaster"||method==="cast.setTouchbackMaster"){
+      if(this.stale||!this.snapshot||!this.capabilities)throw new Error("Refresh a consistent Unified snapshot first");
+      if(!Array.isArray(this.capabilities.methods)||!this.capabilities.methods.includes(method))throw new Error("Receiver master control is unavailable");
+      if(method==="cast.getTouchbackMaster")return {};
+      if(typeof base.enabled!=="boolean")throw new Error("Touchback enabled must be boolean");
+      return {enabled:base.enabled,commandId:identity(this.newUuid()),controlVersion:1,runtimeInstanceId:this.capabilities.runtimeInstanceId};
+    }
     if(method==="cast.setTouchbackMode")throw new Error("Per-stream input modes are retired");
-    if(method==="nearcast.getInputMode"||method==="nearcast.setInputMode"||method==="cast.getTouchbackState"||method==="cast.setTouchbackEnabled"||method==="cast.setTouchbackResolutionPreference"){
+    if(method==="cast.getInputMode"||method==="cast.setInputMode"||method==="cast.getTouchbackState"||method==="cast.setTouchbackEnabled"||method==="cast.setTouchbackResolutionPreference"){
       if(this.stale||!this.snapshot||!this.capabilities)throw new Error("Refresh a consistent Unified snapshot first");
       if(!Array.isArray(this.capabilities.methods)||!this.capabilities.methods.includes(method))throw new Error("Touchback is unavailable");
       const choice=this.targets().find(t=>t.key===targetKey),session=object(choice?.target.session);
@@ -157,12 +164,12 @@ export class UnifiedDebugState {
       const source=(this.snapshot.sessions as JsonValue[]).map(object).find(s=>object(s?.session)?.id===session.id&&object(s?.session)?.generation===session.generation);
       if(source?.protocol!=="webcast"&&source?.protocol!=="hid")throw new Error("Touchback requires WebCast or NA20 / NT10");
       const target={sessionId:session.id,sessionGeneration:session.generation,slotId:String(choice.target.slotId),bindingGeneration:choice.target.bindingGeneration,lifecycleGeneration:choice.target.lifecycleGeneration};
-      if(method==="cast.getTouchbackState"||method==="nearcast.getInputMode")return {target};
-      if(method==="nearcast.setInputMode"){
+      if(method==="cast.getTouchbackState"||method==="cast.getInputMode")return {target};
+      if(method==="cast.setInputMode"){
         if(base.inputMode!==undefined&&base.inputMode!=="native"&&base.inputMode!=="touch-to-mouse")throw new Error("Invalid input mode");
         if(base.gestureSettings!==undefined&&!parseGestureSettings(base.gestureSettings))throw new Error("Invalid gesture settings");
         if(base.inputMode===undefined&&base.gestureSettings===undefined)throw new Error("Choose input mode or gesture settings");
-        return {target,...(base.inputMode===undefined?{}:{inputMode:base.inputMode}),...(base.gestureSettings===undefined?{}:{gestureSettings:base.gestureSettings}),commandId:identity(this.newUuid())};
+        return {target,controlVersion:1,runtimeInstanceId:this.capabilities.runtimeInstanceId,...(base.inputMode===undefined?{}:{inputMode:base.inputMode}),...(base.gestureSettings===undefined?{}:{gestureSettings:base.gestureSettings}),commandId:identity(this.newUuid())};
       }
       if(method==="cast.setTouchbackEnabled") {
         if(typeof base.enabled!=="boolean")throw new Error("Touchback enabled must be boolean");

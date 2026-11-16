@@ -17,7 +17,7 @@ try {
   const epoch='00000000-0000-4000-8000-000000000001';
   const target={session:{id:'fixture-webcast',generation:'18446744073709551614'},slotId:0,bindingGeneration:'9007199254740993',lifecycleGeneration:'12'};
   const values={layoutMode:'grid',contentAdaptation:'auto-fit',audioControlMode:'manual',audioMixMode:'exclusive',capacity:2,enabledProtocols:['hid','airplay','webcast'],profileHint:'unified',presentationAutoEnter:true,presentationMode:'manual',presentationSidebar:'right',presentationAudioFollow:true,presentationFocusOnDoubleClick:true,presentationGridOnDoubleClick:false,canvasMode:'adaptive',baseWidth:1280,baseHeight:720,maxWidth:16384,maxHeight:16384};
-  const caps={runtimeInstanceId:epoch,supportedControlVersions:[1],methods:['cast.setPresentationSettings','cast.stopPresentation','cast.setSessionAudioEnabled','cast.setPresentationFocus','cast.getControlOperation','cast.setMuted','cast.stopSession','cast.setWindowState','cast.setAirPlayName','cast.getTouchbackState','cast.setTouchbackEnabled','cast.setTouchbackResolutionPreference','nearcast.getInputMode','nearcast.setInputMode'],events:["cast.presentationChanged","cast.presentationSettingsChanged","cast.audioPolicyChanged","cast.controlOperationChanged","cast.touchbackChanged"],audioPolicy:{supportsPerSessionEnable:true,supportsMasterMute:true},presentationSettings:{fields:Object.keys(values),supportsPersistence:true},meetingPresentation:{supportsFocusView:true},touchback:{protocols:['webcast'],inputTypes:['touch'],formats:['input-sample-v1'],supportsPerTarget:true,supportsControlPlane:true},airplayControl:{supportsLiveRename:true}};
+  const caps={runtimeInstanceId:epoch,supportedControlVersions:[1],methods:['cast.setPresentationSettings','cast.stopPresentation','cast.setSessionAudioEnabled','cast.setPresentationFocus','cast.getControlOperation','cast.setMuted','cast.stopSession','cast.setWindowState','cast.setAirPlayName','cast.getTouchbackState','cast.setTouchbackEnabled','cast.setTouchbackResolutionPreference','cast.getInputMode','cast.setInputMode','cast.getTouchbackMaster','cast.setTouchbackMaster'],events:["cast.presentationChanged","cast.presentationSettingsChanged","cast.audioPolicyChanged","cast.controlOperationChanged","cast.touchbackChanged"],audioPolicy:{supportsPerSessionEnable:true,supportsMasterMute:true},presentationSettings:{fields:Object.keys(values),supportsPersistence:true},meetingPresentation:{supportsFocusView:true},touchback:{protocols:['webcast'],inputTypes:['touch'],formats:['input-sample-v1'],supportsPerTarget:true,supportsControlPlane:true},airplayControl:{supportsLiveRename:true}};
   const snapshot={controlSync:{controlVersion:1,runtimeInstanceId:epoch,revision:'9007199254740993',eventSequence:'10'},receivers:[{receiverId:'webcast',protocol:'webcast',state:'ready'}],sessions:[{receiverId:'webcast',protocol:'webcast',session:target.session}],presentation:{layoutMode:'grid',contentAdaptation:'auto-fit',lifecycleGeneration:'12',slots:[{occupied:true,slotId:0,bindingGeneration:target.bindingGeneration,target}],meeting:{revision:'23',autoEnter:true,autoEnterSuppressed:false,mode:'manual',sidebar:'right',audioFollow:true,focusOnDoubleClick:true,gridOnDoubleClick:false,sidebarPage:0,sidebarPageCount:2}},touchback:[{target:{sessionId:target.session.id,sessionGeneration:target.session.generation,slotId:'0',bindingGeneration:target.bindingGeneration,lifecycleGeneration:target.lifecycleGeneration},receiverOptIn:true,controllerRequested:false,effectiveEnabled:false,acceptedInputTypes:[],lifecycleState:'inactive',format:'input-sample-v1',canvasRevision:'12',geometryRevision:'9',revision:'0',diagnosticReason:'DISABLED',resolutionPreference:'inherit'}],airplay:{enabled:true,displayName:'NearCast browser fixture',publishState:'published',randomPasswordEnabled:true,attempts:[{attemptId:'18446744073709551614',state:'waitingForPassword'}]},audioPolicy:{masterMuted:false,enabledSessions:[],effectiveAudioSessions:[]},window:{},presentationSettings:{settingsRevision:'9007199254740993',settingsEventSequence:'20',lockedFields:[],configured:{...values},applied:{...values},activeStartup:{...values},persistedValues:{...values},pendingRestart:[],unsavedFields:[],unappliedFields:[],storageState:'ready',storeRevision:'5',appliedControlRevision:'9007199254740993'}};
   // A connected HID device and an ended connection are session records, not
   // additional sharing sources. Only the occupied presentation slot is active.
@@ -27,7 +27,7 @@ try {
   );
   snapshot.presentation.appliedCapacity=2;
   snapshot.presentation.slots.push({occupied:false,slotId:1,bindingGeneration:'0'});
-  const writes=[];const touchWrites=[];let operation;let hold=false;let peer;let timeoutNext=false;let currentCode='TEST';let inputMode='native';let gestureSettings={rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true};const modeWrites=[];
+  const writes=[];const touchWrites=[];let operation;let hold=false;let peer;let timeoutNext=false;let currentCode='TEST';let inputMode='native';let gestureSettings={rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true};const modeWrites=[];const masterWrites=[];let masterEnabled=true;let masterRevision='0';
   await page.routeWebSocket('ws://127.0.0.1:18720/', socket=>{
     peer=socket;
     socket.onMessage(raw=>{
@@ -42,8 +42,10 @@ try {
       else if(method==='cast.getControlCapabilities')result=caps;
       else if(method==='cast.getStatus'){if(hold)return;result=snapshot;}
       else if(method==='cast.getControlOperation')result=operation;
-      else if(method==='nearcast.getInputMode')result={target:params.target,inputMode,gestureSettings,supported:true,gestureControlSupported:true,source:{platform:'windows',clientKind:'desktop',displaySurface:'monitor'},state:snapshot.touchback[0],switching:false};
-      else if(method==='nearcast.setInputMode'){modeWrites.push(structuredClone(params));if(params.inputMode)inputMode=params.inputMode;if(params.gestureSettings)gestureSettings=params.gestureSettings;snapshot.touchback[0].revision=String(BigInt(snapshot.touchback[0].revision)+1n);result={target:params.target,inputMode,gestureSettings,state:snapshot.touchback[0],switching:false};}
+      else if(method==='cast.getTouchbackMaster')result={enabled:masterEnabled,revision:masterRevision,runtimeInstanceId:epoch};
+      else if(method==='cast.setTouchbackMaster'){masterWrites.push(structuredClone(params));masterEnabled=params.enabled;masterRevision=String(BigInt(masterRevision)+1n);result={enabled:masterEnabled,revision:masterRevision,runtimeInstanceId:epoch};}
+      else if(method==='cast.getInputMode')result={target:params.target,inputMode,gestureSettings,supported:true,gestureControlSupported:true,source:{platform:'windows',clientKind:'desktop',displaySurface:'monitor'},state:snapshot.touchback[0],switching:false};
+      else if(method==='cast.setInputMode'){modeWrites.push(structuredClone(params));if(params.inputMode)inputMode=params.inputMode;if(params.gestureSettings)gestureSettings=params.gestureSettings;snapshot.touchback[0].revision=String(BigInt(snapshot.touchback[0].revision)+1n);result={target:params.target,inputMode,gestureSettings,state:snapshot.touchback[0],switching:false};}
       else {
         (method.startsWith('cast.setTouchback') ? touchWrites : writes).push(structuredClone({method,params}));
         operation={controlVersion:1,runtimeInstanceId:epoch,clientInstanceId:params.clientInstanceId,commandId:params.commandId,state:'applied'};
@@ -180,7 +182,16 @@ try {
   await page.waitForFunction(()=>document.querySelector('[data-touchback-resolution]')?.closest('label')?.hidden===true);
   assert.match(await page.locator('[data-touchback-target]').innerText(),/Video quality: Follows the shared source/);
   if(process.env.NEARCAST_UI_ARTIFACTS){
-    const out=process.env.NEARCAST_UI_ARTIFACTS;await mkdir(out,{recursive:true});
+    await page.waitForFunction(()=>document.querySelector('[data-touchback-master]').disabled===false);
+  await page.locator('[data-touchback-master]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-master]').textContent.includes('Off')&&!document.querySelector('[data-touchback-master]').disabled);
+  assert.equal(masterWrites.length,1);assert.equal(masterWrites[0].controlVersion,1);assert.equal(masterWrites[0].runtimeInstanceId,epoch);
+  masterEnabled=true;masterRevision=String(BigInt(masterRevision)+1n);
+  peer.send(JSON.stringify({op:6,d:{event:'cast.touchbackMasterChanged',data:{state:{enabled:true,revision:masterRevision,runtimeInstanceId:epoch}}}}));
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-master]').textContent.includes('On')&&!document.querySelector('[data-touchback-master]').disabled);
+  assert.equal(masterWrites.length,1,'master events and resnapshot cannot replay writes');
+  assert.equal(modeWrites[0].controlVersion,1);assert.equal(modeWrites[0].runtimeInstanceId,epoch);
+  const out=process.env.NEARCAST_UI_ARTIFACTS;await mkdir(out,{recursive:true});
     await page.locator('.touchback-workspace').screenshot({path:path.join(out,'touchback-console-desktop.png')});
     await page.setViewportSize({width:390,height:844});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'small control console has no horizontal overflow');

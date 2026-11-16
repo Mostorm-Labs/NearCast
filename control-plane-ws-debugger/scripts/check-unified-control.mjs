@@ -146,7 +146,7 @@ eventMirror.beginConnection();assert.equal(eventMirror.presentationEvents.length
 console.log("Presentation control event observations: bounded history, exact dual cursors, duplicate filtering and complete-snapshot barrier passed.");
 
 const touchState=new UnifiedDebugState(id);
-const touchCaps={...caps,methods:[...caps.methods,"cast.getTouchbackState","cast.setTouchbackEnabled","nearcast.getInputMode","nearcast.setInputMode"],touchback:{inputTypes:["touch"],formats:["input-sample-v1"]}};
+const touchCaps={...caps,methods:[...caps.methods,"cast.getTouchbackState","cast.setTouchbackEnabled","cast.getInputMode","cast.setInputMode","cast.getTouchbackMaster","cast.setTouchbackMaster"],touchback:{inputTypes:["touch"],formats:["input-sample-v1"]}};
 const touchSnapshot=structuredClone(snapshot);touchSnapshot.sessions[0].protocol="webcast";
 touchState.acceptCapabilities(touchCaps);touchState.acceptSnapshot(touchSnapshot);
 const tk=touchState.targets()[0].key,enableTouch=touchState.prepare("cast.setTouchbackEnabled",{enabled:true},tk);
@@ -157,16 +157,20 @@ assert.notEqual(touchState.prepare("cast.setTouchbackEnabled",{enabled:false},tk
 assert.throws(()=>touchState.prepare("cast.setTouchbackEnabled",{enabled:"yes"},tk),/boolean/);
 assert.throws(()=>touchState.prepare("cast.setTouchbackMode",{mode:"mouse",requirement:"preferred"},tk),/retired/i,"retired mode cannot be sent even through generic prepare");
 const hidSnapshot=structuredClone(touchSnapshot);hidSnapshot.sessions[0].protocol="hid";touchState.acceptSnapshot(hidSnapshot);
-assert.deepEqual(touchState.prepare("nearcast.getInputMode",{},tk),{target:enableTouch.target});
-assert.equal(touchState.prepare("nearcast.setInputMode",{inputMode:"touch-to-mouse"},tk).inputMode,"touch-to-mouse");
+assert.deepEqual(touchState.prepare("cast.getInputMode",{},tk),{target:enableTouch.target});
+assert.equal(touchState.prepare("cast.setInputMode",{inputMode:"touch-to-mouse"},tk).inputMode,"touch-to-mouse");
 assert.equal(touchState.prepare("cast.setTouchbackEnabled",{enabled:true},tk).enabled,true,"NA20 control console uses same exact input target");
-assert.throws(()=>touchState.prepare("nearcast.setInputMode",{inputMode:"force-touch"},tk),/Invalid input mode/);
+assert.throws(()=>touchState.prepare("cast.setInputMode",{inputMode:"force-touch"},tk),/Invalid input mode/);
+const masterRequest=touchState.prepare("cast.setTouchbackMaster",{enabled:false});
+assert.equal(masterRequest.controlVersion,1);assert.equal(masterRequest.runtimeInstanceId,epoch);
+assert.deepEqual(touchState.prepare("cast.getTouchbackMaster",{}),{});
+assert.throws(()=>touchState.prepare("cast.setTouchbackMaster",{enabled:"false"}),/boolean/);
 touchState.acceptSnapshot(snapshot);assert.throws(()=>touchState.prepare("cast.setTouchbackEnabled",{enabled:true},tk),/WebCast/);
 touchState.stale=true;assert.throws(()=>touchState.prepare("cast.setTouchbackEnabled",{enabled:true},tk),/Refresh/);
 console.log("Touchback debugger: exact AXTP target, fresh state, unique commands and AirPlay exclusion passed.");
 
 touchState.acceptSnapshot(hidSnapshot);
 const gestures={rightClick:'both',rightHoldMs:900,scrollDirection:'follow-finger',feedback:true};
-assert.deepEqual(touchState.prepare('nearcast.setInputMode',{gestureSettings:gestures},tk).gestureSettings,gestures);
-assert.throws(()=>touchState.prepare('nearcast.setInputMode',{gestureSettings:{...gestures,rightHoldMs:500}},tk),/Invalid gesture/);
-assert.throws(()=>touchState.prepare('nearcast.setInputMode',{},tk),/Choose input mode/);
+assert.deepEqual(touchState.prepare('cast.setInputMode',{gestureSettings:gestures},tk).gestureSettings,gestures);
+assert.throws(()=>touchState.prepare('cast.setInputMode',{gestureSettings:{...gestures,rightHoldMs:500}},tk),/Invalid gesture/);
+assert.throws(()=>touchState.prepare('cast.setInputMode',{},tk),/Choose input mode/);

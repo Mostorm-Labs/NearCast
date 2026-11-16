@@ -173,7 +173,7 @@ JSON_BINARY 是另一个编码，不能通过方法正文或包长猜测。规�
 
 Method 与 Event 使用不同 registry，数字相同不代表冲突。状态订阅 `eventMasks="050101"` 表示 stream domain `0x05`、mask 长度 1、bit0。现有媒体会话若有其它订阅，应保留已有位，不因添加输入状态订阅而清掉媒体事件。
 
-`cast.getTouchbackState`／`cast.setTouchbackEnabled` 是 RX 产品控制，不是发给 NA20 的输入注入命令；`nearcast.getInputMode`、总开关、8 秒授权弹窗也是产品接口。NA20 不能因为实现这些 UI 开关接口就省略 `input.openStream`。
+`cast.getTouchbackState`／`cast.setTouchbackEnabled` 是 RX 产品控制，不是发给 NA20 的输入注入命令；`cast.getInputMode`、总开关、8 秒授权弹窗也是产品接口。NA20 不能因为实现这些 UI 开关接口就省略 `input.openStream`。
 
 ### 6.1 原生 Touch 开流请求
 

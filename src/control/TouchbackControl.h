@@ -23,6 +23,7 @@ public:
     std::function<bool(bool)> setMasterEnabled;
     Result MasterCall(const std::string& method,const Json& params);
     Result ModeCall(const std::string& method,const Json& params);
+    std::string runtimeInstanceId;
     bool typedInputReady=false; // Installed data path, independent of an opened stream.
     Result Call(const std::string& method,const Json& params);
     Json Snapshot(const Json& targets);

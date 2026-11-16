@@ -11,20 +11,28 @@ An outstanding native open is retained only to close a late successful owner.
 
 ## Control API
 
-These are NearCast private product routes registered through Axent, outside the
-frozen R2 schema. Query them through the receiver's existing AXTP control endpoint.
-Discover their availability using `cast.getControlCapabilities.methods`.
+These are AXTP draft standard product routes registered through Axent. The
+input-sample-v1 binary layout is unchanged. Discover each method/event using
+`cast.getControlCapabilities`; this is an unpublished development contract.
 
-| Method | Private ID | Parameters | Result |
+| Method | Standard ID | Parameters | Result |
 | --- | --- | --- | --- |
-| `nearcast.getTouchbackMaster` | `0x7F32` | `{}` | `{enabled,revision}` |
-| `nearcast.setTouchbackMaster` | `0x7F33` | `{enabled:boolean,commandId:string}` | `{enabled,revision}` |
+| `cast.getTouchbackMaster` | `0x1622` | `{}` | `{enabled,revision,runtimeInstanceId}` |
+| `cast.setTouchbackMaster` | `0x1623` | `{enabled,commandId,controlVersion:1,runtimeInstanceId}` | Same complete state |
 
-Revision is an unsigned decimal string. Commands are bounded and idempotent;
-reusing a command ID with different content fails. The master is process-local,
-and querying it works without an active share. Query again after reconnecting.
-Existing `cast.getTouchbackState` and `cast.setTouchbackEnabled` retain their
-target/generation fences and describe each route independently.
+`cast.touchbackMasterChanged` (event `0x1616`) carries `{state:<complete state>}`.
+Revision is a canonical unsigned decimal string, scoped to runtimeInstanceId.
+Query after connect/reconnect or an unknown result. Mutations reject stale runtime
+identities before side effects. Nonempty commandId is bounded to 128 bytes and
+deduplicated across touchback methods for five minutes (1024 entries); changed
+method/content conflicts. Retrying never repeats cleanup or opens an input owner.
+Success confirms gate intent; per-target lifecycle proves cleanup completion.
+
+The old `nearcast.*` private method names/IDs are removed. Standard
+`cast.getInputMode` / `cast.setInputMode` use `0x1620` / `0x1621`. setInputMode
+requires the same controlVersion/runtimeInstanceId fence and at least one of
+inputMode / gestureSettings. The retired wire-mode method `0x161E` stays retired.
+See the [source draft](../../third_party/axent/third_party/axtp/docs/TOUCHBACK_CONTROL_DRAFT.md).
 
 ## Supported sources and presentation
 

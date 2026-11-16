@@ -22,7 +22,7 @@ enum class TouchMouseRightClick { TwoFingerTap, LongPress, Both };
 struct TouchMouseSettings {
     TouchMouseRightClick rightClick=TouchMouseRightClick::Both;
     std::uint32_t rightHoldMs=2000;
-    double scrollSpeed=2;
+    double scrollSpeed=1;
     bool reverseScroll=true,feedback=true;
     bool operator==(const TouchMouseSettings& other) const {return rightClick==other.rightClick&&rightHoldMs==other.rightHoldMs&&scrollSpeed==other.scrollSpeed&&reverseScroll==other.reverseScroll&&feedback==other.feedback;}
 };

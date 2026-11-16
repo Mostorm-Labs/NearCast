@@ -1,4 +1,4 @@
-export const defaultGestureSettings=Object.freeze({rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',scrollSpeed:2,feedback:true});
+export const defaultGestureSettings=Object.freeze({rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',scrollSpeed:1,feedback:true});
 export function parseGestureSettings(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4+Number(Object.hasOwn(value,'scrollSpeed'))||!['two-finger-tap','long-press','both'].includes(value.rightClick)||!Number.isInteger(value.rightHoldMs)||value.rightHoldMs<600||value.rightHoldMs>2000||!['follow-finger','reverse'].includes(value.scrollDirection)||typeof value.feedback!=='boolean')return null;
   const scrollSpeed=Object.hasOwn(value,'scrollSpeed')?value.scrollSpeed:defaultGestureSettings.scrollSpeed;

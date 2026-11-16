@@ -126,7 +126,7 @@ Modifiers、排序与所有权章节）；Axent `include/axent/input/input_strea
 NA20 默认兼容能力目前仅 Touch，必须由设备上报 Mouse 才能启用转换，RX 不伪造能力。
 
 当前参数：10 DIP 位移、单击 300 ms、双指加入 150 ms/释放 450 ms、长按 500 ms。
-滑动每 DIP 转换 `3 × scrollSpeed` 个 detent120 单位，`scrollSpeed` 默认 2（原速度的两倍），
+滑动每 DIP 转换 `3 × scrollSpeed` 个 detent120 单位，`scrollSpeed` 默认 1，
 可调 0.5–4，保留小数余量、识别阈值前累计位移与抬手末段。真实滚轮输入不应用此倍率。
 开始滚动时，若累计位移的主轴至少为另一轴的 2 倍，本次手势锁定该轴，直到抬手／取消；
 过滤手指轻微斜偏，避免 Windows 把分开发送的微小横轮先锁为横向滚动。主轴倍率、反向和末段
@@ -146,8 +146,8 @@ Windows/macOS 对端系统注入及应用可见效果验证。
 
 RX 反控页签与控制台共用设置：右键方式 `two-finger-tap / long-press / both`、
 右键静止时长 `rightHoldMs`（600–2000，默认 2000）、滚动方向 `follow-finger / reverse`（默认 `reverse`）、
-滚动速度 `scrollSpeed`（0.5–4，默认 2）、光圈 `feedback`。编辑后显式 Apply，不随状态刷新自动写入；设置按精确 target 在本次运行保留。
-旧四字段设置仍接受，缺失 `scrollSpeed` 时使用默认 2；查询返回完整五字段设置。
+滚动速度 `scrollSpeed`（0.5–4，默认 1）、光圈 `feedback`。编辑后显式 Apply，不随状态刷新自动写入；设置按精确 target 在本次运行保留。
+旧四字段设置仍接受，缺失 `scrollSpeed` 时使用默认 1；查询返回完整五字段设置。
 设置变更取消旧合成手势、释放按钮并等待手指重新按下，已有 AXTP stream、启用意图与媒体保持。
 
 复用 NearCast 私有扩展 `nearcast.getInputMode` / `nearcast.setInputMode`（0x7F30 / 0x7F31），
@@ -155,7 +155,7 @@ Get 返回增加 `gestureSettings`，Set 接受可选 `inputMode` 和/或 `gestu
 `commandId`。严格校验、旧 target 拒绝、同 commandId 幂等和冲突校验仍适用；不修改冻结 R2 schema。
 
 ```json
-{"target":{"sessionId":"…","sessionGeneration":"1","slotId":"0","bindingGeneration":"1","lifecycleGeneration":"1"},"gestureSettings":{"rightClick":"both","rightHoldMs":2000,"scrollDirection":"reverse","scrollSpeed":2,"feedback":true},"commandId":"unique-command-id"}
+{"target":{"sessionId":"…","sessionGeneration":"1","slotId":"0","bindingGeneration":"1","lifecycleGeneration":"1"},"gestureSettings":{"rightClick":"both","rightHoldMs":2000,"scrollDirection":"reverse","scrollSpeed":1,"feedback":true},"commandId":"unique-command-id"}
 ```
 
 接收端使用 owned layered popup 显示触点光圈：蓝色蓄力旋转、500 ms 绿色可拖拽、亮绿拖拽、

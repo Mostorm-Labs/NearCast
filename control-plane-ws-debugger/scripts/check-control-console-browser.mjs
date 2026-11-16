@@ -42,7 +42,7 @@ try {
       else if(method==='cast.getControlCapabilities')result=caps;
       else if(method==='cast.getStatus'){if(hold)return;result=snapshot;}
       else if(method==='cast.getControlOperation')result=operation;
-      else if(method==='nearcast.getInputMode')result={target:params.target,inputMode,gestureSettings,state:snapshot.touchback[0],switching:false};
+      else if(method==='nearcast.getInputMode')result={target:params.target,inputMode,gestureSettings,supported:true,gestureControlSupported:true,source:{platform:'windows',clientKind:'desktop',displaySurface:'monitor'},state:snapshot.touchback[0],switching:false};
       else if(method==='nearcast.setInputMode'){modeWrites.push(structuredClone(params));if(params.inputMode)inputMode=params.inputMode;if(params.gestureSettings)gestureSettings=params.gestureSettings;snapshot.touchback[0].revision=String(BigInt(snapshot.touchback[0].revision)+1n);result={target:params.target,inputMode,gestureSettings,state:snapshot.touchback[0],switching:false};}
       else {
         (method.startsWith('cast.setTouchback') ? touchWrites : writes).push(structuredClone({method,params}));
@@ -118,7 +118,7 @@ try {
   assert.equal(await page.locator('[data-gesture-field=rightHoldMs]').inputValue(),'2000');
   assert.equal(await page.locator('[data-gesture-field=rightClick]').inputValue(),'both');
   assert.equal(await page.locator('[data-gesture-field=scrollDirection]').inputValue(),'reverse');
-  assert.equal(await page.locator('[data-gesture-field=scrollSpeed]').inputValue(),'2');
+  assert.equal(await page.locator('[data-gesture-field=scrollSpeed]').inputValue(),'1');
   await page.locator('[data-touchback-target]').screenshot({path:'../build-touchback-msvc/na20-debug-20261110/gesture-settings-preview.png'});
   await page.locator('[data-gesture-field=rightClick]').selectOption('two-finger-tap');
   assert.equal(await page.locator('[data-gesture-field=rightHoldMs]').isDisabled(),true);

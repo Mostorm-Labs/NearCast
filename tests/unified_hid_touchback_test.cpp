@@ -183,7 +183,7 @@ void defaultNa20Policy(){
     require(hid.SendTouch(scroll.front()),"NA20 receives converted wheel without Touch");
     const auto packets=endpoint.packets();
     require(packets.size()==3&&std::all_of(packets.begin(),packets.end(),[](const auto& p){return p.sample.type==axent::input::Type::Mouse&&p.sample.contacts.empty();})&&
-        packets[0].sample.mouse.buttons==1&&packets[1].sample.mouse.buttons==0&&packets[2].sample.mouse.wheel_y==240,"decoded NA20 wire samples preserve click release and wheel distance with no raw Touch");
+        packets[0].sample.mouse.buttons==1&&packets[1].sample.mouse.buttons==0&&packets[2].sample.mouse.wheel_y==120,"decoded NA20 wire samples preserve click release and wheel distance with no raw Touch");
     auto sample=scroll.front();
     endpoint.release_ready(false);publish(axent::MediaStreamEventKind::Closed);
     wait([&]{return !runtime->SessionSnapshot(projection.presentationSession)->model.videoTrackOpen;},"video close observed");

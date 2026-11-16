@@ -212,8 +212,8 @@ int main() {
             scroll.Sample(2,2000,{{51,PresentationTouchPhase::Move,320,350}});
             scroll.Sample(3,3000,{{51,PresentationTouchPhase::Up,320,350}});
             const auto samples=scroll.TakeSamples();const auto diagnostic=nlohmann::json::parse(scroll.ScrollDiagnosticsJson());
-            check(diagnostic["motionDip"]["positiveY"]==50&&diagnostic["generatedDetent120"]["positiveY"]==300,"read-only counters preserve default 2x gesture gain");
-            check(!samples.empty()&&samples.front().mouse.wheel_y==300,"diagnostics never change emitted wheel delta");
+            check(diagnostic["motionDip"]["positiveY"]==50&&diagnostic["generatedDetent120"]["positiveY"]==150,"read-only counters preserve default 1x gesture gain");
+            check(!samples.empty()&&samples.front().mouse.wheel_y==150,"diagnostics never change emitted wheel delta");
         }
         std::cout<<"Presentation controls geometry, reveal, expiry and bridge tests passed\n";
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; }

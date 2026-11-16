@@ -1,4 +1,5 @@
 #include "webcast/WebCastSignaling.h"
+#include "webcast/TouchbackCapabilities.h"
 #include <iostream>
 #include <stdexcept>
 using namespace nearcast::webcast;
@@ -65,7 +66,7 @@ int main() { try {
     auto android=origin;android["data"]["revision"]="2";android["data"]["source"]["platform"]="android";android["data"]["source"]["clientKind"]="mobile";
     check(one(s.ReceiveData(a,android.dump()),EffectKind::SourceInfo).payload==android["data"]["source"],"Android mobile classification reaches exact admitted peer");
     Json source={{"action","nearcast-input-source"},{"data",{
-        {"version",1},{"contractFingerprint","feac6fa2a4b9c927708c077746166259ffeb7d5f06dc6972b29f1fc30954c2d0"},
+        {"version",1},{"contractFingerprint",WebCastTouchbackCapabilities().contractFingerprint},
         {"roomId","room"},{"senderUserId","a"},{"receiverUserId","host"},{"available",true},
         {"sourceBindingId","source-1"},{"geometryRevision","geometry-1"},{"disabledReason",nullptr},
         {"inputCapability",{{"capability","input.stream"},{"direction","receiver_to_source"},{"reliability","ordered_reliable"},{"profiles",{"AXTP-TYPED-INPUT-V1"}},{"formats",{"input-sample-v1"}},{"inputTypes",{"touch"}},{"maxDataBytes",4096},{"touch",{{"maxContacts",10}}}}}}}};

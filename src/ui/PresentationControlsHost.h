@@ -26,7 +26,7 @@ public:
     bool RaiseWindow();
     // Display the current private WebCast code in a bounded, independent
     // screen-top prompt; does not show or restore the media window.
-    bool ShowWebCastCode();
+    bool ShowWebCastCode(const std::string& backend={});
     bool ShowWebCastTrustFingerprint(const std::string& fingerprint);
     // Actual capture is armed only after both product gates and a current open.
     // Local UI consent requests are delivered to the same product owner lane.
@@ -46,6 +46,7 @@ public:
     void Update(ControlsFrame frame);
     std::vector<PresentationControlCommand> TakeCommands();
     std::vector<PresentationTouchSample> TakeTouchSamples();
+    std::string ScrollDiagnosticsJson()const;
     std::vector<PresentationTouchbackRequest> TakeTouchbackRequests();
     void Acknowledge(const std::string& requestId,bool accepted);
 private:

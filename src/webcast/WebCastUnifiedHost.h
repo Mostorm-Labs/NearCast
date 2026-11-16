@@ -76,6 +76,7 @@ public:
     // UI guidance only: this does not admit a media session or rotate a code.
     std::vector<PeerKey> WaitingForSharePeers()const;
     std::string PrivatePairCode()const;
+    std::string PrivateCloudPairCode()const;
     std::string PrivateLocalPairCode()const;
     std::vector<std::string> PrivateLocalSenderUrls()const;
 private:

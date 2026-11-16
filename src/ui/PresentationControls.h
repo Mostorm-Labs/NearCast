@@ -75,6 +75,7 @@ struct ControlsFrame {
     double canvasWidth=1280,canvasHeight=720;
     std::vector<ControlsRegion> regions;
     std::vector<PairingCodeEntry> pairing;
+    std::string localWebCastCode,cloudWebCastCode;
     // Stable display-request identities only, never passwords. A retained
     // authentication challenge can have another occurrence on a new verified
     // transport; ordinary frame refreshes retain the same occurrence.
@@ -155,7 +156,11 @@ public:
     std::uint32_t OwnedMouseButtons() const { return mouse_?mouse_->state.buttons:0; }
     bool MouseHeld() const { return mouse_&&mouse_->state.buttons; }
     std::vector<PresentationTouchSample> TakeSamples();
+    std::string ScrollDiagnosticsJson()const;
 private:
+    struct ScrollDiagnostics{std::uint64_t samples=0;double positiveX=0,negativeX=0,positiveY=0,negativeY=0;};
+    ScrollDiagnostics scrollMotion_,scrollGenerated_;
+    double scrollLastSpeed_=0,scrollLastDpi_=0;
     void Pointer(PresentationTouchPhase,std::uint32_t contactId,double x,double y);
     std::vector<PresentationTouchEvent> DrainChanges();
     struct Contact { PresentationTouchEvent event; ControlRect area; };
@@ -176,10 +181,12 @@ private:
     std::uint32_t ignoredMouseButtons_=0;
     struct GestureFinger {double startX,startY,x,y;bool active=true;};
     enum class GestureKind { Candidate, Armed, Scroll, Drag, TwoTap, RightClick, Rejected };
+    enum class ScrollAxis { Pending, Horizontal, Vertical, Free };
     struct Gesture {
         nearcast::presentation::PresentationControlTarget target;ControlRect area;axent::input::Limits limits;
         std::map<std::uint32_t,GestureFinger> fingers;std::uint64_t started=0;TouchMouseSettings settings;
-        GestureKind kind=GestureKind::Candidate;bool dragDown=false;double anchorX=0,anchorY=0,lastX=0,lastY=0,remainderX=0,remainderY=0;
+        GestureKind kind=GestureKind::Candidate;ScrollAxis scrollAxis=ScrollAxis::Pending;
+        bool dragDown=false;double anchorX=0,anchorY=0,lastX=0,lastY=0,remainderX=0,remainderY=0;
     };
     std::optional<Gesture> gesture_;
     std::set<std::uint32_t> ignoredTouches_;

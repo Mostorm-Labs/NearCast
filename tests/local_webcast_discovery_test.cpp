@@ -26,6 +26,11 @@ int main(){try{
     check(!ParseCodeDisplayRequest(Json{{"type",CodeDisplayRequestType},{"version",std::uint64_t{4294967297ULL}},{"deviceId","device-opaque"},{"requestId","r"},{"reason","sender-device-selected"}},"device-opaque",error),"large version cannot narrow into the supported version");
     check(!ParseCodeDisplayRequest(Json{{"type",CodeDisplayRequestType},{"version",1},{"deviceId","device-opaque"},{"requestId","r"},{"reason","sender-device-selected"},{"pairCode","1234"}},"device-opaque",error),"request cannot smuggle credentials");
     check(MakeCodeDisplayResult("r","shown").size()==4,"display acknowledgement contains only its contract fields");
+    const Json backendRequest={{"type",CodeDisplayRequestType},{"version",2},{"deviceId","device-opaque"},{"requestId","b1"},{"reason","sender-device-selected"},{"backend","local"},{"runtimeInstanceId","runtime-1"}};
+    auto selected=ParseCodeDisplayRequest(backendRequest,"device-opaque",error);
+    check(selected&&selected->version==2&&selected->backend=="local"&&selected->runtimeInstanceId=="runtime-1","v2 binds code display to a backend and runtime");
+    auto badBackend=backendRequest;badBackend["backend"]="auto";check(!ParseCodeDisplayRequest(badBackend,"device-opaque",error),"no implicit backend fallback");
+    badBackend=backendRequest;badBackend["version"]=1;check(!ParseCodeDisplayRequest(badBackend,"device-opaque",error),"old operation rejects new backend fields");
     const Json trust={{"type",TrustDisplayRequestType},{"version",1},{"deviceId","device-opaque"},{"requestId","trust-1"}};
     check(ParseTrustDisplayRequest(trust,"device-opaque",error).has_value(),"fingerprint display accepts only its separate bootstrap contract");
     auto forbidden=trust;forbidden["pinCode"]="1234";

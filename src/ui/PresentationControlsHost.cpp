@@ -119,6 +119,7 @@ struct PresentationControlsHost::Impl {
     AirPlayPasswordToast webcastCodeToast{true};
     AirPlayPasswordToast trustFingerprintToast{true,true};
     std::string trustFingerprint,pendingTrustFingerprint;
+    std::string pendingCodeBackend,codeBackend,displayedBackendCode,displayedCodeLabel;
     std::uint64_t webcastCodeUntil=0;
     std::uint64_t trustFingerprintUntil=0;
     POINT lastPointer{LONG_MIN,LONG_MIN};
@@ -308,9 +309,18 @@ struct PresentationControlsHost::Impl {
         // credentials must not stay on the top bar after the popup expires.
         const bool authDisplayActive=pending&&authNow<authDisplayUntil;
         passwordToast.Update(window,authDisplayActive,passwords);
-        const bool hasWebCastCode=std::any_of(latest.pairing.begin(),latest.pairing.end(),[](const auto& entry){return entry.label.rfind("WebCast",0)==0&&!entry.code.empty();});
+        auto codeEntries=latest.pairing;
+        if(!codeBackend.empty()){
+            const auto& code=codeBackend=="local"?latest.localWebCastCode:latest.cloudWebCastCode;
+            if(code!=displayedBackendCode)webcastCodeUntil=0;
+            codeEntries={{codeBackend=="local"?"WebCast (Local)":"WebCast",code,{}}};
+        }else{
+            const auto current=std::find_if(codeEntries.begin(),codeEntries.end(),[](const auto& entry){return entry.label.rfind("WebCast",0)==0&&!entry.code.empty();});
+            if(current==codeEntries.end()||current->label!=displayedCodeLabel||current->code!=displayedBackendCode)webcastCodeUntil=0;
+        }
+        const bool hasWebCastCode=std::any_of(codeEntries.begin(),codeEntries.end(),[](const auto& entry){return entry.label.rfind("WebCast",0)==0&&!entry.code.empty();});
         if(!hasWebCastCode)webcastCodeUntil=0;
-        webcastCodeToast.Update(window,show&&!authDisplayActive&&authNow<webcastCodeUntil,latest.pairing);
+        webcastCodeToast.Update(window,show&&!authDisplayActive&&authNow<webcastCodeUntil,codeEntries);
         std::vector<PairingCodeEntry> fingerprintEntries;if(!trustFingerprint.empty())fingerprintEntries.push_back({"NearCast device fingerprint",trustFingerprint,{}});
         trustFingerprintToast.Update(window,show&&!authDisplayActive&&authNow<trustFingerprintUntil,fingerprintEntries);
         POINT pointer{};
@@ -482,7 +492,8 @@ struct PresentationControlsHost::Impl {
             }else DeleteObject(input);
         }
         auto entries=nlohmann::json::array();
-        for(const auto& entry:PairingDisplayEntries(latest,authDisplayActive)){
+        auto strip=latest;if(!codeBackend.empty()&&authNow<webcastCodeUntil)strip.pairing=codeEntries;
+        for(const auto& entry:PairingDisplayEntries(strip,authDisplayActive)){
             if(entries.size()==53)break;
             entries.push_back({{"label",entry.label.substr(0,96)},{"code",entry.code.substr(0,64)},{"status",entry.status.substr(0,128)}});
         }
@@ -796,6 +807,12 @@ struct PresentationControlsHost::Impl {
         if(m==raiseMessage){self->Raise();return !self->interactionClosed;}
         if(m==showWebCastCodeMessage){
             if(self->interactionClosed||!self->show)return FALSE;
+            {std::lock_guard<std::mutex> lock(self->mutex);self->codeBackend=self->pendingCodeBackend;
+                self->displayedBackendCode=self->codeBackend=="local"?self->frame.localWebCastCode:self->codeBackend=="cloud"?self->frame.cloudWebCastCode:std::string{};
+                self->displayedCodeLabel.clear();
+                if(self->codeBackend.empty())for(const auto& entry:self->frame.pairing)if(entry.label.rfind("WebCast",0)==0&&!entry.code.empty()){
+                    self->displayedCodeLabel=entry.label;self->displayedBackendCode=entry.code;break;}}
+            if(!self->codeBackend.empty()&&self->displayedBackendCode.empty()){self->webcastCodeUntil=0;self->Refresh();return FALSE;}
             self->trustFingerprintUntil=0;
             self->webcastCodeUntil=GetTickCount64()+15000;self->Refresh();return self->webcastCodeToast.Visible();
         }
@@ -1110,8 +1127,10 @@ bool PresentationControlsHost::RaiseWindow(){
     const HWND hwnd=impl_->window.load();if(!hwnd||impl_->interactionClosed)return false;
     DWORD_PTR result=0;return SendMessageTimeoutW(hwnd,raiseMessage,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result)!=0 && result!=0;
 }
-bool PresentationControlsHost::ShowWebCastCode(){
+bool PresentationControlsHost::ShowWebCastCode(const std::string& backend){
+    if(!backend.empty()&&backend!="local"&&backend!="cloud")return false;
     const HWND hwnd=impl_->window.load();if(!hwnd||impl_->interactionClosed)return false;
+    {std::lock_guard<std::mutex> lock(impl_->mutex);impl_->pendingCodeBackend=backend;}
     DWORD_PTR result=0;return SendMessageTimeoutW(hwnd,showWebCastCodeMessage,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&result)!=0&&result!=0;
 }
 bool PresentationControlsHost::ShowWebCastTrustFingerprint(const std::string& fingerprint){
@@ -1154,6 +1173,9 @@ std::vector<PresentationTouchSample> PresentationControlsHost::TakeTouchSamples(
     std::lock_guard<std::mutex> lock(impl_->mutex);impl_->touchbackInput.Advance(TouchClockNowUs());auto samples=impl_->touchbackInput.TakeSamples();
     if(!samples.empty()&&GetEnvironmentVariableW(L"NEARCAST_TRACE_NATIVE_INPUT",nullptr,0))for(const auto& sample:samples){std::fprintf(stderr,"[input-trace] output type=%d contacts=%zu\n",int(sample.inputType),sample.contacts.size());for(const auto& c:sample.contacts)std::fprintf(stderr,"[input-trace] output contact=%u phase=%d\n",c.contactId,int(c.phase));}
     return samples;
+}
+std::string PresentationControlsHost::ScrollDiagnosticsJson()const{
+    std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->touchbackInput.ScrollDiagnosticsJson();
 }
 std::vector<PresentationTouchbackRequest> PresentationControlsHost::TakeTouchbackRequests(){
     std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationTouchbackRequest> result;result.swap(impl_->touchbackRequests);return result;

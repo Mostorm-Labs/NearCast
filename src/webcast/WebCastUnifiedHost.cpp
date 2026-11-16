@@ -157,6 +157,7 @@ bool WebCastUnifiedHost::Start(const WebCastHostOptions& options){
     const auto failure=GstWebRtcReceiver::RuntimeFailure();
     if(!failure.empty()){s.fault(failure);return false;}
     if (s.options.runtimeInstanceId.empty()) s.options.runtimeInstanceId = "runtime";
+    s.options.local.runtimeInstanceId=s.options.runtimeInstanceId;
     s.maxPeers=std::min(options.capacity+2,17U);s.signaling=WebCastSignaling(options.name,32);
     // Only the root owns discovery. A nested fallback receiver shares this
     // backend and explicitly disables both localDiscovery and localFallback.
@@ -249,7 +250,7 @@ void WebCastUnifiedHost::Poll(){
     if(s.signaling.Snapshot().state==SignalingState::Ready)s.unavailableFrom=0;
     else if(!s.unavailableFrom)s.unavailableFrom=now;
     if(s.options.localDiscovery&&!s.localBackend&&now>=s.nextLocalAttempt)s.startLocalBackend();
-    if(s.options.localFallback&&!s.localReceiver&&s.unavailableFrom&&now-s.unavailableFrom>=s.options.localFallbackDelayMs){
+    if(!s.localReceiver&&(s.options.localDiscovery||(s.options.localFallback&&s.unavailableFrom&&now-s.unavailableFrom>=s.options.localFallbackDelayMs))){
         if(!s.localBackend&&now>=s.nextLocalAttempt)s.startLocalBackend();
         if(s.localBackend&&now>=s.nextLocalReceiverAttempt){
             s.nextLocalReceiverAttempt=now+30000;
@@ -267,6 +268,7 @@ void WebCastUnifiedHost::Poll(){
     // recovery. Never migrate or replay a media session into another backend.
     if(s.localBackend)s.localBackend->Poll();
     if(s.localReceiver)s.localReceiver->Poll();
+    if(s.localBackend)s.localBackend->UpdateAvailability(!PrivateLocalPairCode().empty(),!s.signaling.PrivatePairCode().empty());
 }
 bool WebCastUnifiedHost::ApplyRetention(const nearcast::presentation::RetentionRequest& r){
     if(r.action!=nearcast::presentation::RetentionAction::Disconnect)return false;auto& s=*impl_;auto peer=s.provider.RetirePresentation(r.session);if(!peer)return s.localReceiver&&s.localReceiver->ApplyRetention(r);s.apply(s.signaling.Retire(*peer));return true;
@@ -343,6 +345,7 @@ WebCastHostSnapshot WebCastUnifiedHost::Snapshot()const{auto& s=*impl_;auto out=
         out.provider.sessions+=local.provider.sessions;out.provider.queuedBytes+=local.provider.queuedBytes;out.provider.submitted+=local.provider.submitted;out.provider.dropped+=local.provider.dropped;out.provider.rejected+=local.provider.rejected;
     }return out;}
 std::string WebCastUnifiedHost::PrivatePairCode()const{if(impl_->signaling.Snapshot().state==SignalingState::Ready)return impl_->signaling.PrivatePairCode();return PrivateLocalPairCode();}
+std::string WebCastUnifiedHost::PrivateCloudPairCode()const{return impl_->signaling.PrivatePairCode();}
 WebCastBackendObservation WebCastUnifiedHost::BackendObservation()const {
     const auto& s=*impl_;WebCastBackendObservation out;if(!s.started)return out;
     out.enabled=true;out.stopped=s.stopped;out.fallbackEnabled=s.options.localFallback;

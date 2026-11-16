@@ -8,6 +8,7 @@
 
 namespace nearcast::webcast {
 class WebCastTransport;
+struct CodeDisplayRequest;
 struct LocalWebCastOptions {
     std::filesystem::path dataDirectory;
     std::string bindAddress="0.0.0.0";
@@ -18,6 +19,8 @@ struct LocalWebCastOptions {
     bool advertiseTouchback=true;
     std::function<bool()> showCode;
     std::function<bool(const std::string&)> showTrust;
+    std::string runtimeInstanceId;
+    std::function<bool(const CodeDisplayRequest&)> showBackendCode;
 };
 struct LocalWebCastSnapshot {
     bool running=false,discoveryRegistered=false;
@@ -34,6 +37,7 @@ public:
     ~LocalWebCastBackend();
     bool Start(const LocalWebCastOptions&);
     void Poll();
+    void UpdateAvailability(bool localReady,bool cloudReady);
     void Stop();
     LocalWebCastSnapshot Snapshot()const;
     std::vector<std::string> PrivateSenderUrls()const;

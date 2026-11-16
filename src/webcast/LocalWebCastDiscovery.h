@@ -19,6 +19,8 @@ struct CodeDisplayRequest {
     std::string deviceId;
     std::string requestId;
     std::string reason;
+    unsigned version=1;
+    std::string backend,runtimeInstanceId;
 };
 
 std::map<std::string,std::string> BuildNearCastServiceTxt(const std::string& deviceId,

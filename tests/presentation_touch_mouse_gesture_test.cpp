@@ -121,10 +121,36 @@ int main(){try{
         scroll.Sample(++seq,200000,{{1,PresentationTouchPhase::Up,300.5*dpi,550.5*dpi}});collect();
         check(scroll.Armed()&&!scroll.GestureFeedback(200000),"dense history does not disable control or leave a gesture");
         const auto direction=reverse?1:-1;
-        check(totalX==direction*static_cast<std::int64_t>(std::trunc(100.5*3*speed))&&totalY==direction*static_cast<std::int64_t>(std::trunc(400.5*3*speed)),"scroll conserves full distance, gain, direction and sub-unit remainder");
+        check(totalX==0&&totalY==direction*static_cast<std::int64_t>(std::trunc(400.5*3*speed)),"vertical lock filters cross-axis drift and conserves full main-axis distance, gain, direction and sub-unit remainder");
         if(!drain)check(wheels==1,"adjacent same-direction wheels form one bounded sample");
     };
     for(double dpi:{1.0,1.5,2.0})for(double speed:{0.5,1.0,2.0,4.0})for(bool reverse:{false,true})for(bool dense:{false,true})for(bool drain:{false,true})swipe(dpi,speed,reverse,dense,drain);
+
+    // Once a clear direction is chosen, jitter, reversals and a curved tail
+    // cannot start a second native wheel axis inside the same gesture.
+    for(const bool horizontal:{false,true})for(const double dpi:{1.0,1.5,2.0}){
+        PresentationTouchbackInput locked;locked.Update(frame,1280*dpi,720*dpi,0,dpi);
+        check(locked.SetTargetEnabled(target,true,0,0,limits,TouchbackInputMode::TouchToMouse),"arm axis lock");
+        auto point=[&](PresentationTouchPhase phase,double main,double cross){return PresentationTouchPoint{1,phase,(200+(horizontal?main:cross))*dpi,(150+(horizontal?cross:main))*dpi};};
+        locked.Sample(1,1000,{point(PresentationTouchPhase::Down,0,0)});
+        std::int64_t total=0;
+        const auto collect=[&]{for(const auto& s:locked.TakeSamples()){
+            check(s.mouse.kind==MouseKind::Wheel&&(horizontal?s.mouse.wheel_y:s.mouse.wheel_x)==0,"minor axis remains suppressed");
+            total+=horizontal?s.mouse.wheel_x:s.mouse.wheel_y;
+        }};
+        locked.Sample(2,11000,{point(PresentationTouchPhase::Move,12,1)});collect();
+        locked.Sample(3,21000,{point(PresentationTouchPhase::Move,100,-2)});collect();
+        locked.Sample(4,31000,{point(PresentationTouchPhase::Move,80,80)});collect();
+        locked.Sample(5,41000,{point(PresentationTouchPhase::Up,80.5,85)});collect();
+        check(total==483,"axis lock preserves main-axis reversals and fractional release distance");
+        // A new gesture chooses its own axis rather than inheriting the old lock.
+        locked.Sample(6,51000,{point(PresentationTouchPhase::Down,0,0)});
+        locked.Sample(7,61000,{point(PresentationTouchPhase::Move,0,40)});
+        const auto next=locked.TakeSamples();check(next.size()==1&&(horizontal?next[0].mouse.wheel_y:next[0].mouse.wheel_x)==240,"new gesture can scroll the opposite axis");
+        locked.Sample(8,71000,{point(PresentationTouchPhase::Cancel,0,40)});locked.TakeSamples();
+        locked.Mouse(81000,MouseKind::Wheel,640*dpi,360*dpi,0,0,12,120);
+        const auto physical=locked.TakeSamples();check(physical.size()==1&&physical[0].mouse.wheel_x==12&&physical[0].mouse.wheel_y==120,"axis lock never filters real two-axis mouse wheel input");
+    }
 
     PresentationTouchbackInput reversal;reversal.Update(frame,1280,720);
     reversal.SetTargetEnabled(target,true,0,0,limits,TouchbackInputMode::TouchToMouse);

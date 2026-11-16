@@ -61,12 +61,12 @@ is neither admission nor touchback authorization. A user selects a receiver,
 requests its current code on the physical display, reads it and enters it
 manually before the existing join and screen-selection flow.
 
-The root WebCast host owns one local HTTPS/DNS-SD backend even while cloud
-signaling is healthy. Its advertised HTTPS endpoint accepts only the bounded
-`nearcast.code_display.request` operation at `/nearcast/code-display`; it does
-not replace the cloud WebCast signaling URL. Local fallback has its own room
-and code, and a delayed nested receiver reuses the root listener without
-starting further discovery/fallback owners.
+The root WebCast host owns one local HTTPS/DNS-SD backend and a local receiver
+room even while cloud signaling is healthy. Independent local/cloud rooms and
+codes coexist; discovery never chooses a backend on behalf of every sender.
+Legacy v1 code-display requests retain the cloud-first/default behavior.
+See [explicit signaling selection](LOCAL_SIGNALING_SELECTION.md) for the v2
+request, runtime fencing and local-only/cloud-only native TX setting.
 
 The HTTP worker validates the selected device ID, JSON types/fields, version,
 1 KiB body limit and source rate limit, then enters the existing bounded product

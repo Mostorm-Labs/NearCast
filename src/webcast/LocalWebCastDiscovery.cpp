@@ -29,21 +29,28 @@ bool HasNearCastCapability(const std::string& capabilities,const std::string& ca
 std::optional<CodeDisplayRequest> ParseCodeDisplayRequest(const Json& request,
     const std::string& expectedDeviceId,std::string& error){
     error.clear();if(!request.is_object()){error="request";return std::nullopt;}
-    for(const auto* key:{"type","deviceId","requestId","reason"})
+    for(const auto* key:{"type","deviceId","requestId","reason","backend","runtimeInstanceId"})
         if(request.contains(key)&&!request[key].is_string()){error="field_type";return std::nullopt;}
     if(request.contains("version")&&!request["version"].is_number_integer()){error="version";return std::nullopt;}
+    const bool v2=request.contains("version")&&request["version"]==Json(2);
     for(const auto& item:request.items())
-        if(item.key()!="type"&&item.key()!="version"&&item.key()!="deviceId"&&item.key()!="requestId"&&item.key()!="reason"){error="unknown_field";return std::nullopt;}
-    if(request.value("type",std::string{})!=CodeDisplayRequestType||!request.contains("version")||request["version"]!=Json(1)){error="version";return std::nullopt;}
+        if(item.key()!="type"&&item.key()!="version"&&item.key()!="deviceId"&&item.key()!="requestId"&&item.key()!="reason"&&
+            !(v2&&(item.key()=="backend"||item.key()=="runtimeInstanceId"))){error="unknown_field";return std::nullopt;}
+    if(request.value("type",std::string{})!=CodeDisplayRequestType||!request.contains("version")||(!v2&&request["version"]!=Json(1))){error="version";return std::nullopt;}
     const auto device=request.value("deviceId",std::string{}),id=request.value("requestId",std::string{}),reason=request.value("reason",std::string{});
     if(device.empty()||device.size()>128||device!=expectedDeviceId){error="device_id";return std::nullopt;}
     if(id.empty()||id.size()>128){error="request_id";return std::nullopt;}
     if(reason.empty()||reason.size()>64){error="reason";return std::nullopt;}
-    return CodeDisplayRequest{device,id,reason};
+    CodeDisplayRequest result{device,id,reason};
+    if(v2){
+        result.version=2;result.backend=request.value("backend",std::string{});result.runtimeInstanceId=request.value("runtimeInstanceId",std::string{});
+        if((result.backend!="local"&&result.backend!="cloud")||result.runtimeInstanceId.empty()||result.runtimeInstanceId.size()>128){error="backend";return std::nullopt;}
+    }
+    return result;
 }
 std::optional<CodeDisplayRequest> ParseTrustDisplayRequest(const Json& request,
     const std::string& expectedDeviceId,std::string& error){
-    if(!request.is_object()||!request.contains("type")||request["type"]!=TrustDisplayRequestType||request.contains("reason")){
+    if(!request.is_object()||!request.contains("type")||request["type"]!=TrustDisplayRequestType||request.value("version",Json{})!=Json(1)||request.contains("reason")){
         error="request";return std::nullopt;
     }
     auto normalized=request;normalized["type"]=CodeDisplayRequestType;normalized["reason"]="device-trust";

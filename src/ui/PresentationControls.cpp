@@ -273,6 +273,11 @@ void PresentationTouchbackInput::GestureMouse(std::uint64_t time,axent::input::M
     event.x=static_cast<std::uint16_t>(std::lround(std::clamp((x-gesture_->area.x)/gesture_->area.width,0.0,1.0)*65535));
     event.y=static_cast<std::uint16_t>(std::lround(std::clamp((y-gesture_->area.y)/gesture_->area.height,0.0,1.0)*65535));
     event.wheel_x=wheelX;event.wheel_y=wheelY;
+    if(kind==MouseKind::Wheel){
+        ++scrollGenerated_.samples;
+        (wheelX>=0?scrollGenerated_.positiveX:scrollGenerated_.negativeX)+=std::abs(double(wheelX));
+        (wheelY>=0?scrollGenerated_.positiveY:scrollGenerated_.negativeY)+=std::abs(double(wheelY));
+    }
     lastSampleTime_=std::max(lastSampleTime_,time);
     if(kind==MouseKind::Move&&!samples_.empty()){
         auto& last=samples_.back();
@@ -396,13 +401,28 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
         GestureMouse(time,MouseKind::Move,finger.x,finger.y,1);if(!gesture_)return true;
         if(!active){GestureMouse(time,MouseKind::Buttons,finger.x,finger.y,0);gesture_.reset();}
     }else if(g.kind==GestureKind::Scroll){
+        if(g.scrollAxis==ScrollAxis::Pending){
+            // A finger rarely moves on one exact axis. Win32 emits horizontal
+            // and vertical wheel messages separately; a tiny horizontal event
+            // before the vertical event can latch Chromium onto the wrong axis.
+            // Lock a clear 2:1 direction for this gesture, including reversals.
+            // Deliberately diagonal gestures retain both axes; physical wheels
+            // never pass through this product-owned gesture filter.
+            const auto x=std::abs(finger.x-g.anchorX),y=std::abs(finger.y-g.anchorY);
+            g.scrollAxis=y>=2*x?ScrollAxis::Vertical:x>=2*y?ScrollAxis::Horizontal:ScrollAxis::Free;
+        }
         // Keep the AXTP signs unchanged; the product defaults to reversed
         // gesture scrolling for the current senders. Physical wheels bypass this.
         const double direction=g.settings.reverseScroll?1:-1;
         // 40 DIP per detent at 1x. Gesture speed is a product setting;
         // physical wheel input and sender-side wheel units remain unchanged.
         const auto gain=3*g.settings.scrollSpeed/dpiScale_;
-        g.remainderX+=direction*(finger.x-g.lastX)*gain;g.remainderY+=direction*(finger.y-g.lastY)*gain;
+        ++scrollMotion_.samples;scrollLastSpeed_=g.settings.scrollSpeed;scrollLastDpi_=dpiScale_;
+        const auto motionX=(finger.x-g.lastX)/dpiScale_,motionY=(finger.y-g.lastY)/dpiScale_;
+        (motionX>=0?scrollMotion_.positiveX:scrollMotion_.negativeX)+=std::abs(motionX);
+        (motionY>=0?scrollMotion_.positiveY:scrollMotion_.negativeY)+=std::abs(motionY);
+        if(g.scrollAxis!=ScrollAxis::Vertical)g.remainderX+=direction*(finger.x-g.lastX)*gain;
+        if(g.scrollAxis!=ScrollAxis::Horizontal)g.remainderY+=direction*(finger.y-g.lastY)*gain;
         const auto dx=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderX),double(INT32_MIN),double(INT32_MAX)));
         const auto dy=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderY),double(INT32_MIN),double(INT32_MAX)));
         g.remainderX-=dx;g.remainderY-=dy;g.lastX=finger.x;g.lastY=finger.y;
@@ -419,6 +439,10 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
         gesture_.reset();
     }
     return true;
+}
+std::string PresentationTouchbackInput::ScrollDiagnosticsJson()const{
+    const auto value=[](const ScrollDiagnostics& s){return nlohmann::json{{"samples",s.samples},{"positiveX",s.positiveX},{"negativeX",s.negativeX},{"positiveY",s.positiveY},{"negativeY",s.negativeY}};};
+    return nlohmann::json{{"motionDip",value(scrollMotion_)},{"generatedDetent120",value(scrollGenerated_)},{"scrollSpeed",scrollLastSpeed_},{"dpiScale",scrollLastDpi_}}.dump();
 }
 std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame& frame,const nearcast::presentation::SessionKey& target){
     using namespace nearcast::presentation;

@@ -1,4 +1,5 @@
 #include "ui/PresentationControls.h"
+#include <nlohmann/json.hpp>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -203,6 +204,17 @@ int main() {
         touchFrame.regions[0].touchbackSupported=false;input.Update(touchFrame,1280,720);samples=input.TakeSamples();
         check(!input.TargetArmed(touchFrame.regions[0].target)&&samples.size()==1&&samples.front().contacts.front().phase==PresentationTouchPhase::Cancel,"HID capability withdrawal cancels capture before dropping readiness");
         check(SupportsTouchbackSource(touchFrame.regions[0]),"native readiness withdrawal does not change the NA20 source category");
+        {
+            PresentationTouchbackInput scroll;auto frame=touchFrame;auto& region=frame.regions[0];region.protocol="webcast";region.desktopSource=true;region.touchbackSupported=true;
+            frame.regions.resize(1);scroll.Update(frame,1280,720,56,1);axent::input::Limits limits;limits.allow_mouse=true;limits.allow_detent_wheel=true;limits.buttons_mask=3;
+            check(scroll.SetTargetEnabled(region.target,true,0,0,limits,TouchbackInputMode::TouchToMouse,{}),"diagnostic gesture target");
+            scroll.Sample(1,1000,{{51,PresentationTouchPhase::Down,320,300}});
+            scroll.Sample(2,2000,{{51,PresentationTouchPhase::Move,320,350}});
+            scroll.Sample(3,3000,{{51,PresentationTouchPhase::Up,320,350}});
+            const auto samples=scroll.TakeSamples();const auto diagnostic=nlohmann::json::parse(scroll.ScrollDiagnosticsJson());
+            check(diagnostic["motionDip"]["positiveY"]==50&&diagnostic["generatedDetent120"]["positiveY"]==300,"read-only counters preserve default 2x gesture gain");
+            check(!samples.empty()&&samples.front().mouse.wheel_y==300,"diagnostics never change emitted wheel delta");
+        }
         std::cout<<"Presentation controls geometry, reveal, expiry and bridge tests passed\n";
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; }
 }

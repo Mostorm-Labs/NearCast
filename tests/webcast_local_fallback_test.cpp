@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 #include "webcast_native_fixture.h"
 #include "webcast/LocalWebCastBackend.h"
+#include "webcast/LocalWebCastDiscovery.h"
 #include <ixwebsocket/IXWebSocket.h>
 #include <ixwebsocket/IXHttpClient.h>
 #include <filesystem>
@@ -13,11 +14,13 @@ using namespace std::chrono_literals;
 static void check(bool ok,const char* why){std::cerr<<(ok?"PASS: ":"FAIL before unwind: ")<<why<<std::endl;if(!ok)throw std::runtime_error(why);}
 struct DiscoveryProbe {
     DNSServiceRef browse=nullptr,resolve=nullptr;std::string name;bool found=false,removed=false,resolved=false;unsigned port=0;
+    std::map<std::string,std::string> properties;
     ~DiscoveryProbe(){if(resolve)DNSServiceRefDeallocate(resolve);if(browse)DNSServiceRefDeallocate(browse);}
     static void DNSSD_API Resolved(DNSServiceRef,DNSServiceFlags,uint32_t,DNSServiceErrorType error,const char*,const char*,uint16_t port,uint16_t size,const unsigned char* txt,void* context){
         auto& self=*static_cast<DiscoveryProbe*>(context);if(error)return;
         uint8_t length=0;const auto* id=static_cast<const char*>(TXTRecordGetValuePtr(size,txt,"id",&length));
         self.resolved=id&&std::string(id,length)=="discovery-fixture"&&!TXTRecordContainsKey(size,txt,"pairCode")&&!TXTRecordContainsKey(size,txt,"token");self.port=ntohs(port);
+        for(const auto* key:{"runtime","local-state","cloud-state","status-rev","capability"}){const auto* value=static_cast<const char*>(TXTRecordGetValuePtr(size,txt,key,&length));if(value)self.properties[key]=std::string(value,length);}
     }
     static void DNSSD_API Browsed(DNSServiceRef,DNSServiceFlags flags,uint32_t index,DNSServiceErrorType error,const char* name,const char* type,const char* domain,void* context){
         auto& self=*static_cast<DiscoveryProbe*>(context);if(error||self.name!=name)return;
@@ -51,13 +54,28 @@ static void service(const std::filesystem::path& data){
     sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);check(bind(occupied,reinterpret_cast<sockaddr*>(&a),sizeof a)==0&&listen(occupied,1)==0,"fixture owns occupied port");int n=sizeof a;getsockname(occupied,reinterpret_cast<sockaddr*>(&a),&n);
     LocalWebCastOptions options;options.dataDirectory=data;options.bindAddress="127.0.0.1";options.port=ntohs(a.sin_port);
     options.deviceId="discovery-fixture";std::atomic<unsigned> displays{0};options.showCode=[&]{++displays;return true;};
+    options.runtimeInstanceId="runtime-fixture";std::string displayedBackend;
+    options.showBackendCode=[&](const CodeDisplayRequest& request){displayedBackend=request.backend;return true;};
     std::string shownFingerprint;options.showTrust=[&](const auto& pin){shownFingerprint=pin;return true;};
     options.displayName="NearCast test "+std::to_string(GetCurrentProcessId());DiscoveryProbe discovery;discovery.Start(options.displayName);
     LocalWebCastBackend backend;check(backend.Start(options),"TLS backend starts despite occupied preferred port");
     {const auto deadline=GetTickCount64()+8000;while(GetTickCount64()<deadline&&(!discovery.resolved||!backend.Snapshot().discoveryRegistered)){backend.Poll();discovery.Poll();std::this_thread::sleep_for(5ms);}}
     check(discovery.found&&discovery.resolved&&discovery.port==backend.Snapshot().port&&backend.Snapshot().discoveryRegistered,"real mDNS resolves one NearCast service with correct device and secret-free TXT");
     check(backend.Snapshot().port!=options.port&&backend.Snapshot().running,"backend selects its own free port instead of borrowing or killing listener");
+    check(discovery.properties["runtime"]=="runtime-fixture"&&discovery.properties["local-state"]=="unavailable"&&discovery.properties["cloud-state"]=="unavailable","discovery separates listener availability from signaling readiness");
+    backend.UpdateAvailability(true,false);backend.Poll();
+    {const auto deadline=GetTickCount64()+5000;while(GetTickCount64()<deadline&&discovery.properties["local-state"]!="ready"){backend.Poll();discovery.Poll();std::this_thread::sleep_for(5ms);}}
+    check(discovery.properties["local-state"]=="ready"&&discovery.properties["cloud-state"]=="unavailable"&&discovery.properties["status-rev"]=="2"&&!discovery.removed,"TXT readiness updates keep the same advertised device");
     const auto endpoint="https://localhost:"+std::to_string(backend.Snapshot().port);
+    if(const auto* nativeProbe=std::getenv("NEARCAST_NATIVE_SIGNAL_PROBE")){
+        // Only this isolated generated-identity fixture exports a public pin.
+        // Production RX never reads the opt-in test environment variable.
+        const auto port=std::to_string(backend.Snapshot().port);
+        _putenv_s("NEARCAST_LOCAL_SIGNAL_FIXTURE_URL",("wss://127.0.0.1:"+port+"/?role=sender&runtime=runtime-fixture").c_str());
+        _putenv_s("NEARCAST_LOCAL_SIGNAL_FIXTURE_PIN",backend.PublicKeyFingerprint().c_str());
+        check(std::system((std::string("\"")+nativeProbe+"\" actual_rx_fixture_accepts_native_signaling_headers --ignored --nocapture --test-threads=1").c_str())==0,"actual TX native WSS owner connects to actual RX backend");
+        _putenv_s("NEARCAST_LOCAL_SIGNAL_FIXTURE_URL","");_putenv_s("NEARCAST_LOCAL_SIGNAL_FIXTURE_PIN","");
+    }
     ix::HttpClient http;ix::SocketTLSOptions tls;tls.caFile=(data/"local-cert.pem").u8string();http.setTLSOptions(tls);
     auto request=http.createRequest();request->connectTimeout=3;request->transferTimeout=3;
     auto response=http.get(endpoint+"/health",request);if(response->statusCode!=200)std::cerr<<"fixture HTTPS status="<<response->statusCode<<" error="<<static_cast<int>(response->errorCode)<<" detail="<<response->errorMsg<<'\n';check(response->statusCode==200&&Json::parse(response->body)["service"]=="nearcast-webcast","real HTTPS health works with only locally pinned CA");
@@ -101,14 +119,23 @@ static void service(const std::filesystem::path& data){
     response=http.post("https://localhost:"+std::to_string(restart.Snapshot().port)+"/nearcast/trust-display",trust.dump(),request);
     const auto trustResult=Json::parse(response->body);
     check(trustResult["status"]=="shown"&&trustResult["type"]=="nearcast.trust_display.result"&&trustResult.size()==4&&shownFingerprint.size()==64&&shownFingerprint==backend.PublicKeyFingerprint()&&shownFingerprint==restart.PublicKeyFingerprint()&&displays==3,"trust bootstrap displays stable SPKI fingerprint without showing or returning a pairing code");
+    restart.Stop();options.advertiseCodeDisplay=true;LocalWebCastBackend selected;check(selected.Start(options),"backend-specific display fixture");
+    const auto selectedUrl="https://localhost:"+std::to_string(selected.Snapshot().port)+"/nearcast/code-display";
+    auto selectedRequest=display;selectedRequest["version"]=2;selectedRequest["backend"]="local";selectedRequest["runtimeInstanceId"]="runtime-fixture";
+    response=http.post(selectedUrl,selectedRequest.dump(),request);auto result=Json::parse(response->body);
+    check(result["version"]==2&&result["status"]=="shown"&&result["backend"]=="local"&&result["deviceId"]==options.deviceId&&result["runtimeInstanceId"]=="runtime-fixture"&&!result.contains("pairCode")&&displayedBackend=="local","explicit local display acknowledgement contains the chosen backend without a code");
+    selectedRequest["backend"]="cloud";response=http.post(selectedUrl,selectedRequest.dump(),request);check(Json::parse(response->body)["status"]=="shown"&&displayedBackend=="cloud","explicit cloud display cannot inherit local selection");
+    selectedRequest["runtimeInstanceId"]="stale";response=http.post(selectedUrl,selectedRequest.dump(),request);check(Json::parse(response->body)["status"]=="unavailable","stale receiver runtime never shows a different room's code");selected.Stop();
+    check(restart.Start(options)==false,"stopped backend cannot reopen old owner");
+    LocalWebCastBackend finalBackend;check(finalBackend.Start(options),"final bounded-shutdown fixture");
     std::ifstream publicAgain(data/"local-cert.pem",std::ios::binary);const std::string after((std::istreambuf_iterator<char>(publicAgain)),{});
     check(before==after,"public certificate stays stable while addresses and validity remain usable");
     // A TCP client that never begins TLS must not spin the accept loop or keep
     // the owning receiver from stopping. The closer bounds even a broken build.
-    SOCKET silent=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);a.sin_port=htons(restart.Snapshot().port);
+    SOCKET silent=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);a.sin_port=htons(finalBackend.Snapshot().port);
     check(connect(silent,reinterpret_cast<sockaddr*>(&a),sizeof a)==0,"silent TLS client connects");std::this_thread::sleep_for(100ms);
     std::thread release([silent]{std::this_thread::sleep_for(6s);closesocket(silent);});
-    const auto stopFrom=std::chrono::steady_clock::now();restart.Stop();const auto stopElapsed=std::chrono::steady_clock::now()-stopFrom;release.join();
+    const auto stopFrom=std::chrono::steady_clock::now();finalBackend.Stop();const auto stopElapsed=std::chrono::steady_clock::now()-stopFrom;release.join();
     check(stopElapsed<4500ms,"silent TLS client cannot block owned shutdown beyond handshake deadline");
     int accepting=0;n=sizeof accepting;check(getsockopt(occupied,SOL_SOCKET,SO_ACCEPTCONN,reinterpret_cast<char*>(&accepting),&n)==0&&accepting,"occupied external fixture listener is untouched");closesocket(occupied);WSACleanup();
 }
@@ -135,6 +162,7 @@ static void fallback(const std::filesystem::path& data){
     wait([&]{return cloud.Open();},"cloud fixture data channel");cloud.AddMedia();cloud.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",cloud.Offer()}}}});
     wait([&]{return runtime->Snapshot().presentedSessions.size()==1&&host.Snapshot().videoBuffers>5&&host.Snapshot().audioBuffers>5;},"initial cloud video and audio progress");const auto cloudSession=runtime->Snapshot().presentedSessions.front();const auto before=host.Snapshot().videoBuffers;
     check(host.BackendObservation().selected==WebCastBackendKind::Cloud&&host.BackendObservation().cloud.connectedPeers==1,"owner backend cloud peer counts");
+    wait([&]{return host.Snapshot().localReady;},"local room stays ready while cloud is healthy");
     wire->closed(12002);host.Poll();wait([&]{return host.Snapshot().localReady&&host.Snapshot().videoBuffers>before+4;},"cloud failure auto-starts actual HTTPS/WSS backend while old P2P media survives");
     check(host.Snapshot().localPort==discoveryPort&&host.Snapshot().localStartAttempts==1,"fallback reuses the existing discovery listener");
     check(host.BackendObservation().selected==WebCastBackendKind::Local&&host.BackendObservation().cloud.connectedPeers==1&&host.BackendObservation().localService==LocalWebCastServiceState::Running,"local new-join authority independent of retained cloud P2P");

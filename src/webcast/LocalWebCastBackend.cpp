@@ -15,6 +15,7 @@
 #include <openssl/rand.h>
 #include <openssl/x509v3.h>
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <charconv>
 #include <ctime>
@@ -120,6 +121,8 @@ class BoundedServer final:public ix::WebSocketServer {
     std::string deviceId_;
     std::function<bool()> showCode_;
     std::function<bool()> showTrust_;
+    std::function<bool(const CodeDisplayRequest&)> showBackendCode_;
+    std::string runtimeInstanceId_;
     CodeDisplayRateLimiter* limiter_;
     std::string jsonResponse(const std::string& status,const Json& body)const{
         const auto text=body.dump();return "HTTP/1.1 "+status+"\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nContent-Length: "+std::to_string(text.size())+"\r\n\r\n"+text;
@@ -128,7 +131,13 @@ class BoundedServer final:public ix::WebSocketServer {
         const auto until=nowMs()+3000;auto cancel=[&]{return nowMs()>=until;};std::string head;char c=0;
         while(head.size()<16384&&head.find("\r\n\r\n")==std::string::npos){if(!socket->readByte(&c,cancel)){state->setTerminated();return;}head+=c;}
         std::istringstream input(head);std::string method,uri,version,line;input>>method>>uri>>version;std::getline(input,line);ix::WebSocketHttpHeaders headers;bool okay=head.size()<16384&&(method=="GET"||method=="POST")&&version=="HTTP/1.1"&&uri.size()<=4096;
-        while(std::getline(input,line)&&line!="\r"){auto split=line.find(':');if(split==std::string::npos){okay=false;break;}auto value=line.substr(split+1);while(!value.empty()&&(value.front()==' '||value.front()=='\t'))value.erase(value.begin());if(!value.empty()&&value.back()=='\r')value.pop_back();if(!headers.emplace(line.substr(0,split),value).second){okay=false;break;}}
+        while(std::getline(input,line)&&line!="\r"){auto split=line.find(':');if(split==std::string::npos){okay=false;break;}auto value=line.substr(split+1);while(!value.empty()&&(value.front()==' '||value.front()=='\t'))value.erase(value.begin());if(!value.empty()&&value.back()=='\r')value.pop_back();
+            auto key=line.substr(0,split);auto lower=key;std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});
+            // HTTP field names are case insensitive. Keep IX's canonical keys
+            // and reject duplicate semantic fields regardless of spelling.
+            for(const auto* known:{"Host","Origin","Upgrade","Connection","Content-Length","Transfer-Encoding","Content-Type","Sec-WebSocket-Key","Sec-WebSocket-Version","Sec-WebSocket-Protocol","Sec-WebSocket-Extensions"}){
+                std::string candidate=known;std::transform(candidate.begin(),candidate.end(),candidate.begin(),[](unsigned char c){return char(std::tolower(c));});if(candidate==lower){key=known;break;}}
+            if(!headers.emplace(key,value).second){okay=false;break;}}
         if((method!="POST"&&headers.count("Content-Length")&&headers["Content-Length"]!="0")||headers.count("Transfer-Encoding"))okay=false;
         if(okay&&headers["Upgrade"]=="websocket"){
             if(headers.count("Origin")&&headers["Origin"]!="https://"+headers["Host"])okay=false;
@@ -152,12 +161,14 @@ class BoundedServer final:public ix::WebSocketServer {
             std::string body; if(length){const auto read=socket->readBytes(length,[](int,int){return true;},nullptr,cancel);if(!read.first){state->setTerminated();return;}body=read.second;}
             std::string error;const auto bodyJson=Json::parse(body,nullptr,false);
             const auto parsed=trust?ParseTrustDisplayRequest(bodyJson,deviceId_,error):ParseCodeDisplayRequest(bodyJson,deviceId_,error);Json result;
+            const bool explicitBackend=parsed&&parsed->version==2;
             const auto& show=trust?showTrust_:showCode_;
             if(!parsed)result=resultFor("","invalid_argument");
-            else if(!show)result=resultFor(parsed->requestId,"not_supported");
+            else if(explicitBackend?(!showBackendCode_):(!show))result=resultFor(parsed->requestId,"not_supported");
             else if(!limiter_||!limiter_->Allow(state->getRemoteIp(),nowMs()))result=resultFor(parsed->requestId,"rate_limited");
-            else {bool shown=false;try{shown=show();}catch(...){}
+            else {bool shown=false;try{shown=explicitBackend?(parsed->runtimeInstanceId==runtimeInstanceId_&&showBackendCode_(*parsed)):show();}catch(...){}
                 result=resultFor(parsed->requestId,shown?"shown":"unavailable");}
+            if(explicitBackend){result["version"]=2;result["backend"]=parsed->backend;result["deviceId"]=deviceId_;result["runtimeInstanceId"]=runtimeInstanceId_;}
             socket->writeBytes(jsonResponse("200 OK",result),cancel);state->setTerminated();return;
         }
         const bool page=path=="/"||path=="/sender"||path=="/sender/"||path=="/index.html";const bool health=path=="/health";
@@ -167,7 +178,7 @@ class BoundedServer final:public ix::WebSocketServer {
         socket->writeBytes(response,cancel);state->setTerminated();
     }
 public:
-    BoundedServer(unsigned port,const std::string& host,std::string deviceId,std::function<bool()> showCode,std::function<bool()> showTrust,CodeDisplayRateLimiter* limiter):ix::WebSocketServer(port,host,16,40,3,AF_INET,10),deviceId_(std::move(deviceId)),showCode_(std::move(showCode)),showTrust_(std::move(showTrust)),limiter_(limiter){disablePerMessageDeflate();}
+    BoundedServer(unsigned port,const std::string& host,std::string deviceId,std::function<bool()> showCode,std::function<bool()> showTrust,CodeDisplayRateLimiter* limiter,std::string runtimeInstanceId,std::function<bool(const CodeDisplayRequest&)> backendCode):ix::WebSocketServer(port,host,16,40,3,AF_INET,10),deviceId_(std::move(deviceId)),showCode_(std::move(showCode)),showTrust_(std::move(showTrust)),showBackendCode_(std::move(backendCode)),runtimeInstanceId_(std::move(runtimeInstanceId)),limiter_(limiter){disablePerMessageDeflate();}
 };
 std::uint16_t ephemeralPort(){SOCKET s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(s==INVALID_SOCKET)return 0;sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);int n=sizeof a;const bool ok=bind(s,reinterpret_cast<sockaddr*>(&a),sizeof a)==0&&getsockname(s,reinterpret_cast<sockaddr*>(&a),&n)==0;closesocket(s);return ok?ntohs(a.sin_port):0;}
 class LocalTransport final:public WebCastTransport {
@@ -193,7 +204,7 @@ public:
 }
 struct LocalWebCastBackend::Impl {
     struct State {
-        std::mutex mutex;LocalWebCastSignaling model{randomText};std::map<std::string,std::weak_ptr<ix::WebSocket>> sockets;bool sealed=false;std::string owner;
+        std::mutex mutex;LocalWebCastSignaling model{randomText};std::map<std::string,std::weak_ptr<ix::WebSocket>> sockets;bool sealed=false;std::string owner,runtimeInstanceId;
         void deliver(const LocalSignalDeliveries& out){for(const auto& item:out){std::shared_ptr<ix::WebSocket> socket;
             {std::lock_guard<std::mutex> lock(mutex);if(sealed)return;auto i=sockets.find(item.connection);if(i!=sockets.end())socket=i->second.lock();}
             if(socket){if(item.close||socket->bufferedAmount()>4*1024*1024)socket->close(1008,"local signaling closed");else socket->sendText(item.message.dump());}
@@ -205,6 +216,8 @@ struct LocalWebCastBackend::Impl {
     std::string fingerprint;
     DNSServiceRef mdns=nullptr;CodeDisplayRateLimiter codeDisplayLimiter{3,10000};
     bool codeDisplay=false,touchback=false,trustDisplay=false;
+    bool localReady=false,cloudReady=false,backendSelection=false,discoveryDirty=false;
+    std::string runtimeInstanceId;std::uint64_t statusRevision=1;
     std::uint64_t nextDiscoveryAttempt=0,nextAddressCheck=0;
     void Unpublish(){
         if(mdns){DNSServiceRefDeallocate(mdns);mdns=nullptr;}
@@ -216,11 +229,12 @@ struct LocalWebCastBackend::Impl {
         self.snapshot.discoveryRegistered=error==kDNSServiceErr_NoError&&(flags&kDNSServiceFlagsAdd)!=0;
         self.snapshot.discoveryError=error?error:self.snapshot.discoveryRegistered?kDNSServiceErr_NoError:kDNSServiceErr_Unknown;
     }
-    void Publish(){
-        Unpublish();snapshot.discoveryError=0;nextDiscoveryAttempt=nowMs()+5000;
+    void Publish(bool update=false){
+        if(!update)Unpublish();snapshot.discoveryError=0;nextDiscoveryAttempt=nowMs()+5000;
         const auto host=addresses.empty()?std::string("localhost"):addresses.front();
-        const auto txt=BuildNearCastServiceTxt(deviceId,displayName,snapshot.port,codeDisplay,touchback,host,trustDisplay);
+        auto txt=BuildNearCastServiceTxt(deviceId,displayName,snapshot.port,codeDisplay,touchback,host,trustDisplay);
         if(txt.empty()){snapshot.discoveryError=kDNSServiceErr_BadParam;return;}
+        if(backendSelection){txt["capability"]+=",signaling-select-v1,code-display-v2";txt["local-state"]=localReady?"ready":"unavailable";txt["cloud-state"]=cloudReady?"ready":"unavailable";txt["runtime"]=runtimeInstanceId;txt["status-rev"]=std::to_string(statusRevision);}
         TXTRecordRef record{};TXTRecordCreate(&record,0,nullptr);
         DNSServiceErrorType error=kDNSServiceErr_NoError;
         for(const auto& item:txt){
@@ -229,14 +243,18 @@ struct LocalWebCastBackend::Impl {
             error=TXTRecordSetValue(&record,item.first.c_str(),static_cast<uint8_t>(item.second.size()),item.second.data());
             if(error!=kDNSServiceErr_NoError)break;
         }
-        if(error==kDNSServiceErr_NoError)
-            error=DNSServiceRegister(&mdns,0,0,displayName.c_str(),NearCastMdnsService,NearCastMdnsDomain,nullptr,
+        if(error==kDNSServiceErr_NoError){
+            if(update&&mdns)error=DNSServiceUpdateRecord(mdns,nullptr,0,TXTRecordGetLength(&record),TXTRecordGetBytesPtr(&record),0);
+            else error=DNSServiceRegister(&mdns,0,0,displayName.c_str(),NearCastMdnsService,NearCastMdnsDomain,nullptr,
                 htons(snapshot.port),TXTRecordGetLength(&record),TXTRecordGetBytesPtr(&record),Registered,this);
+        }
         TXTRecordDeallocate(&record);snapshot.discoveryError=error;
         if(error!=kDNSServiceErr_NoError)Unpublish();
+        else discoveryDirty=false;
     }
     void PollDiscovery(){
         const auto now=nowMs();
+        if(discoveryDirty&&mdns)Publish(true);
         if(now>=nextAddressCheck){
             nextAddressCheck=now+5000;const auto current=localAddresses(bindAddress);
             if(current!=addresses){
@@ -266,6 +284,7 @@ bool LocalWebCastBackend::Start(const LocalWebCastOptions& options){
         in_addr check{};if(InetPtonA(AF_INET,options.bindAddress.c_str(),&check)!=1){s.snapshot.error=1;return false;}
         WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data)!=0){s.snapshot.error=1;return false;}s.winsock=true;
         s.directory=options.dataDirectory;s.deviceId=options.deviceId;s.displayName=options.displayName;s.showCode=options.showCode;
+        s.runtimeInstanceId=options.runtimeInstanceId;s.backendSelection=bool(options.showBackendCode)&&!s.runtimeInstanceId.empty()&&s.runtimeInstanceId.size()<=128;s.state->runtimeInstanceId=s.runtimeInstanceId;
         s.bindAddress=options.bindAddress;s.codeDisplay=options.advertiseCodeDisplay&&static_cast<bool>(options.showCode);s.touchback=options.advertiseTouchback;
         s.trustDisplay=static_cast<bool>(options.showTrust);
         if(s.deviceId.empty()||s.deviceId.size()>128||s.displayName.empty()||s.displayName.size()>128)return false;
@@ -274,7 +293,7 @@ bool LocalWebCastBackend::Start(const LocalWebCastOptions& options){
         s.addresses=localAddresses(options.bindAddress);identity(s.directory,s.addresses);s.fingerprint=publicKeyFingerprint(s.directory/L"local-cert.pem");s.state->owner=randomText(48);
         for(unsigned attempt=0;attempt<16;++attempt){unsigned port=options.port?static_cast<unsigned>(options.port)+attempt:ephemeralPort();if(!port||port>65535)continue;
             const auto showTrust=options.showTrust?std::function<bool()>([callback=options.showTrust,pin=s.fingerprint]{return callback(pin);}):std::function<bool()>{};
-            auto server=std::make_unique<BoundedServer>(port,options.bindAddress,s.deviceId,s.codeDisplay?s.showCode:std::function<bool()>{},showTrust,&s.codeDisplayLimiter);ix::SocketTLSOptions tls;tls.tls=true;tls.certFile=(s.directory/L"local-cert.pem").u8string();tls.keyFile=(s.directory/L"local-key.pem").u8string();tls.caFile="NONE";server->setTLSOptions(tls);
+            auto server=std::make_unique<BoundedServer>(port,options.bindAddress,s.deviceId,s.codeDisplay?s.showCode:std::function<bool()>{},showTrust,&s.codeDisplayLimiter,s.runtimeInstanceId,s.codeDisplay&&s.backendSelection?options.showBackendCode:std::function<bool(const CodeDisplayRequest&)>{});ix::SocketTLSOptions tls;tls.tls=true;tls.certFile=(s.directory/L"local-cert.pem").u8string();tls.keyFile=(s.directory/L"local-key.pem").u8string();tls.caFile="NONE";server->setTLSOptions(tls);
             auto state=s.state;
             server->setOnConnectionCallback([state](std::weak_ptr<ix::WebSocket> weak,std::shared_ptr<ix::ConnectionState> connection){
                 if(auto ws=weak.lock())ws->setOnMessageCallback([state,weak,connection](const ix::WebSocketMessagePtr& m){
@@ -283,7 +302,8 @@ bool LocalWebCastBackend::Start(const LocalWebCastOptions& options){
                         {std::lock_guard<std::mutex> lock(state->mutex);if(state->sealed)return;
                             if(m->type==ix::WebSocketMessageType::Open){auto params=query(m->openInfo.uri);const auto role=params["role"];
                                 const bool receiver=role=="receiver";
-                                if((role!="sender"&&!receiver)||(receiver&&(connection->getRemoteIp()!="127.0.0.1"||params["owner"]!=state->owner)))out.push_back({id,{},true});
+                                if((role!="sender"&&!receiver)||(receiver&&(connection->getRemoteIp()!="127.0.0.1"||params["owner"]!=state->owner))||
+                                    (params.count("runtime")&&params["runtime"]!=state->runtimeInstanceId))out.push_back({id,{},true});
                                 else {state->sockets[id]=weak;out=state->model.Open(id,receiver,params["token"],nowMs());}
                                 if(!state->sockets.count(id))state->sockets[id]=weak;
                             } else if(m->type==ix::WebSocketMessageType::Message){if(m->binary)out.push_back({id,{},true});else out=state->model.Receive(id,m->str,nowMs());}
@@ -302,6 +322,7 @@ bool LocalWebCastBackend::Start(const LocalWebCastOptions& options){
     return false;
 }
 void LocalWebCastBackend::Poll(){auto& s=*impl_;if(!s.server)return;s.PollDiscovery();LocalSignalDeliveries out;{std::lock_guard<std::mutex> lock(s.state->mutex);if(s.state->sealed)return;out=s.state->model.Tick(nowMs());}s.state->deliver(out);}
+void LocalWebCastBackend::UpdateAvailability(bool localReady,bool cloudReady){auto& s=*impl_;if(s.localReady==localReady&&s.cloudReady==cloudReady)return;s.localReady=localReady;s.cloudReady=cloudReady;++s.statusRevision;s.discoveryDirty=true;}
 void LocalWebCastBackend::Stop(){auto& s=*impl_;{std::lock_guard<std::mutex> lock(s.state->mutex);s.state->sealed=true;s.state->model.Stop();s.state->sockets.clear();}s.Unpublish();if(s.server){s.server->stop();s.server.reset();}s.snapshot.running=false;if(s.winsock){WSACleanup();s.winsock=false;}}
 LocalWebCastSnapshot LocalWebCastBackend::Snapshot()const{auto result=impl_->snapshot;std::lock_guard<std::mutex> lock(impl_->state->mutex);result.clients=impl_->state->model.Clients();return result;}
 std::vector<std::string> LocalWebCastBackend::PrivateSenderUrls()const{std::vector<std::string> out;if(impl_->snapshot.running)for(const auto& address:impl_->addresses)out.push_back("https://"+address+":"+std::to_string(impl_->snapshot.port)+"/#/sender");return out;}

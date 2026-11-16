@@ -1,4 +1,5 @@
 #include "casting/UnifiedCastHost.h"
+#include "webcast/LocalWebCastDiscovery.h"
 #include "Log.h"
 #include "control/WebCastBackendState.h"
 #include "control/TouchbackControl.h"
@@ -107,6 +108,10 @@ struct UnifiedCastHost::Impl {
     std::set<std::string> inputModeSwitching,inputModeFailed;
     ui::TouchbackInputMode InputMode(const std::string& key)const{const auto it=inputModes.find(key);return it==inputModes.end()?ui::TouchbackInputMode::Native:it->second;}
     std::map<std::string,Json> pendingTouchbackStreams;
+    std::uint64_t wheelSentSamples=0,wheelSendFailed=0;
+    double wheelSentPositiveX=0,wheelSentNegativeX=0,wheelSentPositiveY=0,wheelSentNegativeY=0;
+    std::string lastScrollDiagnostic;
+    std::chrono::steady_clock::time_point nextScrollDiagnostic{};
     static Json NativeTouchTarget(const presentation::PresentationControlTarget& t){return {{"sessionId",t.session.id},{"sessionGeneration",std::to_string(t.session.generation)},{"slotId",std::to_string(t.slotId)},{"bindingGeneration",std::to_string(t.bindingGeneration)},{"lifecycleGeneration",std::to_string(t.lifecycleGeneration)}};}
     Json MasterState()const{return {{"enabled",touchbackMasterEnabled},{"revision",std::to_string(touchbackMasterRevision)}};}
     bool SetMaster(bool enabled){
@@ -414,7 +419,14 @@ struct UnifiedCastHost::Impl {
             touch.phase==ui::PresentationTouchPhase::Down?webcast::TouchbackPhase::Down:touch.phase==ui::PresentationTouchPhase::Up?webcast::TouchbackPhase::Up:
             touch.phase==ui::PresentationTouchPhase::Cancel?webcast::TouchbackPhase::Cancel:webcast::TouchbackPhase::Move,
             static_cast<std::uint16_t>(std::lround(std::clamp(touch.x,0.0,1.0)*65535.0)),static_cast<std::uint16_t>(std::lround(std::clamp(touch.y,0.0,1.0)*65535.0))});
-        if(!web->SendTouchback(sample.target,frame)){touchbackFailures[key]="INPUT_SAMPLE_REJECTED";touchbackRequests[key]=false;ui->SetTouchbackEnabled(sample.target,false);CloseTouchback(target);}
+        const bool sent=web->SendTouchback(sample.target,frame);
+        if(sample.inputType==axent::input::Type::Mouse&&sample.mouse.kind==axent::input::MouseKind::Wheel){
+            if(!sent)++wheelSendFailed;
+            else{++wheelSentSamples;
+                (sample.mouse.wheel_x>=0?wheelSentPositiveX:wheelSentNegativeX)+=std::abs(double(sample.mouse.wheel_x));
+                (sample.mouse.wheel_y>=0?wheelSentPositiveY:wheelSentNegativeY)+=std::abs(double(sample.mouse.wheel_y));}
+        }
+        if(!sent){touchbackFailures[key]="INPUT_SAMPLE_REJECTED";touchbackRequests[key]=false;ui->SetTouchbackEnabled(sample.target,false);CloseTouchback(target);}
     }
     control::ControlPlane endpoint;
     std::map<std::string,Json> receiverObservations;
@@ -786,6 +798,13 @@ struct UnifiedCastHost::Impl {
             TryOpenTouchback(target);
         }
         for(const auto& sample:ui->TakeTouchSamples())SendTouch(sample);
+        if(std::chrono::steady_clock::now()>=nextScrollDiagnostic){
+            nextScrollDiagnostic=std::chrono::steady_clock::now()+std::chrono::seconds(1);
+            auto scroll=Json::parse(ui->ScrollDiagnosticsJson());
+            scroll["sentDetent120"]={{"samples",wheelSentSamples},{"positiveX",wheelSentPositiveX},{"negativeX",wheelSentNegativeX},{"positiveY",wheelSentPositiveY},{"negativeY",wheelSentNegativeY},{"failed",wheelSendFailed}};
+            const auto diagnostic=scroll.dump();
+            if(diagnostic!=lastScrollDiagnostic){lastScrollDiagnostic=diagnostic;Log::Write(Log::LogLevel::Info,Log::LogCategory::General,L"Scroll diagnostics: %hs",diagnostic.c_str());}
+        }
         for(const auto& command:ui->TakeCommands()) {
             if(uiOperations.count(command.requestId))continue;
             Json params={{"controlVersion",1},{"runtimeInstanceId",control->RuntimeInstanceId()},
@@ -890,6 +909,7 @@ struct UnifiedCastHost::Impl {
         if(web){
             const auto state=web->Snapshot();const auto code=web->PrivatePairCode();
             frame.pairing.push_back({state.localReady&&!state.cloudReady?"WebCast (Local)":"WebCast",code,code.empty()?"Connecting...":""});
+            frame.localWebCastCode=web->PrivateLocalPairCode();frame.cloudWebCastCode=web->PrivateCloudPairCode();
             for(const auto& peer:web->WaitingForSharePeers())
                 frame.waitingShares.push_back(Json::array({peer.id,std::to_string(peer.generation)}).dump());
         }
@@ -966,6 +986,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         }
         if(s.Enabled("webcast")) {
             s.web=std::make_unique<webcast::WebCastUnifiedHost>(s.runtime,s.options.webcastTransport);
+            s.options.webcast.runtimeInstanceId=config.runtimeInstanceId;
             s.options.webcast.capacity=output.presentationCapacity;
             s.options.webcast.local.deviceId=s.options.installationEndpoint.empty()?config.runtimeInstanceId:s.options.installationEndpoint;
             s.options.webcast.local.displayName=s.options.webcast.name;
@@ -979,6 +1000,15 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
                     return axent::control::ControlResult{shown?Status::success():Status::unavailable(),Json::object()};
                 });
                 return result.status.ok();
+            };
+            s.options.webcast.local.showBackendCode=[&s](const webcast::CodeDisplayRequest& request){
+                const auto backend=request.backend,instance=request.runtimeInstanceId;
+                const auto result=s.OnOwner([&s,backend,instance]{
+                    if(!s.web||instance!=s.control->RuntimeInstanceId())return axent::control::ControlResult{Status::unavailable(),Json::object()};
+                    const auto code=backend=="local"?s.web->PrivateLocalPairCode():s.web->PrivateCloudPairCode();
+                    s.UpdateUi();const bool shown=!code.empty()&&s.ui&&s.ui->ShowWebCastCode(backend);
+                    return axent::control::ControlResult{shown?Status::success():Status::unavailable(),Json::object()};
+                });return result.status.ok();
             };
             if(s.ui)s.options.webcast.local.showTrust=[&s](const std::string& fingerprint){
                 const auto result=s.OnOwner([&s,fingerprint]{

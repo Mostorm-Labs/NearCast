@@ -27,3 +27,7 @@ foreach($name in @('Normalize-Version','Get-VersionSortKey')) {
 Assert ((Get-VersionSortKey 'v1.0.11.234') -gt (Get-VersionSortKey '1.0.11.99')) 'Downloader must sort build numerically'
 Assert ((Get-VersionSortKey 'v1.0.11') -lt (Get-VersionSortKey '1.0.11.1')) 'Downloader must retain historical versions'
 Write-Host 'Four-part installer and downloader version checks passed.'
+& (Join-Path $PSScriptRoot 'Test-NearCastBuildCounter.ps1')
+if($LASTEXITCODE -ne 0){throw 'Build counter generation checks failed'}
+& node --test (Join-Path $PSScriptRoot 'build-version.test.mjs')
+if($LASTEXITCODE -ne 0){throw 'Build counter allocation checks failed'}

@@ -652,7 +652,10 @@ if (-not $exe) {
 Copy-Item -LiteralPath $exe.FullName -Destination $packageDir -Force
 $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName).Hash
 $gitSha = Get-GitValue -RepoRoot $repoRoot -Arguments @("rev-parse", "--short", "HEAD")
-$version = if ($ReleaseVersion) { $ReleaseVersion } else { Get-GitValue -RepoRoot $repoRoot -Arguments @("describe", "--tags", "--always", "--dirty") -Fallback $gitSha }
+$exeVersion = $exe.VersionInfo.ProductVersion
+if ($exeVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'Executable must have a file-counted X.Y.Z.Build version' }
+if ($ReleaseVersion -and $ReleaseVersion.TrimStart('v','V') -ne $exeVersion) { throw 'Requested package version differs from built executable' }
+$version = $exeVersion
 $packagedAtUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
 $pdb = $null
@@ -880,6 +883,13 @@ if ($requireGStreamerRuntime) {
 $sourceCommit = (& git -C $repoRoot rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Cannot identify package source' }
 $sourceDirty = @(& git -C $repoRoot status --porcelain --untracked-files=no).Count -ne 0
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    $counter = Get-Content (Join-Path $repoRoot 'build-version.json') -Raw | ConvertFrom-Json
+    if ("$($counter.logicalVersion).$($counter.build)" -ne $exeVersion) { throw 'Reserved build counter differs from executable' }
+    # CI allocates only this metadata file; all product/dependency sources must
+    # still match the exact validated commit, including recursive submodules.
+    $sourceDirty = @(& git -C $repoRoot status --porcelain --untracked-files=no -- . ':(exclude)build-version.json').Count -ne 0
+}
 if ($env:GITHUB_ACTIONS -eq 'true' -and $sourceDirty) {
     & git -C $repoRoot status --short --untracked-files=no
     & git -C $repoRoot diff --stat

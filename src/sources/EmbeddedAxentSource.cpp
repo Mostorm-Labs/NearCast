@@ -1,4 +1,5 @@
 #include "sources/EmbeddedAxentSource.h"
+#include "nearcast-build-version.h"
 
 #include <algorithm>
 #include <chrono>

@@ -11,7 +11,7 @@ Use this skill for both protected `main` promotions and explicit side-branch rel
 
 ## Version Policy
 
-New releases use `X.Y.Z.Build`: X.Y.Z follows SemVer and Build is the unique `Windows Release` GitHub Actions run number. No patch parity convention applies. Existing three-part tags remain valid historical releases. Each retry requires a new workflow run; reruns are rejected because they reuse the run number. The workflow creates an immutable `vX.Y.Z.Build` tag after its checks pass. Run numbers are workflow-specific; MSI version comparisons use three fields and the EXE resource has a 65535 maximum for Build.
+New releases use `X.Y.Z.Build`: X.Y.Z follows SemVer and Build is incremented in the repository's `build-version.json`, independently for RX and TX. Trusted CI reserves that same file on the separate `build-counter` metadata branch with a normal fast-forward push, then reuses the exact reserved version for the batch. GitHub run numbers are not version inputs. Failed builds retain their count; never reset it when changing X.Y.Z. Local checkouts have separate copies and must synchronize before publishing. No patch parity convention applies. Existing three-part tags remain historical releases. Each release retry uses a new run and reserves a fresh count; never overwrite published assets. The workflow creates immutable `vX.Y.Z.Build` tags after checks pass. The EXE resource has a 65535 maximum for Build. See docs/VERSIONING.md.
 
 ## Branch Rules
 

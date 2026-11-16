@@ -88,7 +88,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.p
 
 ## 本地构建
 
-要求：Windows 10/11 x64，Visual Studio 2022 或更新版本的 MSVC，CMake 3.21+。
+要求：Windows 10/11 x64，Visual Studio 2022 或更新版本的 MSVC，CMake 3.21+，Node.js 22+（构建次数分配）。
 
 ```bat
 git submodule update --init --recursive
@@ -96,6 +96,10 @@ cmake -S . -B build -A x64
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+应用目标每次构建前读取根目录 `build-version.json`，将 Build 加一并写回；版本保持
+`X.Y.Z.Build`。失败构建也保留次数，单独配置和测试／工具目标不增加次数。TX/RX
+各自计数，CI 使用相同文件计数，不再使用 GitHub 流水线编号。详见 [版本规则](docs/VERSIONING.md)。
 
 AirPlay/UxPlay 集成由 CMake 选项控制：
 

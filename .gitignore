@@ -5,6 +5,8 @@
 /dist/
 /install/
 /logs/
+/build-version.json.lock
+/build-version.json.*.tmp
 
 # CMake generated files
 CMakeFiles/

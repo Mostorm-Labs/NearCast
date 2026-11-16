@@ -58,25 +58,12 @@ if(NOT NEARCAST_GIT_SHA)
     set(NEARCAST_GIT_SHA "unknown")
 endif()
 
-set(NEARCAST_BUILD_VERSION "" CACHE STRING "Exact release version X.Y.Z.Build")
-if(NEARCAST_BUILD_VERSION)
-    if(NOT NEARCAST_BUILD_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$")
-        message(FATAL_ERROR "NEARCAST_BUILD_VERSION must be X.Y.Z.Build")
-    endif()
-    set(NEARCAST_VERSION "${NEARCAST_BUILD_VERSION}")
-else()
-    execute_process(
-        COMMAND git describe --tags --match "v[0-9]*" --always --dirty
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        OUTPUT_VARIABLE NEARCAST_VERSION
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        ERROR_QUIET
-    )
-endif()
-
-if(NOT NEARCAST_VERSION)
-    set(NEARCAST_VERSION "unknown")
-endif()
+set(NEARCAST_BUILD_VERSION "" CACHE STRING "Already allocated X.Y.Z.Build; must match build-version.json")
+find_program(NEARCAST_NODE_EXECUTABLE NAMES node REQUIRED)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/build-version.json" _nearcast_build_counter)
+string(JSON _nearcast_logical GET "${_nearcast_build_counter}" logicalVersion)
+string(JSON _nearcast_build GET "${_nearcast_build_counter}" build)
+set(NEARCAST_VERSION "${_nearcast_logical}.${_nearcast_build}")
 
 # Keep the dependency provenance visible in the product diagnostics.  These
 # are build-time gitlink revisions, not runtime dependencies on git or on the
@@ -152,6 +139,19 @@ configure_file(
     ${CMAKE_CURRENT_BINARY_DIR}/generated/nearcast.rc
     @ONLY
 )
+set(SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
+set(BINARY_ROOT "${CMAKE_CURRENT_BINARY_DIR}")
+set(NODE_EXECUTABLE "${NEARCAST_NODE_EXECUTABLE}")
+set(ASSIGNED_VERSION "${NEARCAST_BUILD_VERSION}")
+include(cmake/UpdateBuildVersion.cmake)
+add_custom_target(nearcast_build_version
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DBINARY_ROOT=${CMAKE_CURRENT_BINARY_DIR}" "-DNODE_EXECUTABLE=${NEARCAST_NODE_EXECUTABLE}"
+        "-DASSIGNED_VERSION=${NEARCAST_BUILD_VERSION}" -DALLOCATE=ON
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/UpdateBuildVersion.cmake"
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/generated/nearcast-build-version.h"
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/nearcast.rc" "${CMAKE_CURRENT_BINARY_DIR}/generated/build-version.json"
+    COMMENT "Allocating NearCast file build counter" VERBATIM)
 
 string(TIMESTAMP NEARCAST_BUILD_TIME_UTC "%Y-%m-%dT%H:%M:%SZ" UTC)
 
@@ -724,10 +724,12 @@ add_executable(nearcast WIN32
 )
 
 add_library(nearcast_control_plane STATIC src/control/ControlPlane.cpp src/Log.cpp)
+add_dependencies(nearcast nearcast_build_version)
+target_include_directories(nearcast PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(nearcast_control_plane PUBLIC cxx_std_17)
 target_include_directories(nearcast_control_plane PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(nearcast_control_plane PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-    NEARCAST_VERSION=L"${NEARCAST_VERSION}" NEARCAST_GIT_SHA=L"${NEARCAST_GIT_SHA}" NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}")
+    NEARCAST_GIT_SHA=L"${NEARCAST_GIT_SHA}" NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}")
 target_link_libraries(nearcast_control_plane PUBLIC axent::axtp_control_endpoint PRIVATE user32 iphlpapi)
 target_link_libraries(nearcast PRIVATE nearcast_control_plane nearcast_unified_control)
 target_sources(nearcast PRIVATE resources/presentation-dpi.manifest)
@@ -754,7 +756,6 @@ target_compile_definitions(nearcast PRIVATE
     _WIN32_WINNT=0x0A00
     WIN32_LEAN_AND_MEAN
     NOMINMAX
-    NEARCAST_VERSION=L"${NEARCAST_VERSION}"
     NEARCAST_GIT_SHA=L"${NEARCAST_GIT_SHA}"
     NEARCAST_BUILD_TIME_UTC=L"${NEARCAST_BUILD_TIME_UTC}"
     NEARCAST_UXPLAY_GIT_SHA=L"${NEARCAST_UXPLAY_GIT_SHA}"
@@ -1456,6 +1457,7 @@ if(NEARCAST_ENABLE_AXENT_EMBEDDED)
 
     target_compile_features(EmbeddedAxentSourceTest PRIVATE cxx_std_17)
     target_include_directories(EmbeddedAxentSourceTest PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}/generated
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         # ControlOperationSource is an intentionally private Axent producer
         # seam used only to make cancellation/late-completion races

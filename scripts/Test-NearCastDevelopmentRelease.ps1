@@ -15,7 +15,7 @@ foreach ($name in @('Initialize-NearCastDevelopmentRelease.ps1','Set-Development
 }
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('nearcast-development-release-' + [guid]::NewGuid().ToString('N'))
 $saved = @{}
-foreach ($name in @('GITHUB_RUN_ATTEMPT','GITHUB_RUN_NUMBER','GITHUB_WORKFLOW','GITHUB_ENV','GITHUB_OUTPUT','RUNNER_TEMP','AXTP_SPEC_PATH','AXTP_SPEC_SOURCE_MODE','NEARCAST_AIRPLAY_DEPS_URL','NEARCAST_AIRPLAY_DEPS_SHA256','NEARCAST_TEST_PATCHED_AUDIO_SHA256')) {
+foreach ($name in @('GITHUB_RUN_ATTEMPT','GITHUB_RUN_NUMBER','GITHUB_WORKFLOW','GITHUB_ENV','GITHUB_OUTPUT','RUNNER_TEMP','AXTP_SPEC_PATH','AXTP_SPEC_SOURCE_MODE','NEARCAST_AIRPLAY_DEPS_URL','NEARCAST_AIRPLAY_DEPS_SHA256','NEARCAST_TEST_PATCHED_AUDIO_SHA256','NEARCAST_RELEASE_VERSION')) {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 $previousLocation = Get-Location
@@ -36,9 +36,11 @@ try {
     Set-Location $source
     FixtureGit config user.email 'test@example.invalid' | Out-Null
     FixtureGit config user.name 'Release test' | Out-Null
+    FixtureGit config core.autocrlf false | Out-Null
     FixtureGit remote add origin $bare | Out-Null
     Set-Content source.txt 'base'
-    FixtureGit add source.txt | Out-Null
+    '{"logicalVersion":"1.0.12","build":998}' | Set-Content build-version.json -Encoding utf8NoBOM
+    FixtureGit add source.txt build-version.json | Out-Null
     FixtureGit commit -m base | Out-Null
     FixtureGit push origin main | Out-Null
     FixtureGit switch -c codex/source | Out-Null
@@ -52,6 +54,7 @@ try {
     FixtureGit -C $tooling config user.name 'Release test' | Out-Null
     New-Item -ItemType Directory (Join-Path $tooling 'scripts') | Out-Null
     Copy-Item (Join-Path $scripts 'Initialize-NearCastDevelopmentRelease.ps1') (Join-Path $tooling 'scripts')
+    Copy-Item (Join-Path $scripts 'build-version.mjs') (Join-Path $tooling 'scripts')
     FixtureGit -C $tooling add scripts | Out-Null
     FixtureGit -C $tooling commit -m tooling | Out-Null
     $toolingCommit = FixtureGit -C $tooling rev-parse HEAD
@@ -66,6 +69,8 @@ try {
     & $initialize @params
     $output = Get-Content $env:GITHUB_OUTPUT -Raw
     Assert ($output.Contains('tag=v1.0.12.999') -and $output.Contains('prerelease=true') -and $output.Contains('make-latest=false')) 'Prerelease identity is incorrect'
+    $env:NEARCAST_RELEASE_VERSION='1.0.12.999'
+    $env:GITHUB_RUN_NUMBER='12345' # This value must have no effect on the file allocation.
     $env:GITHUB_RUN_ATTEMPT = '2'
     Expect-Failure { & $initialize @params } 'Rerun must fail'
     $env:GITHUB_RUN_ATTEMPT = '1'
@@ -78,7 +83,7 @@ try {
     FixtureGit restore source.txt | Out-Null
     & $initialize @params -CreateTag
     Assert ((FixtureGit rev-parse 'v1.0.12.999^{commit}') -eq $sourceCommit) 'Tag did not target exact product source'
-    Expect-Failure { & $initialize @params } 'Existing immutable tag must fail'
+    Expect-Failure { & $initialize @params -CreateTag } 'Existing immutable tag must fail'
 
     # A minimal real snapshot exercises hash verification and generated identity.
     $runtime = Join-Path $source 'third_party/axent/third_party/axtp-cpp-runtime'

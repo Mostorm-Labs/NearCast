@@ -534,7 +534,7 @@ jobs:
     - name: Prepare Bonjour for native discovery tests
       run: ./scripts/Initialize-NearCastCiDiscovery.ps1
     - name: Configure
-      run: "$ErrorActionPreference = \"Stop\"\ncmake -S . -B build -A x64 `\n  -DNEARCAST_BUILD_VERSION=\"1.0.12.0\" `\n  -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `\n  -DNEARCAST_ENABLE_HID_GSTREAMER=ON\
+      run: "$ErrorActionPreference = \"Stop\"\ncmake -S . -B build -A x64 `\n  -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `\n  -DNEARCAST_ENABLE_HID_GSTREAMER=ON\
         \ `\n  -DAXENT_AXTP_SPEC_ROOT=\"$env:AXTP_SPEC_PATH\"\nif ($LASTEXITCODE -ne 0) { throw \"Configure failed\" }\n"
     - name: Build focused native fixtures
       run: 'cmake --build build --config Release --target PresentationControlsWebViewTest UnifiedControlHostIntegrationTest --parallel

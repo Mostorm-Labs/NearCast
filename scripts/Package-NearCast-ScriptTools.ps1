@@ -554,7 +554,8 @@ Write-ToolFile `
     -Path (Join-Path $toolsRoot "NearCastMdnsDiagnostics-USAGE.md") `
     -Value $mdnsDiagnosticsUsage
 
-$launchVersion = if ($ReleaseVersion) { $ReleaseVersion } else { (& git -C $repoRoot describe --tags --always --dirty).Trim() }
+$counter = Get-Content (Join-Path $repoRoot 'build-version.json') -Raw | ConvertFrom-Json
+$launchVersion = if ($ReleaseVersion) { $ReleaseVersion } else { "$($counter.logicalVersion).$($counter.build)" }
 $launchRevision = (& git -C $repoRoot rev-parse HEAD).Trim()
 & (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $toolsRoot -Version $launchVersion -SourceRevision $launchRevision
 

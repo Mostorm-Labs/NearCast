@@ -22,3 +22,12 @@ semantics while making an ownership-only change.
 
 Before submitting a change, run the affected Windows target/test, the boundary
 check, `git diff --check`, and a clean recursive checkout validation.
+
+Product versions use `X.Y.Z.Build`. `build-version.json` owns the logical
+version and last allocated build count. Building the `nearcast` application
+increments and writes the count before compilation; configure and test-only
+targets do not increment it. Failed builds retain their count. Trusted CI
+reserves the same counter on a separate `build-counter` metadata branch and
+passes the exact reserved version; GitHub workflow run numbers are not versions.
+Keep the 65535 Windows field limit and never reset counts on a logical version
+change. See docs/VERSIONING.md. This product rule does not belong in Axent Core.

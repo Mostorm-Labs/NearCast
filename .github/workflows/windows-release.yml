@@ -66,6 +66,11 @@ jobs:
           path: .release-tooling
           fetch-depth: 0
 
+      - name: Setup build counter runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Identify release channel
         id: release_identity
         run: |
@@ -75,17 +80,18 @@ jobs:
               -SourceCommit '${{ inputs.source_commit }}' -ToolingCommit '${{ github.sha }}'
           } else {
             if ('${{ github.ref }}' -ne 'refs/heads/main') { throw 'Dispatch releases from main only' }
-            if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Start a new workflow run to obtain a new build number; do not rerun this build' }
+            if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Start a new release run to reserve a fresh file build counter' }
             $logical = '${{ inputs.version }}'
             if ($logical -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw 'Expected a semantic X.Y.Z version' }
             $parts = $logical.Split('.') | ForEach-Object { [uint64]$_ }
             if ($parts[0] -gt 255 -or $parts[1] -gt 255 -or $parts[2] -gt 65535) { throw 'Logical version exceeds Windows Installer ProductVersion limits' }
-            $build = [int]$env:GITHUB_RUN_NUMBER
-            if ($build -gt 65535) { throw 'Windows executable version resource supports build numbers only up to 65535' }
-            $tag = "v$logical.$build"
             $ErrorActionPreference = 'Stop'
             git fetch origin main --tags
             if ((git rev-parse HEAD) -ne (git rev-parse origin/main)) { throw 'Release source must be current origin/main' }
+            $reserved = node scripts/build-version.mjs reserve $logical | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw 'Could not reserve file build counter' }
+            $build = $reserved.build
+            $tag = "v$logical.$build"
             $existing = @(git ls-remote --tags --refs origin 'refs/tags/v*')
             if ($LASTEXITCODE -ne 0) { throw 'Could not verify remote release tags' }
             $versions = @($existing | ForEach-Object {

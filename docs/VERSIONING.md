@@ -2,6 +2,14 @@
 
 产品完整版本为 `X.Y.Z.Build`，例如 `1.0.11.234`。前三段 `X.Y.Z` 遵循 SemVer：不兼容变更增加 X，向后兼容的新增功能或弃用增加 Y，向后兼容的修复、性能或安全更新增加 Z。第四段 Build 是构建标识，不是 SemVer 标准组成部分；四段格式本身不是标准 SemVer 表达式。正式版本和测试版本不再通过 Z 的奇偶区分。
 
-`Windows Release` workflow 从 main 手动启动，输入逻辑版本 `X.Y.Z`，流水线自动使用该 workflow 的 GitHub Actions `run_number` 生成 Build。不同 workflow 的 `run_number` 各自计数；失败或重建时必须发起新的 workflow run，不可重跑同一个 run（GitHub 重跑保留 run_number）。同一次构建的 EXE 版本、包文件名、版本声明、GitHub tag/release 和 Mosapi 版本一致，tag 为 `vX.Y.Z.Build`。发布流程先完成测试和打包，再将 tag 指向验证的 main 提交，发布 GitHub 正式 Release，上传 Mosapi alpha；Mosapi 的 beta/release 提升由人工处理。旧三段版本保留历史兼容。
+仓库根目录 `build-version.json` 记录 `logicalVersion` 和最后分配的 `build`，TX 与 RX 各自独立。每次 `cmake --build <目录> --config Release --target nearcast` 在应用编译前读取、加一、原子写回；仅配置、测试或工具目标不计数。失败的构建保留编号，修改逻辑版本也不归零。默认从已发布 `1.0.12.154` 之后继续计数。
+
+CMake 先生成当前版本供测试／配置读取，应用目标通过 `nearcast_build_version` 有序更新版本头、RC 和构建目录 `generated/build-version.json`。重复构建即使源码没有变化，也分配新编号并刷新 EXE 版本。`-DNEARCAST_BUILD_VERSION=X.Y.Z.Build` 只用于同一批产物复用已经预留的编号，必须与计数文件完全一致，不再递增。打包以实际 EXE 文件版本为准，指定版本不匹配时拒绝打包。
+
+文件缺失、损坏、计数越界或预留编号不匹配会中止，不能回退为 git describe／0。计数文件随源码保存；不同机器／工作树拥有不同本地副本，构建前应同步计数，合并时保留较大次数。同一批跨机器构建先分配一次文件并复制，再使用精确预留版本；独立本地计数不是全局分布式唯一编号。
+
+`Windows Release` 仍从 main 手动启动，输入逻辑版本。可信 CI 在独立 `build-counter` 元数据分支保存相同文件，并用普通快进 push 原子预留次数；冲突时重新读取并递增，不使用 GitHub run_number，不改源码分支。预留成功即消费编号。正式／开发发布复用该文件，禁止同一次 run 重传既有资产。普通 PR 构建只在临时 checkout 递增，不写计数分支。包的源码清洁检查仅允许与 EXE 匹配的计数元数据变化，产品源码和子模块仍必须精确匹配验证提交。
+
+同一批构建的 EXE 版本、包文件名、版本声明、GitHub tag/release 和 Mosapi 版本一致，tag 为 `vX.Y.Z.Build`。发布流程先完成测试和打包，再将 tag 指向验证的 main 提交，发布 GitHub 正式 Release，上传 Mosapi alpha；Mosapi 的 beta/release 提升由人工处理。旧三段版本保留历史兼容。本规则修改本身不执行发布或创建远端计数分支。
 
 Windows 文件版本资源的每段受 16 位限制，Build 最大为 65535；到达上限前必须迁移构建身份方案，流程不会悄然回绕。Windows Installer 的 ProductVersion 只比较前三段，安装包文件名和 EXE 显示完整四段。相同 X.Y.Z 不同 Build 的替换不能依赖 MSI 第四段比较；通过相同产品版本的重大升级机制处理，必须验证升级和回滚路径。版本选择与脚本包校验始终精确比较完整四段，旧三段版本按 Build 0 排序。

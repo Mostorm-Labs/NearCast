@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "App.h"
+#include "nearcast-build-version.h"
 #include "EarlyDiagnostics.h"
 #include "HResult.h"
 #include "Log.h"

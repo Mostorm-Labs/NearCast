@@ -1897,7 +1897,9 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_custom_command(TARGET PresentationControlsWebViewTest POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nearcast_controls_webview_loader}" "$<TARGET_FILE_DIR:PresentationControlsWebViewTest>/WebView2Loader.dll")
     add_test(NAME PresentationControlsWebViewTest COMMAND PresentationControlsWebViewTest)
-    set_tests_properties(PresentationControlsWebViewTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+    add_test(NAME PresentationChromeMaterialTest COMMAND PresentationControlsWebViewTest --material-only)
+    add_test(NAME PresentationControlsPageTest COMMAND PresentationControlsWebViewTest --page-only)
+    set_tests_properties(PresentationControlsWebViewTest PresentationChromeMaterialTest PresentationControlsPageTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME PresentationCaptionDragTest COMMAND PresentationControlsWebViewTest --drag-only)
     add_test(NAME PresentationTouchbackModeTest COMMAND PresentationControlsWebViewTest --touchback-only)

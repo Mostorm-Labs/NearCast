@@ -1,4 +1,7 @@
 #include "ui/AirPlayPasswordToast.h"
+#include "ui/ChromeMaterialSurface.h"
+#include "ui/NearHubGlass.h"
+#include "ui/NativeChromeBackdrop.h"
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
@@ -84,8 +87,9 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
         window_=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,wc.lpszClassName,
             fingerprint_?L"NearHub Cast device fingerprint":webcast_?L"NearHub Cast WebCast code":L"NearHub Cast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
         if(!window_)return;
-        // One translucent island. No DWM/Acrylic or child WebView backing.
-        SetLayeredWindowAttributes(window_,0,220,LWA_ALPHA);
+        TryEnableNativeChromeBackdrop(window_);
+        // Per-pixel material: only the black plate is 80% opaque. Text remains
+        // fully legible; the window does not dim all of its content uniformly.
     }
     RECT old{};GetWindowRect(window_,&old);
     const bool moved=old.left!=x||old.top!=y||old.right-old.left!=width||old.bottom-old.top!=height;
@@ -94,23 +98,26 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
         if(!island){Hide();return;}
         if(!SetWindowRgn(window_,island,TRUE)){DeleteObject(island);Hide();return;}
     }
-    if(moved||changed||!IsWindowVisible(window_))SetWindowPos(window_,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-    if(changed||moved)InvalidateRect(window_,nullptr,FALSE);
+    if(moved||changed||!IsWindowVisible(window_)){
+        SetWindowPos(window_,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE);
+        if(!Paint()){Hide();return;}
+    }
     ShowWindow(window_,SW_SHOWNOACTIVATE);
 }
 void AirPlayPasswordToast::Scroll(int rows){
     const auto next=std::clamp(offset_+rows,0,std::max(0,static_cast<int>(passwords_.size())-visibleEntries_));
-    if(next!=offset_){offset_=next;InvalidateRect(window_,nullptr,FALSE);}
+    if(next!=offset_){offset_=next;if(!Paint())Hide();}
 }
-void AirPlayPasswordToast::Paint(){
-    PAINTSTRUCT paint{};const HDC output=BeginPaint(window_,&paint);RECT client{};GetClientRect(window_,&client);
-    const HDC dc=CreateCompatibleDC(output);const HBITMAP bitmap=CreateCompatibleBitmap(output,client.right,client.bottom);
-    const auto oldBitmap=SelectObject(dc,bitmap);const auto brush=CreateSolidBrush(RGB(18,21,27));FillRect(dc,&client,brush);DeleteObject(brush);
-    SetBkMode(dc,TRANSPARENT);
+bool AirPlayPasswordToast::Paint(){
+    RECT client{};if(!GetClientRect(window_,&client)||client.right<=0||client.bottom<=0)return false;
+    const auto output=GetDC(window_);ChromeMaterialSurface surface(output,client.right,client.bottom);
+    if(output)ReleaseDC(window_,output);if(!surface.Valid())return false;
+    const auto island=WaterdropIsland(client.right,client.bottom,dpi_);if(!island)return false;
+    surface.Region(island,RGB(0,0,0),ChromeOverlayAlpha);
+    surface.Region(island,RGB(255,255,255),ChromeStrokeAlpha,std::max(1,MulDiv(1,dpi_,96)));DeleteObject(island);
     const auto px=[&](int value){return MulDiv(value,dpi_,96);};
     const auto text=[&](const std::wstring& value,RECT r,int size,COLORREF color,const wchar_t* face,int weight){
-        const auto font=CreateFontW(-px(size),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,face);
-        const auto previous=SelectObject(dc,font);SetTextColor(dc,color);DrawTextW(dc,value.c_str(),static_cast<int>(value.size()),&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);SelectObject(dc,previous);DeleteObject(font);
+        surface.Text(value,r,px(size),color,face,weight);
     };
     for(int column=0;column<visibleEntries_&&offset_+column<static_cast<int>(passwords_.size());++column){
         const auto& entry=passwords_[offset_+column];
@@ -124,11 +131,9 @@ void AirPlayPasswordToast::Paint(){
             continue;
         }
         text(wide(entry.label),{left,px(7),right,px(23)},11,RGB(148,163,184),L"Segoe UI",FW_NORMAL);
-        SetTextCharacterExtra(dc,px(3));
-        text(wide(entry.code),{left,px(23),right,px(49)},24,RGB(255,255,255),L"Consolas",FW_SEMIBOLD);
-        SetTextCharacterExtra(dc,0);
+        surface.Text(wide(entry.code),{left,px(23),right,px(49)},px(24),RGB(255,255,255),L"Consolas",FW_SEMIBOLD,px(3));
     }
-    BitBlt(output,0,0,client.right,client.bottom,dc,0,0,SRCCOPY);SelectObject(dc,oldBitmap);DeleteObject(bitmap);DeleteDC(dc);EndPaint(window_,&paint);
+    return surface.Present(window_);
 }
 LRESULT CALLBACK AirPlayPasswordToast::Procedure(HWND window,UINT message,WPARAM w,LPARAM l){
     auto* self=reinterpret_cast<AirPlayPasswordToast*>(GetWindowLongPtrW(window,GWLP_USERDATA));
@@ -136,7 +141,7 @@ LRESULT CALLBACK AirPlayPasswordToast::Procedure(HWND window,UINT message,WPARAM
     if(!self)return DefWindowProcW(window,message,w,l);
     if(message==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
     if(message==WM_ERASEBKGND)return 1;
-    if(message==WM_PAINT){self->Paint();return 0;}
+    if(message==WM_PAINT){PAINTSTRUCT paint{};BeginPaint(window,&paint);if(!self->Paint())self->Hide();EndPaint(window,&paint);return 0;}
     if(message==WM_MOUSEWHEEL){self->Scroll(GET_WHEEL_DELTA_WPARAM(w)>0?-1:1);return 0;}
     if(message==WM_CLOSE){self->Hide();return 0;}
     return DefWindowProcW(window,message,w,l);

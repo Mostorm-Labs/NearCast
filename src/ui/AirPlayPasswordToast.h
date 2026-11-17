@@ -16,7 +16,7 @@ public:
     bool Visible() const { return window_&&IsWindowVisible(window_); }
 private:
     static LRESULT CALLBACK Procedure(HWND,UINT,WPARAM,LPARAM);
-    void Paint();
+    bool Paint();
     void Scroll(int rows);
     HWND window_=nullptr;
     unsigned dpi_=96;

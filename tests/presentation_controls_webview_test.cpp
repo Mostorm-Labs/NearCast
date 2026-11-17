@@ -1,12 +1,15 @@
+#define NOMINMAX
 #include "ui/PresentationControlsHost.h"
 #include "ui/PresentationControlsPage.h"
+#include "ui/AirPlayPasswordToast.h"
+#include "ui/NativeChromeBackdrop.h"
 #include "media/gstreamer/presentation/VideoPresentationPipeline.h"
 #include "media/gstreamer/GStreamerRuntime.h"
-#define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <objbase.h>
+#include <gdiplus.h>
 #include <unknwn.h>
 #include <WebView2.h>
 #include <wrl.h>
@@ -270,12 +273,14 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",touchbackCommands[2]["requestId"]},{"accepted",false}}.dump()).c_str());
     wait([&]{return script(L"document.querySelector('[data-touchback-toggle]').disabled")==false;},"matching acknowledgement releases the new pending intent");
     wait([&]{return script(L"document.querySelector('#window-toolbar').classList.contains('visible')")==true;},"real transparent title controls are revealed by host state");
-    check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(18, 21, 27, 0.78)","codes and window controls share one subtly translucent dark strip");
+    check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(0, 0, 0, 0.55)","title material matches Figma black 55 percent tint");
     check(script(L"document.querySelector('#window-close')===null")==true,"window close is absent; route stop remains independent");
     check(script(L"(()=>{const s=getComputedStyle(document.querySelector('#window-toolbar'));return [s.borderBottomWidth,s.borderBottomColor,s.borderRadius,s.backdropFilter]})()")
-        ==nlohmann::json::array({"1px","rgba(255, 255, 255, 0.1)","0px","blur(20px)"}),"adapted glass tint, subtle border and blur use shared tokens");
+        ==nlohmann::json::array({"1px","rgba(255, 255, 255, 0.2)","0px","blur(50px)"}),"Figma chrome border and blur preserve the receiver title geometry");
     check(script(L"getComputedStyle(document.querySelector('#pairing')).backgroundColor")=="rgba(0, 0, 0, 0)","codes have no separate background tile");
-    check(script(L"getComputedStyle(document.querySelector('#window-minimize')).backgroundColor")=="rgba(255, 255, 255, 0.07)","buttons use Launcher surface-2 inside one continuous panel");
+    check(script(L"getComputedStyle(document.querySelector('#window-minimize')).backgroundColor")=="rgba(255, 255, 255, 0.05)","title buttons match Figma white 5 percent tint");
+    check(script(L"(()=>{const s=getComputedStyle(document.querySelector('#window-minimize'));return [s.borderColor,s.boxShadow]})()")
+        ==nlohmann::json::array({"rgba(255, 255, 255, 0.1)","rgba(0, 0, 0, 0.1) 0px 2px 30px 0px"}),"title controls use the design stroke and soft shadow");
     script(L"(()=>{const b=document.querySelector('#window-minimize');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
     check(windowCommands.empty()&&commands.empty(),"touch press/release cannot duplicate window or route actions");
     script(L"document.querySelector('#window-minimize').click();document.querySelector('#window-maximize').click()");
@@ -370,6 +375,8 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(focusVisuals.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#toast-layout').textContent+'|'+document.querySelector('#toast-view').textContent")=="Presentation layout|Focus view";},"actual English view toast appears");
     check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return [s.borderRadius,s.width,s.height,s.fontSize]})()")==nlohmann::json::array({"0px","320px","64px","18px"}),"every layout toast uses the same compact square material");
+    check(script(L"(()=>{const s=getComputedStyle(document.querySelector('#view-toast'));return [s.backgroundColor,s.borderColor,s.backdropFilter]})()")
+        ==nlohmann::json::array({"rgba(0, 0, 0, 0.8)","rgba(255, 255, 255, 0.2)","blur(50px)"}),"toast material matches the Figma overlay while keeping its size and position");
     check(script(L"(()=>{const t=document.querySelector('#view-toast');return !t.hidden&&getComputedStyle(t).pointerEvents==='none'&&!document.querySelector('#view-divider')&&!document.querySelector('#view-preview')})()")==true,"drag artwork is absent and toast cannot capture browser input");
     check(script(L"(()=>{const a=getComputedStyle(document.querySelector('#toast-layout')),b=getComputedStyle(document.querySelector('#toast-view'));return parseInt(a.fontWeight)>parseInt(b.fontWeight)&&parseFloat(a.fontSize)>parseFloat(b.fontSize)&&getComputedStyle(document.querySelector('#view-toast')).flexDirection==='column'})()")==true,"Layout is the heavier first line; View is a lighter separate line");
     auto gridToast=focusVisuals;gridToast["viewToast"]={{"visible",true},{"layout","Grid layout"},{"view",""}};view->PostWebMessageAsJson(wide(gridToast.dump()).c_str());
@@ -463,6 +470,12 @@ void pageBehavior(){
     auto* pixels=GlobalLock(data);std::ofstream preview(path,std::ios::binary);preview.write(static_cast<const char*>(pixels),static_cast<std::streamsize>(stat.cbSize.QuadPart));preview.close();GlobalUnlock(data);
     };
     capture("presentation-controls-preview.png");
+    auto materialPreview=previewFrame;materialPreview.erase("waitingShare");materialPreview["meeting"]=meetingFrame["meeting"];
+    materialPreview["meeting"]["section"]="layout";materialPreview["meeting"]["view"]="split";
+    materialPreview["viewToast"]={{"visible",true},{"layout","Grid layout"},{"view",""}};
+    view->PostWebMessageAsJson(wide(materialPreview.dump()).c_str());
+    wait([&]{return script(L"!document.querySelector('#meeting-menu').hidden&&!document.querySelector('#view-toast').hidden")==true;},"chrome material preview includes title, flyout and toast");
+    capture("figma-chrome-material-preview.png");
     auto inputPreview=previewFrame;inputPreview.erase("waitingShare");inputPreview["meeting"]={{"supported",true},{"menuOpen",true},{"section","input"},{"view","split"}};
     view->PostWebMessageAsJson(wide(inputPreview.dump()).c_str());
     wait([&]{return script(L"!document.querySelector('#meeting-menu').hidden&&!document.querySelector('#input-control-options').hidden")==true;},"input panel preview uses the production settings surface");
@@ -825,7 +838,7 @@ void authPromptHost(){
     wait(promptVisible,"hidden media window presents an independent AirPlay password prompt");
     const HWND toast=prompt();
     COLORREF key=0;BYTE alpha=0;DWORD alphaFlags=0;
-    check(GetLayeredWindowAttributes(toast,&key,&alpha,&alphaFlags)&&alpha==220&&alphaFlags==LWA_ALPHA,"popup uses a single uniformly translucent surface");
+    check((GetWindowLongPtrW(toast,GWL_EXSTYLE)&WS_EX_LAYERED)&&!GetLayeredWindowAttributes(toast,&key,&alpha,&alphaFlags),"native popup uses per-pixel glass opacity without fading credential text");
     check(GetWindow(toast,GW_CHILD)==nullptr,"no child WebView backing rectangle behind the native popup");
 
     RECT promptBounds{};GetWindowRect(toast,&promptBounds);
@@ -902,6 +915,7 @@ void authPromptHost(){
     } other;
     check(other.window!=nullptr,"create owned background-routing fixture");
     ShowWindow(other.window,SW_SHOW);SetForegroundWindow(other.window);
+    activateOwnedFixture(other.window); // Establish focus even when Windows denies SetForegroundWindow.
     wait([&]{return GetForegroundWindow()==other.window;},"owned unrelated window becomes foreground");
     SendMessageW(parent,WM_TIMER,1,0);
     check(!promptVisible(),"changing foreground cannot renew an expired challenge lease");
@@ -1363,9 +1377,60 @@ void touchbackModeHost(){
     host.Stop();check(!IsWindow(halo),"receiver shutdown destroys halo on its UI thread");SetThreadDpiAwarenessContext(previousDpi);
     std::cout<<"Native receiver touchback opt-in and cancellation passed\n";
 }
+void nativeChromeMaterial(){
+    const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    MONITORINFO monitor{sizeof(monitor)};check(GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&monitor),"material fixture monitor");
+    WNDCLASSW wc{};wc.lpfnWndProc=DefWindowProcW;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"NearCastOwnedMaterialBackdrop";
+    const auto brush=CreateSolidBrush(RGB(100,150,200));wc.hbrBackground=brush;RegisterClassW(&wc);
+    const auto& area=monitor.rcWork;
+    HWND backing=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,L"Synthetic material fixture",WS_POPUP,
+        area.left,area.top,area.right-area.left,220,nullptr,nullptr,wc.hInstance,nullptr);
+    check(backing!=nullptr,"owned backdrop created");ShowWindow(backing,SW_SHOWNOACTIVATE);UpdateWindow(backing);
+    AirPlayPasswordToast popup;popup.Update(backing,true,{{"Synthetic AirPlay","1234",""}});
+    HWND toast=nullptr;EnumThreadWindows(GetCurrentThreadId(),+[](HWND window,LPARAM target)->BOOL{
+        wchar_t name[96]{};GetClassNameW(window,name,96);if(std::wstring(name)==L"NearCastAirPlayPasswordToast"){*reinterpret_cast<HWND*>(target)=window;return FALSE;}return TRUE;
+    },reinterpret_cast<LPARAM>(&toast));
+    check(toast&&IsWindowVisible(toast),"native material popup rendered");
+    RECT bounds{};GetWindowRect(toast,&bounds);const int width=bounds.right-bounds.left,height=bounds.bottom-bounds.top;
+    POINT body{bounds.left+width*3/4,bounds.top+height*2/3};
+    check(GetAncestor(WindowFromPoint(body),GA_ROOT)==toast,"capture body belongs to the owned popup");
+    check(GetAncestor(WindowFromPoint({bounds.left+1,bounds.top+height/2}),GA_ROOT)==backing,"capture shoulders contain only the synthetic backdrop");
+    const auto screen=GetDC(nullptr);DwmFlush();
+    auto bodyColor=GetPixel(screen,body.x,body.y);
+    check(std::abs(int(GetRValue(bodyColor))-20)<=5&&std::abs(int(GetGValue(bodyColor))-30)<=5&&std::abs(int(GetBValue(bodyColor))-40)<=5,
+        "native 80 percent black plate blends over the known background");
+    const bool nativeBlur=TryEnableNativeChromeBackdrop(toast);
+    const auto background=GetDC(backing);
+    for(int x=0;x<area.right-area.left;x+=4){
+        const auto stripe=CreateSolidBrush(x%8==0?RGB(240,240,240):RGB(20,80,200));
+        RECT strip{x,0,x+4,220};FillRect(background,&strip,stripe);DeleteObject(stripe);
+    }
+    ReleaseDC(backing,background);DwmFlush();
+    if(nativeBlur){
+        wait([&]{int low=255,high=0;for(int x=bounds.left+width*2/3;x<bounds.left+width*5/6;++x){const int red=GetRValue(GetPixel(screen,x,body.y));low=std::min(low,red);high=std::max(high,red);}return high-low<=8;},
+            "native compositor actually blurs the owned high contrast stripes behind the plate");
+    }
+    HDC capture=CreateCompatibleDC(screen);HBITMAP bitmap=CreateCompatibleBitmap(screen,width,height);const auto selected=SelectObject(capture,bitmap);
+    check(BitBlt(capture,0,0,width,height,screen,bounds.left,bounds.top,SRCCOPY|CAPTUREBLT),"capture only the owned material fixture");
+    bool opaqueText=false;
+    for(int y=height/3;y<height-4&&!opaqueText;++y)for(int x=width/3;x<width*2/3;++x){const auto pixel=GetPixel(capture,x,y);if(GetRValue(pixel)>245&&GetGValue(pixel)>245&&GetBValue(pixel)>245){opaqueText=true;break;}}
+    check(opaqueText,"native credential text remains opaque white over the translucent plate");
+    ULONG_PTR token=0;Gdiplus::GdiplusStartupInput startup;check(Gdiplus::GdiplusStartup(&token,&startup,nullptr)==Gdiplus::Ok,"preview image encoder");
+    {
+        UINT count=0,bytes=0;Gdiplus::GetImageEncodersSize(&count,&bytes);std::vector<BYTE> storage(bytes);
+        auto* encoders=reinterpret_cast<Gdiplus::ImageCodecInfo*>(storage.data());Gdiplus::GetImageEncoders(count,bytes,encoders);CLSID png{};bool found=false;
+        for(UINT i=0;i<count;++i)if(std::wstring(encoders[i].MimeType)==L"image/png"){png=encoders[i].Clsid;found=true;break;}
+        check(found,"PNG encoder available");Gdiplus::Bitmap image(bitmap,nullptr);
+        check(image.Save(L"figma-native-material-preview.png",&png)==Gdiplus::Ok,"native material visual evidence saved");
+    }
+    Gdiplus::GdiplusShutdown(token);SelectObject(capture,selected);DeleteObject(bitmap);DeleteDC(capture);ReleaseDC(nullptr,screen);
+    popup.Stop();DestroyWindow(backing);UnregisterClassW(wc.lpszClassName,wc.hInstance);DeleteObject(brush);SetThreadDpiAwarenessContext(previousDpi);
+    std::cout<<"Native material: black 80 percent plate, white 20 percent outline, opaque text and compositor blur="<<nativeBlur<<" passed\n";
+}
 int main(int argc,char** argv){try{
     const std::string mode=argc>1?argv[1]:"";
     if(mode=="--dump-page"&&argc==3){std::ofstream output(argv[2],std::ios::binary);output<<utf8(PresentationControlsPage());check(output.good(),"export product page for headless DOM regression");return 0;}
+    if(mode=="--material-only"){nativeChromeMaterial();return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--auth-only"){authPromptHost();return 0;}

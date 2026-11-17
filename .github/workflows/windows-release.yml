@@ -702,6 +702,9 @@ jobs:
   upload_windows_artifacts_to_mosapi:
     name: Upload Windows Artifacts To Mosapi CMS
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     needs: release
     if: ${{ always() && (inputs.existing_tag != '' || needs.release.result == 'success') }}
 

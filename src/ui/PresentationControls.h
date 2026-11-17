@@ -230,6 +230,13 @@ struct ControlsRow {
     bool held=false;
     std::uint64_t blockedUntil=0;
 };
+// Figma 3840px canvas displayed at 1280 DIP: preserve the whole row's scale.
+inline constexpr double SourceControlButtonDip=40,SourceControlGapDip=40.0/3,SourceControlInsetDip=56.0/3;
+inline constexpr double SourceControlsWidthDip=3*SourceControlButtonDip+2*SourceControlGapDip;
+inline ControlRect SourceControlButtonRect(const ControlsRow& row,unsigned index){
+    const auto scale=row.toolbar.width/SourceControlsWidthDip;
+    return {row.toolbar.x+index*(SourceControlButtonDip+SourceControlGapDip)*scale,row.toolbar.y,SourceControlButtonDip*scale,SourceControlButtonDip*scale};
+}
 struct PresentationControlCommand {
     nearcast::presentation::PresentationControlTarget target;
     nearcast::presentation::PresentationControlAction action{};

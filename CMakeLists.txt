@@ -1076,6 +1076,17 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.mjs" NEARCAST_TOUCHBACK_SCRIPT)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.css" NEARCAST_TOUCHBACK_STYLE)
 configure_file(src/ui/TouchbackUiScript.h.in generated/TouchbackUiScript.h @ONLY)
+
+# Embed original Figma SVG bytes as data URLs; no runtime asset paths/network.
+foreach(_source_icon IN ITEMS touchback touchback-on audio-on audio-off)
+    set(_source_icon_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/source-controls/${_source_icon}.svg")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source_icon_path}")
+    file(READ "${_source_icon_path}" _source_icon_hex HEX)
+    string(REGEX REPLACE "(..)" "%\\1" _source_icon_url "${_source_icon_hex}")
+    string(REPLACE "-" "_" _source_icon_name "${_source_icon}")
+    set(NEARCAST_SOURCE_ICON_${_source_icon_name} "data:image/svg+xml,${_source_icon_url}")
+endforeach()
+configure_file(src/ui/SourceControlAssets.h.in generated/SourceControlAssets.h @ONLY)
 target_include_directories(nearcast_presentation_controls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(nearcast_presentation_controls PUBLIC cxx_std_17)
 target_link_libraries(nearcast_presentation_controls PUBLIC nearcast_presentation_semantics nlohmann_json::nlohmann_json axent::input_contract)
@@ -1900,7 +1911,8 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME PresentationChromeMaterialTest COMMAND PresentationControlsWebViewTest --material-only)
     add_test(NAME PresentationNativeBackdropTest COMMAND PresentationControlsWebViewTest --native-backdrop-only)
     add_test(NAME PresentationControlsPageTest COMMAND PresentationControlsWebViewTest --page-only)
-    set_tests_properties(PresentationControlsWebViewTest PresentationChromeMaterialTest PresentationNativeBackdropTest PresentationControlsPageTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+    add_test(NAME PresentationSourceControlsTest COMMAND PresentationControlsWebViewTest --compact-only)
+    set_tests_properties(PresentationControlsWebViewTest PresentationChromeMaterialTest PresentationNativeBackdropTest PresentationControlsPageTest PresentationSourceControlsTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME PresentationCaptionDragTest COMMAND PresentationControlsWebViewTest --drag-only)
     add_test(NAME PresentationTouchbackModeTest COMMAND PresentationControlsWebViewTest --touchback-only)

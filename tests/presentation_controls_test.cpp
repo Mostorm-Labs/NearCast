@@ -61,8 +61,8 @@ int main() {
         model.Update(frame,1280,1000,96,0);
         auto rows=model.Rows(0);
         check(rows.size()==2&&!rows[0].visible&&!rows[1].visible,"empty interaction does not expose toolbars");
-        check(rows[0].toolbar.x==572&&rows[0].toolbar.y==448&&rows[0].toolbar.width==56&&rows[0].toolbar.height==104,
-            "right-center toolbar respects letterboxed 1280x720 canvas, not window midpoint assumptions");
+        check(std::abs(rows[0].toolbar.x-474.6666667)<.01&&std::abs(rows[0].toolbar.y-801.3333333)<.01&&std::abs(rows[0].toolbar.width-146.6666667)<.01&&rows[0].toolbar.height==40,
+            "three source controls share the Figma bottom-right row inside the letterboxed source");
         check(!model.RevealAt(300,60,10),"letterbox touch reveals no unrelated presentation");
         check(model.RevealAt(900,400,10),"a touch or mouse point inside B reveals B");
         check(!model.Rows(10)[0].visible&&model.Rows(10)[1].visible,"reveal is per view and does not mutate audio");
@@ -72,7 +72,7 @@ int main() {
         model.Hold(b,true,10000);check(model.Rows(10001)[1].visible,"fresh focus/pointer activity renews a bounded lease");
         model.Hold(b,false,10002);check(!model.Rows(13000)[1].visible,"focus loss or pointer exit cannot reopen an expired toolbar");
         model.Update(frame,2560,2000,192,20);rows=model.Rows(20);
-        check(rows[0].toolbar.x==1144&&rows[0].toolbar.y==896&&rows[0].toolbar.width==112,"DPI changes preserve CSS hit size and canvas mapping");
+        check(std::abs(rows[0].toolbar.x-949.3333333)<.01&&std::abs(rows[0].toolbar.y-1602.6666667)<.01&&std::abs(rows[0].toolbar.width-293.3333333)<.01&&rows[0].toolbar.height==80,"DPI changes preserve all three source buttons and their source-relative anchor");
         frame.regions[1].target.bindingGeneration++;
         model.Update(frame,1280,1000,96,30);
         check(!model.Rows(30)[1].visible,"new slot occupant/binding never inherits reveal or focus");

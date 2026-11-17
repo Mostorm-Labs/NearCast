@@ -618,12 +618,10 @@ void PresentationControls::Update(const ControlsFrame& frame,double width,double
            g.width<=0||g.height<=0||g.x<0||g.y<0||g.x+g.width>frame.canvasWidth+0.1||g.y+g.height>frame.canvasHeight+0.1) continue;
         ControlsRow row;row.region=r;row.area={x+g.x*scale,y+g.y*scale,g.width*scale,g.height*scale};
         const double dpiScale=std::max(1U,dpi)/96.0;
-        const double vertical=std::min({dpiScale,row.area.width/80.0,row.area.height/112.0});
-        const double horizontal=std::min({dpiScale,row.area.width/112.0,row.area.height/64.0});
-        if(row.area.height<112*dpiScale&&horizontal>vertical)
-            row.toolbar={row.area.x+row.area.width-108*horizontal,row.area.y+(row.area.height-56*horizontal)/2,104*horizontal,56*horizontal};
-        else
-            row.toolbar={row.area.x+row.area.width-68*vertical,row.area.y+(row.area.height-104*vertical)/2,56*vertical,104*vertical};
+        const double controlsScale=std::min({dpiScale,row.area.width/(SourceControlsWidthDip+2*SourceControlInsetDip),row.area.height/(SourceControlButtonDip+2*SourceControlInsetDip)});
+        row.toolbar={row.area.x+row.area.width-(SourceControlsWidthDip+SourceControlInsetDip)*controlsScale,
+            row.area.y+row.area.height-(SourceControlButtonDip+SourceControlInsetDip)*controlsScale,
+            SourceControlsWidthDip*controlsScale,SourceControlButtonDip*controlsScale};
         const auto old=std::find_if(previous.begin(),previous.end(),[&](const auto& p){return p.region.target==r.target;});
         if(old!=previous.end()){row.until=old->until;row.held=old->held;row.blockedUntil=old->blockedUntil;}
         row.visible=now<row.until;rows_.push_back(row);

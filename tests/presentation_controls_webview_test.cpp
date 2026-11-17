@@ -207,7 +207,8 @@ void pageBehavior(){
     };
     nlohmann::json target={{"sessionId","A"},{"sessionGeneration","9007199254740993"},{"slotId",0},{"bindingGeneration","12"},{"lifecycleGeneration","7"}};
     nlohmann::json row={{"target",target},{"enabled",false},{"effective",false},{"visible",true},
-        {"toolbar",{{"x",572},{"y",308},{"width",56},{"height",104}}}};
+        {"inputControl",{{"visible",true},{"enabled",false},{"tone","neutral"},{"supported",true},{"masterEnabled",true}}},
+        {"toolbar",{{"x",474},{"y",661},{"width",440.0/3},{"height",40}}}};
     nlohmann::json frame={{"type","frame"},{"rows",nlohmann::json::array({row})}};
     frame["window"]={{"visible",true},{"maximized",false},{"fullscreen",false},
         {"bounds",{{"x",0},{"y",0},{"width",1280},{"height",56}}}};
@@ -386,7 +387,7 @@ void pageBehavior(){
     check(windowCommands.size()==2,"touch scrolling and double click on codes never drag or maximize the window");
     check(script(L"document.querySelector('#pairing .code-value').textContent")=="AB12","actual host code is rendered as text");
     check(script(L"(()=>{const p=document.querySelector('#pairing').getBoundingClientRect();return Math.abs((p.left+p.right)/2-innerWidth/2)<1})()")==true,"WebCast information is centered on the complete client width");
-    check(script(L"Array.from(document.querySelectorAll('button')).every(b=>b.classList.contains('source-input-toggle')?b.title==='反控开关'&&b.getAttribute('aria-label')==='反控开关':!/\\p{Script=Han}/u.test(b.title+b.getAttribute('aria-label')))")==true,"input toggle keeps its localized label and window control labels remain English");
+    check(script(L"Array.from(document.querySelectorAll('button')).every(b=>b.classList.contains('source-input-toggle')?b.title.includes('反控')&&b.getAttribute('aria-label')==='反控开关':!/\\p{Script=Han}/u.test(b.title+b.getAttribute('aria-label')))")==true,"input toggle keeps its localized label and window control labels remain English");
     auto focusVisuals=frame;
     focusVisuals["divider"]={{"visible",true},{"focus",true},{"bounds",{{"x",1256},{"y",320},{"width",24},{"height",72}}}};
     focusVisuals["viewToast"]={{"visible",true},{"layout","Presentation layout"},{"view","Focus view"}};
@@ -450,25 +451,41 @@ void pageBehavior(){
     wait([&]{return script(L"document.querySelector('#pairing .code-value').textContent")=="<img src=x onerror=alert(1)>";},"untrusted text is never HTML");
     check(script(L"document.querySelectorAll('#pairing img').length")==0,"pairing display cannot inject an element");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==2;},"first two real DOM controls");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar .source-action').length")==2;},"first two real DOM controls");
     check(script(L"(()=>{const n=document.querySelector('nav');return [n.style.left,n.style.top,getComputedStyle(n).flexDirection]})()")
-        ==nlohmann::json::array({"572px","308px","column"}),"production page right-center vertical placement");
-    script(L"(()=>{const b=document.querySelector('.toolbar button');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
+        ==nlohmann::json::array({"474px","661px","row"}),"production page uses the source bottom-right horizontal row");
+    check(script(L"document.querySelectorAll('.toolbar button').length")==3,"control, audio and disconnect belong to one per-source row");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar img').length===2&&[...document.querySelectorAll('.toolbar img')].every(i=>i.complete&&i.naturalWidth===48&&Math.abs(i.getBoundingClientRect().width-16)<.01)")==true;},"original 48px Figma icons are loaded locally and rendered at the shared 16 DIP scale");
+    // Color transitions need a presented WebView, not its hidden setup phase.
+    ShowWindow(hwnd,SW_SHOWNOACTIVATE);controller->put_IsVisible(TRUE);UpdateWindow(hwnd);
+    wait([&]{return script(L"document.querySelector('.source-input-toggle').dataset.tone")=="neutral";},"baseline source control is inactive");
+    const auto neutralControl=script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundColor");
+    auto activeRowFrame=frame;activeRowFrame["rows"][0]["inputControl"]["enabled"]=true;activeRowFrame["rows"][0]["inputControl"]["tone"]="success";
+    view->PostWebMessageAsJson(wide(activeRowFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-input-toggle').getAttribute('aria-pressed')")=="true";},"control-on state follows the authoritative row");
+    wait([&]{return script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundColor")!=neutralControl;},"control-on material becomes visible");
+    const auto activeControl=script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundColor");
+    check(activeControl!=neutralControl,"confirmed control-on has a distinct material");
+    activeRowFrame["rows"][0]["inputControl"]["tone"]="warning";view->PostWebMessageAsJson(wide(activeRowFrame.dump()).c_str());
+    wait([&]{return script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundColor")!=activeControl;},"pending control is visually distinct from confirmed control-on");
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-input-toggle').getAttribute('aria-pressed')")=="false";},"backend disable removes the control-on indication");
+    script(L"(()=>{const b=document.querySelector('.toolbar .source-action');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
     check(commands.empty(),"touch reveal/press alone never sends audio or stop");
-    script(L"document.querySelector('.toolbar button').click()");
+    script(L"document.querySelector('.toolbar .source-action').click()");
     wait([&]{return commands.size()==1;},"click produces one fenced desired-state command");
     check(commands[0].enabled&&commands[0].target.session.generation==9007199254740993ULL,"exact 64-bit target and explicit enable survive browser bridge");
-    check(script(L"document.querySelector('.toolbar button').getAttribute('aria-pressed')")=="false","UI does not optimistically claim backend audio state");
-    script(L"document.querySelector('.toolbar button').click()");check(commands.size()==1,"pending action disables repeat click");
+    check(script(L"document.querySelector('.toolbar .source-action').getAttribute('aria-pressed')")=="false","UI does not optimistically claim backend audio state");
+    script(L"document.querySelector('.toolbar .source-action').click()");check(commands.size()==1,"pending action disables repeat click");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());
     row["enabled"]=true;row["effective"]=true;frame["rows"][0]=row;view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('.toolbar button').getAttribute('aria-pressed')")=="true";},"backend state updates icon");
-    script(L"document.querySelectorAll('.toolbar button')[1].click()");wait([&]{return commands.size()==2;},"stop click bridge");
+    wait([&]{return script(L"document.querySelector('.toolbar .source-action').getAttribute('aria-pressed')")=="true";},"backend state updates icon");
+    script(L"document.querySelectorAll('.toolbar .source-action')[1].click()");wait([&]{return commands.size()==2;},"stop click bridge");
     check(commands[1].action==nearcast::presentation::PresentationControlAction::StopCasting,"stop is a per-session action, not global close");
     auto previewRow=row;previewRow["target"]["sessionId"]="B";previewRow["target"]["slotId"]=1;
-    previewRow["toolbar"]["x"]=1212;previewRow["enabled"]=false;previewRow["effective"]=false;
+    previewRow["toolbar"]["x"]=1114;previewRow["enabled"]=false;previewRow["effective"]=false;
     frame["rows"].push_back(previewRow);view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==4;},"two toolbars coexist in one real WebView");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar .source-action').length")==4;},"two toolbars coexist in one real WebView");
     auto previewFrame=frame;
     previewFrame["waitingShare"]={{"count",1},{"compact",true},{"bounds",{{"x",844},{"y",464},{"width",420},{"height",240}}}};
     for(auto& entry:previewFrame["pairing"]["entries"]){entry["code"]="";entry["status"]="UI preview";}
@@ -512,32 +529,32 @@ void pageBehavior(){
     script(L"document.querySelectorAll('.synthetic-source').forEach(n=>n.hidden=true)");
     capture("webcast-waiting-preview.png");
     frame["rows"].erase(1);
-    row["target"]["bindingGeneration"]="13";row["visible"]=false;frame["rows"][0]=row;
+    row["target"]["bindingGeneration"]="13";row["visible"]=false;row["inputControl"]["visible"]=false;frame["rows"][0]=row;
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('.toolbar button:disabled').length")==0;},"new binding does not inherit pending command");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar .source-action:disabled').length")==0;},"new binding does not inherit pending command");
     check(script(L"document.querySelector('nav').classList.contains('visible')")==false,"replacement is hidden until its own reveal");
     frame["rows"]=nlohmann::json::array();view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==0;},"withdrawal removes old controls");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar .source-action').length")==0;},"withdrawal removes old controls");
     check(script(L"document.querySelector('#pairing .code-value').textContent")=="AB12","source withdrawal cannot hide the next-source code");
     auto offline=frame;offline["pairing"]["entries"]=nlohmann::json::array();view->PostWebMessageAsJson(wide(offline.dump()).c_str());
     wait([&]{return script(L"document.querySelectorAll('#pairing .code-value').length")==0;},"offline frame immediately clears stale code text");
     // Keep a real detached node reference, as queued browser events can outlive
     // a binding. A late ack must not make it actionable or affect its peer.
-    row["visible"]=true;frame["rows"]=nlohmann::json::array({row,previewRow});
+    row["visible"]=true;row["inputControl"]["visible"]=true;frame["rows"]=nlohmann::json::array({row,previewRow});
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==4;},"restore two live bindings");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar .source-action').length")==4;},"restore two live bindings");
     script(L"window.withdrawnControl=document.querySelector('nav');window.withdrawnButton=withdrawnControl.querySelector('.stop')");
     frame["rows"]=nlohmann::json::array({previewRow});
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelectorAll('.toolbar button').length")==2;},"withdraw A while B survives");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar .source-action').length")==2;},"withdraw A while B survives");
     const auto commandCount=commands.size(),holdCount=holds.size();
     script(L"withdrawnButton.click();withdrawnControl.dispatchEvent(new FocusEvent('focusin',{bubbles:true}))");
     script(L"true");
     check(commands.size()==commandCount&&holds.size()==holdCount,"detached withdrawn controls cannot send actions or holds");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[1].requestId},{"accepted",true}}.dump()).c_str());
     script(L"true");
-    check(script(L"document.querySelectorAll('.toolbar button').length")==2,"late acknowledgement cannot resurrect withdrawn controls");
-    script(L"document.querySelector('.toolbar button').click()");
+    check(script(L"document.querySelectorAll('.toolbar .source-action').length")==2,"late acknowledgement cannot resurrect withdrawn controls");
+    script(L"document.querySelector('.toolbar .source-action').click()");
     wait([&]{return commands.size()==commandCount+1;},"surviving view remains interactive after peer withdrawal");
     check(commands.back().target.session.id=="B","surviving action keeps its exact peer binding");
     // Real browser bounds expose small-card SVG overflow that rectangle-only
@@ -545,23 +562,57 @@ void pageBehavior(){
     auto compact=frame;compact["window"]["visible"]=false;compact["pairing"]["entries"]=nlohmann::json::array();
     auto compactA=row;compactA["target"]["sessionId"]="compact-A";compactA["target"]["bindingGeneration"]="80";
     auto compactB=compactA;compactB["target"]["sessionId"]="compact-B";compactB["target"]["slotId"]=1;
-    for(const bool horizontal:{false,true})for(const double scale:{0.5,1.0,1.5}){
-        const double w=(horizontal?104:56)*scale,h=(horizontal?56:104)*scale;
+    for(const double scale:{0.5,1.0,1.5}){
+        const double w=(440.0/3)*scale,h=40*scale;
         compactA["toolbar"]={{"x",1000},{"y",220},{"width",w},{"height",h}};
         compactB["toolbar"]={{"x",1000},{"y",220+h+16},{"width",w},{"height",h}};
         compact["rows"]=nlohmann::json::array({compactA,compactB});view->PostWebMessageAsJson(wide(compact.dump()).c_str());
-        wait([&]{return script(L"document.querySelectorAll('.toolbar').length")==2&&script(L"parseFloat(document.querySelector('.toolbar').getBoundingClientRect().width)").get<double>()==w;},"compact toolbar bounds are applied");
-        check(script(LR"js((()=>{const inside=(a,b)=>a.left>=b.left-.1&&a.top>=b.top-.1&&a.right<=b.right+.1&&a.bottom<=b.bottom+.1;return [...document.querySelectorAll('.toolbar')].every(n=>{const r=n.getBoundingClientRect();return [...n.querySelectorAll('button')].every(b=>{const q=b.getBoundingClientRect(),s=b.querySelector('svg').getBoundingClientRect();return inside(q,r)&&inside(s,q)&&Math.abs((s.left+s.right-q.left-q.right)/2)<.1&&Math.abs((s.top+s.bottom-q.top-q.bottom)/2)<.1&&document.elementFromPoint((q.left+q.right)/2,(q.top+q.bottom)/2)?.closest('button')===b})})})())js")==true,
+        wait([&]{return script(L"document.querySelectorAll('.toolbar').length")==2&&std::abs(script(L"document.querySelector('.toolbar').getBoundingClientRect().width").get<double>()-w)<.1;},"compact toolbar bounds are applied within browser subpixel rounding");
+        check(script(LR"js((()=>{const inside=(a,b)=>a.left>=b.left-.1&&a.top>=b.top-.1&&a.right<=b.right+.1&&a.bottom<=b.bottom+.1;return [...document.querySelectorAll('.toolbar')].every(n=>{const r=n.getBoundingClientRect();return [...n.querySelectorAll('button')].every(b=>{const q=b.getBoundingClientRect(),s=b.querySelector('.source-icon').getBoundingClientRect();return inside(q,r)&&inside(s,q)&&Math.abs((s.left+s.right-q.left-q.right)/2)<.1&&Math.abs((s.top+s.bottom-q.top-q.bottom)/2)<.1&&document.elementFromPoint((q.left+q.right)/2,(q.top+q.bottom)/2)?.closest('button')===b})})})())js")==true,
               "small and large real WebView buttons/icons fit their toolbar, stay centered and own their click points");
-        check(script(L"getComputedStyle(document.querySelector('.toolbar')).flexDirection")== (horizontal?"row":"column"),"short cards use horizontal source controls");
+        check(script(L"getComputedStyle(document.querySelector('.toolbar')).flexDirection")== "row","short cards use horizontal source controls");
     }
     const auto beforeCompact=commands.size();
-    script(L"(()=>{const b=document.querySelector('.toolbar button'),r=b.getBoundingClientRect();document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2).closest('button').click()})()");
+    script(L"(()=>{const b=document.querySelector('.toolbar .source-action'),r=b.getBoundingClientRect();document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2).closest('button').click()})()");
     wait([&]{return commands.size()==beforeCompact+1;},"compact audio click is delivered once");
     check(commands.back().target.session.id=="compact-A"&&commands.back().action==nearcast::presentation::PresentationControlAction::SetAudioEnabled,"compact audio cannot become a stop or target the adjacent source");
     script(L"(()=>{const b=document.querySelectorAll('.toolbar')[1].querySelector('.stop'),r=b.getBoundingClientRect();document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2).closest('button').click()})()");
     wait([&]{return commands.size()==beforeCompact+2;},"adjacent compact stop click is delivered once");
     check(commands.back().target.session.id=="compact-B"&&commands.back().action==nearcast::presentation::PresentationControlAction::StopCasting,"compact stop retains the exact adjacent source fence");
+    auto visualFrame=frame;visualFrame.erase("waitingShare");visualFrame.erase("meeting");visualFrame["window"]["visible"]=false;visualFrame["pairing"]["entries"]=nlohmann::json::array();
+    auto visualA=row,visualB=row;visualA["target"]["sessionId"]="visual-A";visualB["target"]["sessionId"]="visual-B";
+    visualA["toolbar"]={{"x",474},{"y",661},{"width",440.0/3},{"height",40}};visualB["toolbar"]={{"x",1114},{"y",661},{"width",440.0/3},{"height",40}};
+    visualA["enabled"]=true;visualA["effective"]=true;visualA["inputControl"]={{"visible",true},{"enabled",true},{"tone","success"},{"supported",true},{"masterEnabled",true}};
+    visualB["enabled"]=false;visualB["effective"]=false;visualB["inputControl"]={{"visible",true},{"enabled",false},{"tone","neutral"},{"supported",true},{"masterEnabled",true}};
+    visualFrame["rows"]=nlohmann::json::array({visualA,visualB});view->PostWebMessageAsJson(wide(visualFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-input-toggle').dataset.tone")=="success";},"visual fixture contains the new confirmed Figma control state");
+    script(L"document.querySelectorAll('.synthetic-source').forEach(n=>n.hidden=false);for(const n of [...document.body.children])if(n.textContent==='Synthetic UI preview - no live media or pairing codes')n.remove()");
+    wait([&]{return script(L"[...document.querySelectorAll('.toolbar img')].every(i=>i.complete&&i.naturalWidth===48)")==true;},"both control and audio icon states are decoded before capture");
+    check(script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundImage.includes('radial-gradient')")==true,"confirmed control uses the latest Figma radial-gradient state");
+    check(script(L"document.querySelectorAll('.source-input-toggle img')[0].src!==document.querySelectorAll('.source-input-toggle img')[1].src&&document.querySelectorAll('.source-audio img')[0].src!==document.querySelectorAll('.source-audio img')[1].src")==true,"confirmed and inactive states use the four exact Figma icon assets");
+    auto moveBrowserMouse=[&](double x,double y){
+        bool done=false;HRESULT mouseStatus=E_FAIL;const auto parameters=wide(nlohmann::json{{"type","mouseMoved"},{"x",x},{"y",y}}.dump());
+        check(SUCCEEDED(view->CallDevToolsProtocolMethod(L"Input.dispatchMouseEvent",parameters.c_str(),Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>([&](HRESULT hr,LPCWSTR)->HRESULT{mouseStatus=hr;done=true;return S_OK;}).Get())),"fixture browser accepts mouse movement");
+        wait([&]{return done;},"fixture mouse movement completes");check(SUCCEEDED(mouseStatus),"fixture mouse movement succeeds");
+    };
+    moveBrowserMouse(2,2);capture("source-controls-states-preview.png");
+    const auto hoverCommands=commands.size(),hoverInput=touchbackCommands.size();
+    for(const auto* selector:{L".source-input-toggle",L".source-audio",L".source-stop"}){
+        const auto expression=std::wstring(L"(()=>{const b=document.querySelector('")+selector+L"'),r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()";
+        const auto point=script(expression.c_str());moveBrowserMouse(point[0].get<double>(),point[1].get<double>());
+        wait([&]{return script(L"[...document.querySelectorAll('.source-button:hover')].some(b=>parseFloat(getComputedStyle(b,'::after').opacity)>.05)")==true;},"each source action has visible mouse-hover feedback");
+        if(std::wstring(selector)==L".source-input-toggle"){
+            check(script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundImage.includes('radial-gradient')&&document.querySelector('.source-input-toggle').getAttribute('aria-pressed')==='true'")==true,"hover retains the confirmed control state");
+            capture("source-controls-active-hover-preview.png");
+        }
+        if(std::wstring(selector)==L".source-stop"){
+            check(script(L"getComputedStyle(document.querySelector('.source-stop'),'::after').backgroundColor")=="rgb(244, 67, 54)","disconnect hover uses a restrained destructive-action tint");
+            capture("source-controls-disconnect-hover-preview.png");
+        }
+        moveBrowserMouse(2,2);
+        wait([&]{return script(L"[...document.querySelectorAll('.source-button')].every(b=>parseFloat(getComputedStyle(b,'::after').opacity)===0)")==true;},"hover feedback clears when the mouse leaves");
+    }
+    check(commands.size()==hoverCommands&&touchbackCommands.size()==hoverInput,"hover cannot toggle input, audio, or disconnect a source");
     controller->Close();view.Reset();controller.Reset();env.Reset();DestroyWindow(hwnd);FreeLibrary(loader);CoUninitialize();
     std::cout<<"Real production WebView DOM touch/click, acknowledgement and binding lifecycle passed\n";
 }
@@ -1116,9 +1167,8 @@ void compactControlsHost(){
             HRGN actual=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,actual);bool equal=true;
             for(std::size_t i=1;i<rows.size();++i){const auto& r=rows[i].toolbar;
                 const int x=static_cast<int>(std::floor(r.x)),y=static_cast<int>(std::floor(r.y)),right=static_cast<int>(std::ceil(r.x+r.width)),bottom=static_cast<int>(std::ceil(r.y+r.height));
-                // The browser's 20px panel radius must be projected at the
-                // toolbar's own scale, not the monitor's unbounded DPI scale.
-                const auto diameter=static_cast<int>(2*20*std::min(r.width,r.height)/56);
+                // The transparent row includes independent buttons and their gaps.
+                const auto diameter=0;
                 HRGN expected=CreateRoundRectRgn(x,y,right,bottom,diameter,diameter),box=CreateRectRgn(x,y,right,bottom),part=CreateRectRgn(0,0,0,0);
                 CombineRgn(part,actual,box,RGN_AND);equal=equal&&EqualRgn(expected,part);
                 DeleteObject(part);DeleteObject(box);DeleteObject(expected);
@@ -1515,7 +1565,17 @@ void nativeVideoChromeMaterial(){
     Sample cool;
     try {wait([&]{cool=sample(headerY);return cool.high-cool.low<=8&&cool.red>40&&cool.red<80;},
         "title glass actually blurs the separate native video surface",3000);}
-    catch(...){std::cout<<"native backdrop title: "<<cool.low<<','<<cool.high<<" mean="<<cool.red<<','<<cool.blue<<std::endl;throw;}
+    catch(...){
+        std::cout<<"native backdrop title: "<<cool.low<<','<<cool.high<<" mean="<<cool.red<<','<<cool.blue<<std::endl;
+        saveOwnedPreview(parent,L"source-controls-title-blur-failure.png");
+        EnumThreadWindows(GetWindowThreadProcessId(parent,nullptr),+[](HWND candidate,LPARAM value)->BOOL{
+            const auto owner=reinterpret_cast<HWND>(value);wchar_t name[96]{};GetClassNameW(candidate,name,96);RECT rect{};GetWindowRect(candidate,&rect);
+            if(GetWindow(candidate,GW_OWNER)==owner&&std::wstring(name)==L"NearCastChromeMaterialBackdrop"&&rect.bottom-rect.top<=56)
+                std::cout<<"reapply native blur="<<TryEnableNativeChromeBackdrop(candidate)<<std::endl;
+            return TRUE;},reinterpret_cast<LPARAM>(parent));
+        DwmFlush();Sleep(60);const auto rebound=sample(headerY);
+        std::cout<<"rebound title: "<<rebound.low<<','<<rebound.high<<" mean="<<rebound.red<<','<<rebound.blue<<std::endl;throw;
+    }
     paint(true);Sample warm;
     wait([&]{warm=sample(headerY);return warm.red>cool.red+30&&warm.blue<cool.blue-40;},
         "title backdrop follows live native-video updates without capturing a stale image",2000);
@@ -1553,7 +1613,7 @@ void nativeVideoChromeMaterial(){
         EnumThreadWindows(GetWindowThreadProcessId(parent,nullptr),+[](HWND candidate,LPARAM value)->BOOL{
             auto& search=*reinterpret_cast<Search*>(value);wchar_t name[96]{};GetClassNameW(candidate,name,96);
             if(GetWindow(candidate,GW_OWNER)==search.owner&&IsWindowVisible(candidate)&&std::wstring(name)==L"NearCastChromeMaterialBackdrop"){
-                RECT rect{};GetWindowRect(candidate,&rect);POINT origin{};ClientToScreen(search.owner,&origin);OffsetRect(&rect,-origin.x,-origin.y);search.rects.push_back(rect);}
+                RECT rect{};GetWindowRect(candidate,&rect);POINT origin{};ClientToScreen(search.owner,&origin);OffsetRect(&rect,-origin.x,-origin.y);if(rect.right-rect.left>100)search.rects.push_back(rect);}
             return TRUE;
         },reinterpret_cast<LPARAM>(&search));return search.rects;
     };

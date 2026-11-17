@@ -120,6 +120,8 @@ struct PresentationControlsHost::Impl {
     AirPlayPasswordToast webcastCodeToast{true};
     AirPlayPasswordToast trustFingerprintToast{true,true};
     ChromeBackdropWindow titleBackdrop,menuBackdrop,noticeBackdrop;
+    std::map<std::string,std::unique_ptr<ChromeBackdropWindow>> sourceBackdrops;
+    void HideChromeMaterials(){titleBackdrop.Hide();menuBackdrop.Hide();noticeBackdrop.Hide();for(auto& entry:sourceBackdrops)entry.second->Hide();}
     std::string trustFingerprint,pendingTrustFingerprint;
     std::string pendingCodeBackend,codeBackend,displayedBackendCode,displayedCodeLabel;
     std::uint64_t webcastCodeUntil=0;
@@ -146,7 +148,7 @@ struct PresentationControlsHost::Impl {
             ShowWindow(overlay,visible?SW_SHOWNOACTIVATE:SW_HIDE);
             if(controller){if(visible)controller->put_IsVisible(TRUE);controller->NotifyParentWindowPositionChanged();}
         }
-        if(!visible){titleBackdrop.Hide();menuBackdrop.Hide();noticeBackdrop.Hide();}
+        if(!visible)HideChromeMaterials();
     }
 
     void Clip(HRGN region){
@@ -241,7 +243,7 @@ struct PresentationControlsHost::Impl {
         if(dragSurface)ShowWindow(dragSurface,SW_HIDE);
         if(chromeDragSurface)ShowWindow(chromeDragSurface,SW_HIDE);
         if(overlay)ShowWindow(overlay,SW_HIDE);
-        titleBackdrop.Hide();menuBackdrop.Hide();noticeBackdrop.Hide();
+        HideChromeMaterials();
         if(toastSurface)ShowWindow(toastSurface,SW_HIDE);
         if(sourceSurface){SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);ShowWindow(sourceSurface,SW_HIDE);}
         lastTapTarget.reset();lastTapSide.reset();meetingMenuOpen=false;admissionNotice={};
@@ -438,7 +440,7 @@ struct PresentationControlsHost::Impl {
         }
         for(const auto& row:rows){
             const auto& r=row.toolbar;
-            const auto control=ControlRect{row.area.x+std::max(0.0,row.area.width-52*d),row.area.y+std::min(64*d,std::max(0.0,row.area.height-48*d)),44*d,44*d};
+            const auto control=SourceControlButtonRect(row,0);
             const auto inputKey=targetJson(row.region.target).dump();const auto flash=inputFlashes.find(inputKey);
             const bool controlVisible=row.visible||row.region.touchbackRequested||row.region.touchbackOptIn||(flash!=inputFlashes.end()&&now<flash->second.second);
             const auto tone=flash!=inputFlashes.end()&&now<flash->second.second?flash->second.first:row.region.touchbackState=="active"&&row.region.touchbackOptIn&&row.region.touchbackRequested?"success":row.region.touchbackState=="opening"&&row.region.touchbackRequested?"warning":"neutral";
@@ -450,7 +452,7 @@ struct PresentationControlsHost::Impl {
                 {"toolbar",{{"x",r.x/d},{"y",r.y/d},{"width",r.width/d},{"height",r.height/d}}}});
             if(controlVisible){HRGN button=CreateRectRgn(static_cast<int>(control.x),static_cast<int>(control.y),static_cast<int>(control.x+control.width),static_cast<int>(control.y+control.height));CombineRgn(region,region,button,RGN_OR);DeleteObject(button);}
             if(row.visible||(row.until&&GetTickCount64()<row.until+180)){
-                const auto corner=static_cast<int>(40*std::min(r.width,r.height)/56);
+                const auto corner=0;
                 HRGN rect=CreateRoundRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),
                     static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)),corner,corner);
                 CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
@@ -545,6 +547,14 @@ struct PresentationControlsHost::Impl {
         SyncChrome();
         const auto materialRect=[](const ControlRect& r){return RECT{static_cast<LONG>(std::floor(r.x)),static_cast<LONG>(std::floor(r.y)),static_cast<LONG>(std::ceil(r.x+r.width)),static_cast<LONG>(std::ceil(r.y+r.height))};};
         const bool materialsVisible=IsWindowVisible(overlay)!=FALSE;
+        std::set<std::string> backdropKeys;
+        for(const auto& row:rows){
+            const auto key=targetJson(row.region.target).dump();backdropKeys.insert(key);
+            auto& backdrop=sourceBackdrops[key];if(!backdrop)backdrop=std::make_unique<ChromeBackdropWindow>();
+            const auto stop=SourceControlButtonRect(row,2);
+            backdrop->Update(window,overlay,materialRect(stop),materialsVisible&&row.visible,static_cast<int>(std::lround(stop.width/3)));
+        }
+        for(auto it=sourceBackdrops.begin();it!=sourceBackdrops.end();)if(!backdropKeys.count(it->first))it=sourceBackdrops.erase(it);else ++it;
         titleBackdrop.Update(window,overlay,materialRect(top),materialsVisible&&!controlling&&(chromeVisible||(until&&now<until+180)));
         menuBackdrop.Update(window,overlay,materialRect(menuRect),materialsVisible&&meetingMenuOpen,MulDiv(16,dpi,96));
         noticeBackdrop.Update(window,overlay,materialRect(PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty()||!controlNotice.empty())),materialsVisible&&toastVisible,MulDiv(16,dpi,96));
@@ -932,7 +942,7 @@ struct PresentationControlsHost::Impl {
         if(m==WM_DESTROY&&hwnd==self->window.load()){PostQuitMessage(0);return 0;}
         if(m==WM_SIZE&&hwnd==self->window.load()&&self->overlay){if(w!=SIZE_MINIMIZED)self->Resize();else self->Refresh();return 0;}
         if(main&&m==WM_MOVE){self->SyncChrome();if(self->controller)self->controller->NotifyParentWindowPositionChanged();}
-        if(main&&m==WM_SHOWWINDOW&&!w&&self->overlay){ShowWindow(self->overlay,SW_HIDE);self->titleBackdrop.Hide();self->menuBackdrop.Hide();self->noticeBackdrop.Hide();}
+        if(main&&m==WM_SHOWWINDOW&&!w&&self->overlay){ShowWindow(self->overlay,SW_HIDE);self->HideChromeMaterials();}
         if(m==WM_DPICHANGED&&hwnd==self->window.load()){
             const auto* r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);self->Resize();return 0;
         }
@@ -1140,7 +1150,7 @@ struct PresentationControlsHost::Impl {
         if(!interactionClosed)SetTimer(main,1,50,nullptr);
         MSG m{};while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
         gestureHalo.Stop();passwordToast.Stop();webcastCodeToast.Stop();trustFingerprintToast.Stop();
-        titleBackdrop.Stop();menuBackdrop.Stop();noticeBackdrop.Stop();
+        sourceBackdrops.clear();titleBackdrop.Stop();menuBackdrop.Stop();noticeBackdrop.Stop();
         if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
         if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
         if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;toastSurface=nullptr;

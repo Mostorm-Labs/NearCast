@@ -1,23 +1,36 @@
 #pragma once
 #include "ui/NearHubGlass.h"
 #include "TouchbackUiScript.h"
+#include "SourceControlAssets.h"
 #include <string>
 namespace nearcast::ui {
 // Keep each wide literal below the VS 2022 limit; runtime concatenation
 // preserves the page bytes without a single oversized compiler literal.
 inline const wchar_t* PresentationControlsPage() { static const auto page=std::wstring(LR"html(<!doctype html>
 <html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>)html")+NearHubGlassStyles()+LR"html(
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:'Segoe UI',sans-serif;touch-action:none}
-.toolbar{position:absolute;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;width:56px;height:104px;gap:8px;padding:2px 4px;border-radius:var(--ds-panel-radius);transform-origin:0 0;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
-.source-input-toggle{position:absolute;z-index:5;background:rgba(24,32,42,.94);border-radius:50%;font-size:16px}.source-input-toggle[hidden]{display:none}.source-input-toggle[data-tone="success"],#input-master[aria-pressed="true"]{background:#184c36;border-color:#4ddc91;color:#91ffc3}.source-input-toggle[data-tone="warning"]{background:#59420f;border-color:#ffc857;color:#ffe2a1}.source-input-toggle[data-tone="danger"]{background:#5a2026;border-color:#ff6868;color:#ffc1c1}#input-master{width:100%;height:44px;display:block;margin-bottom:12px}
-.toolbar.horizontal{flex-direction:row;width:104px;height:56px;padding:4px 2px}
+.toolbar{position:absolute;z-index:2;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;width:calc(440px / 3);height:40px;gap:calc(40px / 3);padding:0;border:0;border-radius:0;background:none;backdrop-filter:none;transform-origin:0 0;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
+.source-input-toggle[hidden]{display:grid;visibility:hidden;pointer-events:none}#input-master[aria-pressed="true"]{background:#184c36;border-color:#4ddc91;color:#91ffc3}#input-master{width:100%;height:44px;display:block;margin-bottom:12px}
 .toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
 button{width:44px;height:44px;flex:0 0 44px;display:grid;place-items:center;border:1.5px solid var(--ds-glass);border-radius:16px;background:var(--ds-surface-2);backdrop-filter:blur(20px);color:var(--ds-content-primary);cursor:pointer;touch-action:manipulation;padding:9px}
 button:hover,button:focus-visible{background:#ffffff26;outline:2px solid var(--ds-primary);outline-offset:-2px}
 button:disabled{opacity:.45;cursor:wait}button[aria-pressed="true"]{background:var(--ds-primary-glass);color:var(--ds-primary)}
 button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color:var(--ds-status-error)}svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.toolbar .source-button{position:relative;isolation:isolate;width:40px;height:40px;flex:0 0 40px;padding:0;border:1px solid rgba(255,255,255,.1);border-radius:12px;background:rgba(255,255,255,.1);color:#fff;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:0 0 calc(40px / 3) rgba(0,0,0,.25);outline:none;transition:background-color .12s,border-color .12s,box-shadow .12s;cursor:pointer}
+.toolbar .source-button:after{content:"";position:absolute;inset:0;border-radius:inherit;background:#fff;opacity:0;pointer-events:none;z-index:0;transition:opacity .12s}
+.toolbar .source-button:disabled{cursor:wait;opacity:.45}.toolbar .source-action[hidden]{display:grid;visibility:hidden;pointer-events:none}
+.toolbar .source-button:focus-visible{outline:2px solid var(--ds-primary);outline-offset:-2px;border-color:rgba(255,255,255,.65)}
+.toolbar .source-input-toggle[data-tone="success"]{background:radial-gradient(circle closest-side,rgba(67,155,252,.5),rgba(67,155,252,.2));border-color:#439bfc}
+.toolbar .source-input-toggle[data-tone="warning"]{background:rgba(255,200,87,.2);border-color:#ffc857}
+.toolbar .source-input-toggle[data-tone="danger"]{background:rgba(244,67,54,.2);border-color:#ff6868}
+.toolbar .source-button.waiting{border-style:dashed}.toolbar .source-stop{border-radius:calc(40px / 3);backdrop-filter:blur(var(--rx-chrome-blur));-webkit-backdrop-filter:blur(var(--rx-chrome-blur))}
+.source-icon{display:block;position:relative;z-index:1;pointer-events:none;width:16px;height:16px}.source-icon-art{display:block;width:48px;height:48px;transform:scale(calc(1 / 3));transform-origin:0 0}.source-icon-art img{display:block}
+.source-close{position:relative}.source-close:before,.source-close:after{content:"";position:absolute;left:6px;top:22px;width:36px;height:4px;border-radius:4px;background:#fff;transform:rotate(45deg)}.source-close:after{transform:rotate(-45deg)}
+@media(hover:hover) and (pointer:fine){.toolbar .source-button:hover:not(:disabled){border-color:rgba(255,255,255,.4)}.toolbar .source-button:hover:not(:disabled):after{opacity:.1}.toolbar .source-input-toggle[data-tone="success"]:hover:not(:disabled){border-color:#8cc5ff}.toolbar .source-stop:hover:not(:disabled){border-color:rgba(255,130,130,.75)}.toolbar .source-stop:hover:not(:disabled):after{background:#f44336;opacity:.22}}
+.toolbar .source-button:active:not(:disabled):after{opacity:.18}
+@media(prefers-reduced-motion:reduce){.toolbar .source-button,.toolbar .source-button:after{transition:none}}
 #pairing{position:absolute;display:flex;align-items:center;gap:12px;padding:0 8px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;background:transparent;color:#fff;cursor:default;touch-action:none}
 #pairing[hidden]{display:none}
 #pairing .code-entry:only-child{flex:1 1 0;min-width:0;max-width:100%}
@@ -43,7 +56,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #view-toast[hidden]{display:none}
 /* Native video is blurred by the bounded compositor windows. Avoid stacking
    another blur pass over it; keep CSS blur in standalone HTML previews. */
-.native-material #window-toolbar,.native-material #meeting-menu,.native-material #view-toast,.native-material #meeting-menu button{backdrop-filter:none;-webkit-backdrop-filter:none}
+.native-material #window-toolbar,.native-material #meeting-menu,.native-material #view-toast,.native-material #meeting-menu button,.native-material .toolbar .source-stop{backdrop-filter:none;-webkit-backdrop-filter:none}
 #waiting-share{position:absolute;display:grid;place-content:center;overflow:hidden;container-type:size;padding:20px;border-radius:0;color:var(--ds-content-primary);pointer-events:none}
 #waiting-share[hidden]{display:none}
 #waiting-share .waiting-copy{position:relative;z-index:1;max-width:1080px;text-align:center;font-family:'Segoe UI',sans-serif}
@@ -227,6 +240,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     inputPanel.update(inputTargets.map(target=>({key:inputKey(target.target),title:'Slot '+(Number(target.target?.slotId)+1)+' · '+(target.protocol==='hid'?'NA20':target.protocol==='webcast'?'客户端投屏':target.protocol),state:target,target:target.target,
       context:{busy:[...inputPending.values()].some(pending=>pending.key===inputKey(target.target)),feedback:inputFeedback.get(inputKey(target.target))}})),
       {surface:'receiver',synchronized:true,canSetEnabled:true,canSetResolution:false,canSetInputMode:true,capability:value?.capability});
+    for(const v of views.values())updateSourceControl(v);
     updateSettings();
   }
   function updateWindow(value){
@@ -266,8 +280,18 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     Object.assign(pairing.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});
     pairing.hidden=!pairing.children.length;
   }
-  const speaker='<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 4V5L7 9H3"/><path class="wave" d="M16 8c3 2 3 6 0 8m3-11c5 4 5 10 0 14"/><path class="cross" d="m16 9 6 6m0-6-6 6"/></svg>';
-  const close='<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>';
+)html"+SourceControlAssetsScript()+LR"html(
+  const icon=src=>'<span class="source-icon" aria-hidden="true"><span class="source-icon-art"><img src="'+src+'" alt="" draggable="false"></span></span>';
+  const close='<span class="source-icon" aria-hidden="true"><span class="source-icon-art source-close"></span></span>';
+  function updateSourceControl(v){
+    const c=v.row.inputControl,busy=[...inputPending.values()].some(p=>p.key===inputKey(v.row.target));
+    v.control.hidden=!c?.visible;v.control.dataset.tone=c?.tone??'neutral';v.control.setAttribute('aria-pressed',String(!!c?.enabled));
+    const controlIcon=c?.tone==='success'?sourceTouchOnIcon:sourceTouchIcon;
+    const image=v.control.querySelector('img');if(image.getAttribute('src')!==controlIcon)image.src=controlIcon;
+    v.control.setAttribute('aria-busy',String(busy||c?.tone==='warning'));v.control.disabled=busy;
+    v.control.title=c?.tone==='success'?'反控已开启，点击关闭':c?.tone==='warning'?'反控正在等待确认':c?.enabled?'关闭反控':'开启反控';
+    v.node.classList.toggle('visible',v.row.visible||!!c?.visible);
+  }
   document.addEventListener('pointerdown',e=>{if(!e.target.closest('button'))send({type:'reveal',x:e.clientX,y:e.clientY});});
   let lastMove=null;
   document.addEventListener('pointermove',e=>{if(e.pointerType!=='mouse')return;if(lastMove&&lastMove.x===e.clientX&&lastMove.y===e.clientY)return;lastMove={x:e.clientX,y:e.clientY};send({type:'reveal',motion:true,...lastMove});});
@@ -278,11 +302,11 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   }
   function hold(v,enabled){if(live(v))send({type:'hold',held:enabled,target:v.row.target});}
   function create(row){
-    const node=document.createElement('nav');node.className='toolbar glass-panel';node.setAttribute('aria-label','Source controls');
+    const node=document.createElement('nav');node.className='toolbar';node.setAttribute('aria-label','Source controls');
     const audio=document.createElement('button'),stop=document.createElement('button');
-    audio.type=stop.type='button';audio.innerHTML=speaker;stop.innerHTML=close;stop.className='stop';
-    stop.title='Stop this source';stop.setAttribute('aria-label','Stop this source');node.append(audio,stop);document.body.append(node);
-    const control=document.createElement('button');control.type='button';control.className='source-input-toggle';control.setAttribute('aria-label','反控开关');control.title='反控开关';control.textContent='控';document.body.append(control);
+    audio.type=stop.type='button';audio.className='source-button source-action source-audio';stop.className='source-button source-action source-stop stop';audio.innerHTML=icon(sourceAudioOffIcon);stop.innerHTML=close;
+    stop.title='Stop this source';stop.setAttribute('aria-label','Stop this source');document.body.append(node);
+    const control=document.createElement('button');control.type='button';control.className='source-button source-input-toggle';control.setAttribute('aria-label','反控开关');control.title='反控开关';control.innerHTML=icon(sourceTouchIcon);node.append(control,audio,stop);
     const v={node,audio,stop,control,row,pending:null};
     control.addEventListener('click',()=>{
       const state=v.row.inputControl;if(!state)return;
@@ -324,19 +348,17 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const live=new Set();
     for(const row of m.rows){
       const k=key(row.target);live.add(k);let v=views.get(k);if(!v){v=create(row);views.set(k,v);}v.row=row;
-      const r=row.toolbar,horizontal=r.width>r.height;v.node.classList.toggle('horizontal',horizontal);
-      // Scale the whole visual, including SVGs, borders and corner radii. The
-      // native clip and browser hit testing use these same projected bounds.
-      Object.assign(v.node.style,{left:r.x+'px',top:r.y+'px',transform:'scale('+(r.width/(horizontal?104:56))+')'});
-      v.node.classList.toggle('visible',row.visible);
-      const c=row.inputControl,b=c?.bounds;v.control.hidden=!c?.visible;v.control.dataset.tone=c?.tone??'neutral';v.control.setAttribute('aria-pressed',String(!!c?.enabled));
-      if(b)Object.assign(v.control.style,{left:b.x+'px',top:b.y+'px',width:b.width+'px',height:b.height+'px'});
+      const r=row.toolbar;
+      // Scale the complete row, including unchanged 48px Figma SVG roots.
+      Object.assign(v.node.style,{left:r.x+'px',top:r.y+'px',transform:'scale('+(r.width/(440/3))+')'});
+      updateSourceControl(v);v.audio.hidden=v.stop.hidden=!row.visible;
       v.audio.setAttribute('aria-pressed',String(row.enabled));v.audio.classList.toggle('waiting',row.enabled&&!row.effective);
       v.audio.title=row.enabled?(row.effective?'Mute this source':'Audio enabled, waiting for audio. Click to mute.'):'Enable audio';
       v.audio.disabled=!!v.pending||!!row.audioLocked||row.interactive===false;v.stop.disabled=!!v.pending||row.interactive===false;
       if(row.audioLocked)v.audio.title='Turn off Follow main audio to select another audio source';
       v.audio.setAttribute('aria-label',row.enabled?'Mute this source':'Enable audio');
-      v.audio.querySelector('.wave').style.display=row.enabled?'':'none';v.audio.querySelector('.cross').style.display=row.enabled?'none':'';
+      const audioIcon=row.enabled?sourceAudioOnIcon:sourceAudioOffIcon;
+      const image=v.audio.querySelector('img');if(image.getAttribute('src')!==audioIcon)image.src=audioIcon;
     }
     for(const [k,v]of views)if(!live.has(k)){
       views.delete(k);v.audio.disabled=v.stop.disabled=true;v.node.remove();v.control.remove();

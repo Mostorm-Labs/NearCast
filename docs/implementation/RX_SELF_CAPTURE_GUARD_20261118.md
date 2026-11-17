@@ -104,4 +104,31 @@ C++20；生产组件和已有 UI 测试继续使用原有语言标准。
   `build-inputs/self-capture-backdrop-source-refresh-tests.log`。
 - AXTP 依赖边界、`git diff --check` 和当前六个子模块的干净状态检查通过。
 
-独立递归检出、应用构建和本机启动结果在执行后补记。
+## 独立检出与本机预览
+
+- 实现提交：`fd7148e9eadd93ef9e1931c03f71491da7a01825`。
+- 独立递归检出精确更新到实现提交及六个未变化的子模块，恢复锁定协议后，
+  重新配置并编译 `PresentationControlsTest`、`PresentationControlsWebViewTest`、
+  `PresentationCaptureGuardTest` 三个 Windows 目标。编译完成，构建后的七个
+  仓库均无未提交改动，边界检查通过。
+- 独立检出的十二项测试仍为十一项通过（71.98 秒）；
+  `PresentationNativeBackdropTest` 在初始模糊检查失败，范围仍为 9..108。
+  不把此结果标为全部验证通过。记录：
+  `build-inputs/self-capture-clean-checkout-result.json`、
+  `build-inputs/self-capture-clean-tests.log`。后者保留完整失败输出。
+- 本机 Release 应用预留并构建为 **1.0.12.166**，测试目标没有消耗构建编号。
+  构建成功后已清空 CMake 精确版本覆盖，后续正常应用构建继续自动递增。
+  日志：`build-inputs/self-capture-app-build.log`。
+- 产物：`build-inputs/ti1-rx-binaries/Release/nearcast.exe`。
+  SHA-256：`a82c64dee8afec0e6b845970d2e8111e386dd540f4ab2f040b85ca84ae02a437`。
+- 使用原有 `nearcast-jc5k`、HID+AirPlay+WebCast、容量 1、localhost:7020
+  配置，附加防回采环境变量启动。参数预检通过，启动返回 `controlReady`，
+  控制面确认窗口可见；WebCast 选用云端，状态 `ready` 且连接已建立，本地
+  服务在 78 端口运行。启动日志：`build-inputs/self-capture-launch-result.log`，
+  后端检查：`build-inputs/self-capture-webcast-ready.log`。
+- 对运行中的真实预览进程再做只读 Win32 元数据查询：两个 Unified 顶层窗和
+  一个后景窗均读回 `0x11`。查询不读取窗口内容或操作输入，结果保存于
+  `build-inputs/self-capture-live-affinity.log`。后续新建浮层由同一初始化路径覆盖。
+- 原生夹具测试已经结束。重启中断了旧投屏，使用 RX 当前显示的投屏码重新
+  连接后，再检查三键常态、hover 和生效态。最终用户链路尚未回验；原生顶栏
+  模糊的间歇性失败也保持为未解决事项。

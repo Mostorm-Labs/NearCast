@@ -93,6 +93,43 @@ try {
     $resolved=[IO.Path]::GetFullPath($compatibilityRoot)
     if($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($resolved).StartsWith('nearcast-launch-compat-') -and (Test-Path -LiteralPath $resolved)){Remove-Item -LiteralPath $resolved -Recurse -Force}
 }
+# Exercise the actual detached-process helper in Windows PowerShell 5.1 with
+# the invalid LIB environment that previously aborted Add-Type compilation.
+# The child only sleeps; no receiver, installation or persistent setting is used.
+$environmentRoot=Join-Path ([IO.Path]::GetTempPath()) ('nearcast-launch-environment-'+[guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $environmentRoot|Out-Null
+    $validLib=Join-Path $environmentRoot 'existing SDK lib';New-Item -ItemType Directory -Path $validLib|Out-Null
+    $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Run-NearCast.ps1'),[ref]$null,[ref]$null)
+    $helper=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Start-DetachedNearCast'},$false)
+    if(!$helper){throw 'Missing detached process helper'}
+    [IO.File]::WriteAllText((Join-Path $environmentRoot 'child.ps1'),
+        '[IO.File]::WriteAllText((Join-Path $PSScriptRoot ''child-started.txt''),''passed''); Start-Sleep -Seconds 2',
+        [Text.UTF8Encoding]::new($false))
+    $testScript=Join-Path $environmentRoot 'environment-test.ps1'
+    $testSource=@'
+$ErrorActionPreference='Stop'
+$expected=[Environment]::GetEnvironmentVariable('LIB','Process')
+$start=[Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'))
+$start.UseShellExecute=$false;$start.CreateNoWindow=$true
+$start.WorkingDirectory=$PSScriptRoot
+$start.Arguments='-NoProfile -File "'+(Join-Path $PSScriptRoot 'child.ps1')+'"'
+$child=Start-DetachedNearCast $start
+if([Environment]::GetEnvironmentVariable('LIB','Process') -cne $expected){throw 'Caller LIB was changed'}
+if(!$child.WaitForExit(15000) -or !(Test-Path -LiteralPath (Join-Path $PSScriptRoot 'child-started.txt'))){throw 'Detached child failed'}
+'detached helper passed'
+'@
+    [IO.File]::WriteAllText($testScript,($helper.Extent.Text+"`n"+$testSource),[Text.UTF8Encoding]::new($false))
+    $start=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'))
+    $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+    $start.Arguments='-NoProfile -File "'+$testScript+'"'
+    $start.EnvironmentVariables['LIB']=(Join-Path $environmentRoot 'missing SDK lib')+';'+$validLib
+    $process=[Diagnostics.Process]::Start($start);$output=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
+    if($process.ExitCode -ne 0 -or !$output.Contains('detached helper passed') -or $errors){throw "Inherited compiler environment regression: $output $errors"}
+} finally {
+    $resolved=[IO.Path]::GetFullPath($environmentRoot)
+    if($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($resolved).StartsWith('nearcast-launch-environment-') -and (Test-Path -LiteralPath $resolved)){Remove-Item -LiteralPath $resolved -Recurse -Force}
+}
 if($Executable) {
     $start=[Diagnostics.ProcessStartInfo]::new([IO.Path]::GetFullPath($Executable));$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
     $start.Arguments='--launch-check'

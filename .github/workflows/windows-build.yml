@@ -293,7 +293,7 @@ jobs:
 
       - name: Test debugger and startup configuration
         run: |
-          foreach ($check in @('--self-test-launch-options','--self-test-run-args','--self-test-ui')) {
+          foreach ($check in @('--self-test-launch-options','--self-test-run-args','--self-test-run-environment','--self-test-ui')) {
             $result = Start-Process -FilePath build/script-tools/Release/NearCastToolsManager.exe -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
             if ($result.ExitCode -ne 0) { throw "Tools Manager $check failed" }
           }

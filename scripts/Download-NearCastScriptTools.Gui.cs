@@ -14,8 +14,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("NearHub Cast Tools Manager")]
 [assembly: AssemblyProduct("NearHub Cast Tools Manager")]
 [assembly: AssemblyCompany("Mostorm Labs")]
-[assembly: AssemblyVersion("1.5.0.0")]
-[assembly: AssemblyFileVersion("1.5.0.0")]
+[assembly: AssemblyVersion("1.5.3.0")]
+[assembly: AssemblyFileVersion("1.5.3.0")]
 
 namespace NearCast.Tools
 {
@@ -1078,6 +1078,10 @@ namespace NearCast.Tools
 
             ScriptResult result = (ScriptResult)e.Result;
             if (result.ExitCode != 0) {
+                if (result.Operation == "msi-install" || result.Operation == "msi-install-run") {
+                    RefreshInstalledVersion(true);
+                    RefreshRunningStatus(false);
+                }
                 UpdateProcessStagesFromResult(result, false);
                 ShowError(DescribeFailure(result));
                 return;
@@ -1662,6 +1666,7 @@ namespace NearCast.Tools
             string operation,
             Action<OperationProgress> progressCallback)
         {
+            PrepareChildEnvironment(start);
             StringBuilder stdout = new StringBuilder();
             StringBuilder stderr = new StringBuilder();
             object outputLock = new object();
@@ -1699,6 +1704,82 @@ namespace NearCast.Tools
                     JsonOutput = String.Empty
                 };
             }
+        }
+
+        private static void PrepareChildEnvironment(ProcessStartInfo start)
+        {
+            // A manager started by PowerShell 7 may inherit its module paths,
+            // but all script children run in Windows PowerShell 5.1. Resolve
+            // the matching built-in modules first (not the host's v7 Utility).
+            string nativeModules = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+                "WindowsPowerShell", "v1.0", "Modules");
+            if (Directory.Exists(nativeModules)) {
+                string inheritedModules = start.EnvironmentVariables["PSModulePath"];
+                List<string> modules = new List<string>();
+                modules.Add(nativeModules);
+                foreach (string entry in (inheritedModules ?? String.Empty).Split(';')) {
+                    if (!String.IsNullOrWhiteSpace(entry) && !String.Equals(entry.Trim().Trim('"'),
+                        nativeModules, StringComparison.OrdinalIgnoreCase)) modules.Add(entry);
+                }
+                start.EnvironmentVariables["PSModulePath"] = String.Join(";", modules.ToArray());
+            }
+            // Historical version-matched runners also compile their process
+            // helper with Add-Type. Clean only their inherited environment;
+            // never rewrite an installed runner or the user's global LIB.
+            string inherited = start.EnvironmentVariables["LIB"];
+            if (String.IsNullOrEmpty(inherited)) return;
+            List<string> existing = new List<string>();
+            foreach (string entry in inherited.Split(';')) {
+                string path = entry.Trim().Trim('"');
+                if (path.Length > 0 && Directory.Exists(Environment.ExpandEnvironmentVariables(path)))
+                    existing.Add(entry);
+            }
+            if (existing.Count == 0) start.EnvironmentVariables.Remove("LIB");
+            else start.EnvironmentVariables["LIB"] = String.Join(";", existing.ToArray());
+        }
+
+        internal static int RunChildEnvironmentSelfTest()
+        {
+            string root = CreateOperationDirectory();
+            string original = Environment.GetEnvironmentVariable("LIB");
+            string originalModules = Environment.GetEnvironmentVariable("PSModulePath");
+            try {
+                string valid = Path.Combine(root, "existing SDK lib");
+                Directory.CreateDirectory(valid);
+                string missing = Path.Combine(root, "missing SDK lib");
+                string shadowModules = Path.Combine(root, "host-modules");
+                string shadowUtility = Path.Combine(shadowModules, "Microsoft.PowerShell.Utility");
+                Directory.CreateDirectory(shadowUtility);
+                File.WriteAllText(Path.Combine(shadowUtility, "Microsoft.PowerShell.Utility.psd1"),
+                    "@{ModuleVersion='7.0.0';PowerShellVersion='99.0';FunctionsToExport=@('Get-FileHash')}",
+                    new UTF8Encoding(false));
+                File.WriteAllText(Path.Combine(root, "hash-fixture.txt"), "abc", new UTF8Encoding(false));
+                string script = Path.Combine(root, "compile-helper.ps1");
+                File.WriteAllText(script,
+                    "$ErrorActionPreference='Stop'\r\n" +
+                    "Add-Type -TypeDefinition 'public static class ManagerEnvironmentFixture { public static int Value=42; }'\r\n" +
+                    "if([ManagerEnvironmentFixture]::Value -ne 42){exit 1}\r\n" +
+                    "$hash=Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'hash-fixture.txt') -Algorithm SHA256\r\n" +
+                    "if($hash.Hash -ne 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD'){exit 2}\r\n" +
+                    "Write-Output $env:LIB\r\n", new UTF8Encoding(false));
+                ProcessStartInfo start = new ProcessStartInfo();
+                start.FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+                    "WindowsPowerShell", "v1.0", "powershell.exe");
+                start.Arguments = JoinArguments(NewPowerShellArguments(script));
+                start.UseShellExecute = false; start.CreateNoWindow = true;
+                start.RedirectStandardOutput = true; start.RedirectStandardError = true;
+                start.EnvironmentVariables["LIB"] = missing + ";" + valid;
+                start.EnvironmentVariables["PSModulePath"] = shadowModules + ";" + originalModules;
+                ScriptResult result = ExecuteProcess(start, "environment-self-test");
+                if (result.ExitCode != 0 || result.StandardOutput.Trim() != valid ||
+                    !String.IsNullOrWhiteSpace(result.StandardError)) return 11;
+                start.EnvironmentVariables["LIB"] = missing;
+                result = ExecuteProcess(start, "environment-self-test");
+                return result.ExitCode == 0 && String.IsNullOrWhiteSpace(result.StandardOutput) &&
+                    String.IsNullOrWhiteSpace(result.StandardError) &&
+                    Environment.GetEnvironmentVariable("LIB") == original &&
+                    Environment.GetEnvironmentVariable("PSModulePath") == originalModules ? 0 : 12;
+            } finally { DeleteOperationDirectory(root); }
         }
 
         internal static bool TryParseProgressEvent(string line, out OperationProgress update)
@@ -2248,6 +2329,9 @@ namespace NearCast.Tools
             }
             if (args.Length == 1 && String.Equals(args[0], "--self-test-download-progress", StringComparison.OrdinalIgnoreCase)) {
                 return DownloaderForm.DownloadProgressProtocolIsValid() ? 0 : 8;
+            }
+            if (args.Length == 1 && String.Equals(args[0], "--self-test-run-environment", StringComparison.OrdinalIgnoreCase)) {
+                return DownloaderForm.RunChildEnvironmentSelfTest();
             }
 
             Application.EnableVisualStyles();

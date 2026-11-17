@@ -60,9 +60,9 @@ NearCast $tag development test release (Windows x64).
 - AXTP R2 uses an unpublished, hash-verified development snapshot. This is not a formal protocol release; use matching TX/NA20 firmware.
 - Includes native input and gesture control, 2000 ms long-press / two-finger right click, scrolling changes, and crash diagnostics.
 - Known issue: the original Windows full-screen green-frame / stop-sharing crash has not been proven fixed. Subsequent user retest and automated stress tests passed; diagnostics are included for further investigation.
-- For development testing only. Does not replace the latest stable release and is not uploaded to Mosapi.
+- For development testing only. Does not replace the latest stable release. Published to Mosapi alpha for matched-client testing.
 "@ | Set-Content -LiteralPath $notes -Encoding utf8
-    foreach ($line in @("tag=$tag", "notes-path=$notes", 'prerelease=true', 'make-latest=false', 'mosapi-channel=disabled')) {
+    foreach ($line in @("tag=$tag", "notes-path=$notes", 'prerelease=true', 'make-latest=false', 'mosapi-channel=alpha')) {
         $line | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
     }
     foreach ($line in @("NEARCAST_RELEASE_VERSION=$($tag.Substring(1))", "NEARCAST_DEVELOPMENT_SOURCE_COMMIT=$SourceCommit", "NEARCAST_RELEASE_TOOLING_COMMIT=$ToolingCommit")) {

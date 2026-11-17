@@ -14,9 +14,13 @@ foreach ($installer in @('scripts/Install-LatestNearCast.ps1', 'scripts/Install-
     Assert ((Get-VersionFromMsiFileName 'NearCast-1.0.11.234-windows-x64.msi') -eq '1.0.11.234') "$installer MSI filename"
     Assert ((Compare-VersionValues '1.0.11.234' '1.0.11.233') -gt 0) "$installer build ordering"
     Assert ((Compare-VersionValues '1.0.11' '1.0.11.0') -eq 0) "$installer historical ordering"
+    Assert ((Compare-VersionValues '1.0.11.138' '1.0.10') -gt 0) "$installer four-part to historical downgrade ordering"
+    Assert ((Compare-VersionValues '1.0.10' '1.0.11.138') -lt 0) "$installer historical to four-part upgrade ordering"
     $exe=@{exists=$true;productVersion='1.0.11.234';fileVersion='1.0.11.234';versionOutput='NearHub Cast 1.0.11.234'}
     Assert ((Test-VersionMatch $exe '1.0.11.234' '').versionMatched) "$installer exact build rejected"
     Assert (-not (Test-VersionMatch $exe '1.0.11.23' '').versionMatched) "$installer accepted a different build"
+    $historical=@{exists=$true;productVersion='1.0.10';fileVersion='1.0.10.0';versionOutput='NearCast 1.0.10'}
+    Assert ((Test-VersionMatch $historical '1.0.10' '').versionMatched) "$installer historical name/version rejected"
 }
 $file=Join-Path $root 'scripts/Download-NearCastScriptTools.ps1';$tokens=$null;$errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)

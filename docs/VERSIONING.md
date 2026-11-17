@@ -13,3 +13,14 @@ CMake 先生成当前版本供测试／配置读取，应用目标通过 `nearca
 同一批构建的 EXE 版本、包文件名、版本声明、GitHub tag/release 和 Mosapi 版本一致，tag 为 `vX.Y.Z.Build`。发布流程先完成测试和打包，再将 tag 指向验证的 main 提交，发布 GitHub 正式 Release，上传 Mosapi alpha；Mosapi 的 beta/release 提升由人工处理。旧三段版本保留历史兼容。本规则修改本身不执行发布或创建远端计数分支。
 
 Windows 文件版本资源的每段受 16 位限制，Build 最大为 65535；到达上限前必须迁移构建身份方案，流程不会悄然回绕。Windows Installer 的 ProductVersion 只比较前三段，安装包文件名和 EXE 显示完整四段。相同 X.Y.Z 不同 Build 的替换不能依赖 MSI 第四段比较；通过相同产品版本的重大升级机制处理，必须验证升级和回滚路径。版本选择与脚本包校验始终精确比较完整四段，旧三段版本按 Build 0 排序。
+
+## 分支测试版与 Mosapi 补传
+
+显式授权的分支测试版保留 GitHub prerelease 标记，并上传 Mosapi alpha；
+不要求合并 main。安装器、校验文件及相同版本的 script-tools 一起上传。
+
+已经通过 Windows Release 全量验证并发布到 GitHub 的版本，可以通过同一工作流
+的 existing_tag 输入补传 Mosapi alpha。补传不重新编译、不递增构建计数、不创建
+或移动标签。上传前核对标签提交的成功发布记录、四个精确资产及其 SHA-256，
+已经存在的相同版本会下载核验四个公开资产，完全一致时跳过重复上传；
+缺少资产、渠道或内容不一致时停止。管理 token 仅供 Actions 使用。

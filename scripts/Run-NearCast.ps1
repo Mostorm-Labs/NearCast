@@ -39,6 +39,15 @@ function Set-LaunchRuntimeEnvironment($Start,[string]$Root) {
 function Start-DetachedNearCast($Start) {
     # Do not let the long-lived receiver inherit the caller's redirected pipes.
     # Otherwise Launcher can wait forever for EOF after PowerShell has exited.
+    # Windows PowerShell's compiler treats nonexistent inherited LIB paths as
+    # errors. Limit the cleanup to compilation and restore the caller's value.
+    $compilerLib=[Environment]::GetEnvironmentVariable('LIB','Process')
+    try {
+        $validLib=@(foreach($entry in ($compilerLib -split ';')) {
+            if(![string]::IsNullOrWhiteSpace($entry) -and
+                [IO.Directory]::Exists([Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"')))) { $entry }
+        })
+        [Environment]::SetEnvironmentVariable('LIB',$(if($validLib.Count){$validLib -join ';'}else{$null}),'Process')
     Add-Type -TypeDefinition @'
 using System;
 using System.Text;
@@ -70,6 +79,7 @@ public static class NearCastDetachedStart {
     }
 }
 '@
+    } finally { [Environment]::SetEnvironmentVariable('LIB',$compilerLib,'Process') }
     $id=[NearCastDetachedStart]::Start($Start.FileName,$Start.Arguments,$Start.WorkingDirectory,$Start.EnvironmentVariables)
     return [Diagnostics.Process]::GetProcessById($id)
 }

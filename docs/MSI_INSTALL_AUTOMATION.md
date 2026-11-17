@@ -2,6 +2,18 @@
 
 `scripts\Install-NearCastMsi.ps1` 是面向 CI 和运维集成的 MSI 安装包装脚本。它封装了 `msiexec` 调用，负责解析绝对路径、处理可选提权、监控 MSI 安装过程、写入详细 MSI 日志、输出 JSON 结果文件，并在 MSI 退出后校验安装目录中的 `nearcast.exe` 版本。
 
+RX 历史名称 `NearCast` 与当前名称 `NearHub Cast` 使用同一个 UpgradeCode
+`C3BE0F2B-5C45-41D3-B8F0-6A5F9E2D8F6A`；显示名称变化不改变升级产品线。
+Windows Installer 的版本只包含 X.Y.Z，RX EXE、安装文件名和启动回执保存完整
+X.Y.Z.Build。工具按四段数字比较版本，历史三段版本按 Build 0 比较；显式选择旧版
+时，安装脚本先卸载较新的 RX MSI 再安装目标版本。TX 是独立产品，不能按同名卸载项
+判断为重复 RX 安装。
+
+Tools Manager 1.5.3 在脚本子进程中优先使用 Windows PowerShell 5.1 自带模块目录，
+避免继承 PowerShell 7 模块路径后无法解析 `Get-FileHash`。子进程也过滤不存在的
+`LIB` 搜索目录，避免启动辅助代码编译失败；两项处理均不改用户／系统环境变量，
+也不替换历史版本的配套启动脚本。
+
 NearCast MSI 使用 WiX Firewall Extension 为安装目录中的 `nearcast.exe` 注册程序级入站 TCP 例外。规则分别作用于 Domain 和 Private 网络配置文件，以覆盖 UxPlay 动态分配的 AirPlay 服务端口；默认不开放 Public 网络。防火墙例外与 `nearcast.exe` 文件组件同生命周期，卸载 NearCast 时由 MSI 移除。
 
 NearCast MSI 不创建 Bonjour 或 UDP 5353 防火墙规则。Bonjour service、`mDNSResponder.exe` 和对应的 mDNS 防火墙例外由随包提供的 `Bonjour64.msi` 负责，NearCast 只安装、检查并使用该依赖，避免两个安装器重复管理同一条第三方规则。

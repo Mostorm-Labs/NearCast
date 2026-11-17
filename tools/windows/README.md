@@ -4,9 +4,9 @@
 It can query NearCast versions from Mosapi, download script-tools or MSI
 artifacts, inspect the currently installed NearCast version, install an MSI,
 install and run NearCast, run an existing NearCast installation with additional
-arguments, and stop all NearCast processes. Installed-version detection reads
-the `version=` field from `VERSION.txt` and falls back to the `nearcast.exe`
-file version.
+arguments, and stop all NearCast processes. Installed-version detection first
+checks an EXE-verified launch receipt, then reads the `version=` field from
+`VERSION.txt` and falls back to the `nearcast.exe` file version.
 
 The executable is a self-contained .NET Framework WinForms application. The
 release `script-tools` archive includes the latest rebuilt copy so that the
@@ -25,6 +25,30 @@ The source of truth is
 [`scripts/Download-NearCastScriptTools.Gui.cs`](../../scripts/Download-NearCastScriptTools.Gui.cs)
 plus the PowerShell and batch resources embedded by
 [`scripts/Build-NearCastScriptToolsDownloader.ps1`](../../scripts/Build-NearCastScriptToolsDownloader.ps1).
+
+## Checked-in Tools Manager binary
+
+Updated on 2026-11-17 with all nine embedded resources matching the current
+sources. The embedded launch interface is version 1.2; existing command-line
+entry points and saved configuration formats are retained.
+
+Version 1.5.3 filters nonexistent inherited `LIB` search paths in child processes
+so Windows PowerShell can compile the launch helper, including in historical
+version-matched runners. It does not change user/machine environment variables
+or installed launch files. Installation results refresh even when the following
+launch fails. The current runner also scopes this cleanup to helper compilation
+and restores its caller's process environment afterwards.
+Windows PowerShell 5.1 built-in module paths take precedence over inherited
+PowerShell 7 paths, so installation hash checks can resolve `Get-FileHash`.
+Other inherited module paths are retained after the matching built-in path;
+user/machine `PSModulePath` settings are not changed.
+
+- File version: `1.5.3.0`
+- Size: `298496` bytes
+- SHA-256: `DFB17A6A1AF9DDF2EEBF938FE735A5F39D8E08F34E6A3B4FEFAC37EC4F6A0F0F`
+
+After rebuilding, run the existing syntax, network, download and script-tools
+tests before replacing the tracked executable.
 
 ## NearCast Feedback Uploader
 
@@ -48,15 +72,6 @@ Rebuild the single-file uploader with:
 - File version: `1.0.0.0`
 - Size: `37376` bytes
 - SHA-256: `48D8D6FBAFB07BE8470172347286B4DB57946C203AC529B1725709B3EB553F57`
-
-## Checked-in binary
-
-- File version: `1.3.1.0`
-- Size: `231936` bytes
-- SHA-256: `7BB90B60543EBAC3BABC76FEE2D58E85AF7CE533D6881D3C038A2668E64CA6DF`
-
-After rebuilding, run the existing syntax, network, download and script-tools
-tests before replacing the tracked executable.
 
 ## NearCast GStreamer Diagnostics
 

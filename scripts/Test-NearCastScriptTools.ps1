@@ -577,6 +577,11 @@ $resourceTest = Start-Process `
 if ($resourceTest.ExitCode -ne 0) {
     throw "NearCast Tools Manager embedded-resource self-test returned $($resourceTest.ExitCode)."
 }
+$environmentTest = Start-Process -FilePath $toolsManager `
+    -ArgumentList '--self-test-run-environment' -WindowStyle Hidden -Wait -PassThru
+if ($environmentTest.ExitCode -ne 0) {
+    throw "NearCast Tools Manager inherited compiler environment self-test returned $($environmentTest.ExitCode)."
+}
 $runningStatusTest = Start-Process `
     -FilePath $toolsManager `
     -ArgumentList '--self-test-running-status' `

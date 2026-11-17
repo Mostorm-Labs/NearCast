@@ -9,9 +9,13 @@ on:
         required: true
         type: string
       development:
-        description: Publish a side-branch development prerelease (no Mosapi)
+        description: Publish a side-branch prerelease and Mosapi alpha
         type: boolean
         default: false
+      existing_tag:
+        description: Upload an existing validated GitHub release to Mosapi alpha without rebuilding
+        type: string
+        default: ""
       source_branch:
         description: Exact side branch for development source
         type: string
@@ -41,6 +45,7 @@ env:
 
 jobs:
   release:
+    if: ${{ inputs.existing_tag == '' }}
     name: Build And Release Windows x64
     runs-on: ${{ inputs.development && 'windows-2025-vs2026' || 'windows-2022' }}
     outputs:
@@ -412,7 +417,7 @@ jobs:
             throw "NearCast Tools Manager self-test failed with exit code $($toolsManagerTest.ExitCode)."
           }
           ./scripts/Test-NearCastLaunchProfiles.ps1 -Executable build/Release/nearcast.exe
-          foreach ($check in @('--self-test-launch-options','--self-test-run-args','--self-test-ui')) {
+          foreach ($check in @('--self-test-launch-options','--self-test-run-args','--self-test-run-environment','--self-test-ui')) {
             $result = Start-Process -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
             if ($result.ExitCode -ne 0) { throw "Tools Manager $check failed" }
           }
@@ -697,8 +702,15 @@ jobs:
   upload_windows_artifacts_to_mosapi:
     name: Upload Windows Artifacts To Mosapi CMS
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     needs: release
-    if: ${{ !inputs.development }}
+    if: ${{ always() && (inputs.existing_tag != '' || needs.release.result == 'success') }}
+
+    env:
+      RELEASE_TAG: ${{ inputs.existing_tag || needs.release.outputs.tag }}
+      MOSAPI_CHANNEL: ${{ inputs.existing_tag != '' && 'alpha' || needs.release.outputs.channel }}
 
     steps:
       - name: Checkout
@@ -706,89 +718,46 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download Mosapi release assets
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate and download exact release assets
+        id: prepare_upload
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          mkdir -p dist
-          gh release download "${{ needs.release.outputs.tag }}" \
-            --repo "${{ github.repository }}" \
-            --pattern "NearCast-*-windows-x64.msi" \
-            --pattern "NearCast-*-windows-x64.msi.sha256" \
-            --pattern "NearCast-${{ needs.release.outputs.tag }}-script-tools.zip" \
-            --pattern "NearCast-${{ needs.release.outputs.tag }}-script-tools.zip.sha256" \
-            --dir dist
-          ls -la dist
-          test -n "$(find dist -maxdepth 1 -name 'NearCast-*-windows-x64.msi' -print -quit)"
-          test -n "$(find dist -maxdepth 1 -name 'NearCast-*-windows-x64.msi.sha256' -print -quit)"
-          test -n "$(find dist -maxdepth 1 -name 'NearCast-${{ needs.release.outputs.tag }}-script-tools.zip' -print -quit)"
-          test -n "$(find dist -maxdepth 1 -name 'NearCast-${{ needs.release.outputs.tag }}-script-tools.zip.sha256' -print -quit)"
+          node --test scripts/prepare-mosapi-release.test.mjs
+          node scripts/prepare-mosapi-release.mjs "$RELEASE_TAG" dist
 
-      - name: Generate Mosapi changelog
+      - name: Read verified release notes
         id: generate_changelog
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          git fetch --tags --force
-
-          current_tag="${{ needs.release.outputs.tag }}"
-          previous_tag=""
-          while IFS= read -r candidate_tag; do
-            if [[ ! "$candidate_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
-              continue
-            fi
-            if [[ "$candidate_tag" == "$current_tag" ]]; then
-              continue
-            fi
-            highest="$(printf '%s\n%s\n' "$candidate_tag" "$current_tag" | sort -V | tail -n 1)"
-            if [[ "$highest" == "$current_tag" ]]; then
-              previous_tag="$candidate_tag"
-            fi
-          done < <(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | sort -V)
-
-          changelog_path="dist/mosapi-changelog.md"
-          if [[ -f "docs/releases/$current_tag.md" ]]; then
-            cp "docs/releases/$current_tag.md" "$changelog_path"
-          elif [[ -n "$previous_tag" ]]; then
-            echo "Generating changelog from $previous_tag..$current_tag"
-            git log --no-merges --pretty=format:'- %s (%h)' "$previous_tag..$current_tag" > "$changelog_path"
-            if [[ ! -s "$changelog_path" ]]; then
-              git log --first-parent --pretty=format:'- %s (%h)' "$previous_tag..$current_tag" > "$changelog_path"
-            fi
-          else
-            echo "No previous GitHub release found; generating changelog for $current_tag"
-            git log --no-merges --pretty=format:'- %s (%h)' "$current_tag" > "$changelog_path"
-          fi
-
-          if [[ ! -s "$changelog_path" ]]; then
-            echo "- Maintenance release." > "$changelog_path"
-          fi
-
-          echo "Mosapi changelog:"
-          cat "$changelog_path"
           {
-            echo "previous-tag=$previous_tag"
             echo "changelog<<NEARCAST_CHANGELOG_EOF"
-            sed -e '$a\' "$changelog_path"
+            cat dist/mosapi-changelog.md
             echo "NEARCAST_CHANGELOG_EOF"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload Windows artifacts to Mosapi CMS
+        id: mosapi_upload
+        if: steps.prepare_upload.outputs.already-uploaded != 'true'
         uses: Mostorm-Labs/mosapi-action@v1.0.0
         with:
           token: ${{ secrets.MOSAPI_TOKEN }}
           folder-id: ${{ env.MOSAPI_FOLDER_ID }}
           product-id: ${{ env.MOSAPI_PRODUCT_ID }}
-          version: ${{ needs.release.outputs.tag }}
-          state: ${{ needs.release.outputs.channel }}
+          version: ${{ env.RELEASE_TAG }}
+          state: ${{ env.MOSAPI_CHANNEL }}
           product-slug: ${{ env.MOSAPI_PRODUCT_SLUG }}
           project-name: NearCast
-          wechat-webhook-key: ${{ needs.release.outputs.channel == 'release' && secrets.WECOM_ROBOTS_KEY || '' }}
+          wechat-webhook-key: ${{ env.MOSAPI_CHANNEL == 'release' && secrets.WECOM_ROBOTS_KEY || '' }}
           changelog: ${{ steps.generate_changelog.outputs.changelog }}
           artifacts: |
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
-            dist/NearCast-${{ needs.release.outputs.tag }}-script-tools.zip
-            dist/NearCast-${{ needs.release.outputs.tag }}-script-tools.zip.sha256
+            dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip
+            dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip.sha256
+
+      - name: Verify upload completion
+        run: node scripts/prepare-mosapi-release.mjs "$RELEASE_TAG" dist verify-only

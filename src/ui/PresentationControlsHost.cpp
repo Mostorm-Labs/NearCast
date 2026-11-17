@@ -136,8 +136,11 @@ struct PresentationControlsHost::Impl {
         if(bool((GetWindowLongPtrW(overlay,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0)!=ownerTopmost)
             SetWindowPos(overlay,ownerTopmost?HWND_TOPMOST:HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
         RECT client{},bounds{};GetClientRect(window,&client);POINT origin{};ClientToScreen(window,&origin);GetWindowRect(overlay,&bounds);
-        if(bounds.left!=origin.x||bounds.top!=origin.y||bounds.right-bounds.left!=client.right||bounds.bottom-bounds.top!=client.bottom)
-            SetWindowPos(overlay,nullptr,origin.x,origin.y,client.right,client.bottom,SWP_NOZORDER|SWP_NOACTIVATE);
+        const bool resized=bounds.right-bounds.left!=client.right||bounds.bottom-bounds.top!=client.bottom;
+        // Saved client pixels are invalid for this transparent WebView host:
+        // copying them on resize produces an opaque old-viewport rectangle.
+        if(resized||bounds.left!=origin.x||bounds.top!=origin.y)
+            SetWindowPos(overlay,nullptr,origin.x,origin.y,client.right,client.bottom,SWP_NOZORDER|SWP_NOACTIVATE|(resized?SWP_NOCOPYBITS:0));
         RECT box{};const bool visible=!interactionClosed&&IsWindowVisible(window)&&!IsIconic(window)&&appliedHitRegion&&GetRgnBox(appliedHitRegion,&box)!=NULLREGION;
         if(bool(IsWindowVisible(overlay))!=visible){
             ShowWindow(overlay,visible?SW_SHOWNOACTIVATE:SW_HIDE);
@@ -355,7 +358,7 @@ struct PresentationControlsHost::Impl {
         model.Update(latest,client.right,client.bottom,dpi,GetTickCount64());
         auto rows=model.Rows(GetTickCount64());
         if(touchbackEnabled)for(auto& row:rows){row.visible=false;row.until=0;row.held=false;}
-        nlohmann::json message={{"type","frame"},{"rows",nlohmann::json::array()}};
+        nlohmann::json message={{"type","frame"},{"nativeMaterial",true},{"rows",nlohmann::json::array()}};
         HRGN region=CreateRectRgn(0,0,0,0);const double d=std::max(1U,dpi)/96.0;
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
         if(captionMeeting!=latest.supportsMeeting||captionTouchback!=touchbackAvailable){captionMeeting=latest.supportsMeeting;captionTouchback=touchbackAvailable;
@@ -543,8 +546,8 @@ struct PresentationControlsHost::Impl {
         const auto materialRect=[](const ControlRect& r){return RECT{static_cast<LONG>(std::floor(r.x)),static_cast<LONG>(std::floor(r.y)),static_cast<LONG>(std::ceil(r.x+r.width)),static_cast<LONG>(std::ceil(r.y+r.height))};};
         const bool materialsVisible=IsWindowVisible(overlay)!=FALSE;
         titleBackdrop.Update(window,overlay,materialRect(top),materialsVisible&&!controlling&&(chromeVisible||(until&&now<until+180)));
-        menuBackdrop.Update(window,overlay,materialRect(menuRect),materialsVisible&&meetingMenuOpen);
-        noticeBackdrop.Update(window,overlay,materialRect(PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty()||!controlNotice.empty())),materialsVisible&&toastVisible);
+        menuBackdrop.Update(window,overlay,materialRect(menuRect),materialsVisible&&meetingMenuOpen,MulDiv(16,dpi,96));
+        noticeBackdrop.Update(window,overlay,materialRect(PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty()||!controlNotice.empty())),materialsVisible&&toastVisible,MulDiv(16,dpi,96));
         const auto serialized=message.dump();if(serialized!=lastFrame&&webview){Post(message);lastFrame=serialized;}
     }
     void Resize(){

@@ -393,10 +393,14 @@ void pageBehavior(){
     focusVisuals["viewPreview"]={{"x",640},{"y",56},{"height",664},{"label","Release for Split view"}};
     view->PostWebMessageAsJson(wide(focusVisuals.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#toast-layout').textContent+'|'+document.querySelector('#toast-view').textContent")=="Presentation layout|Focus view";},"actual English view toast appears");
-    check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return [s.borderRadius,s.width,s.height,s.fontSize]})()")==nlohmann::json::array({"0px","320px","64px","18px"}),"every layout toast uses the same compact square material");
+    check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return [s.borderRadius,s.width,s.height,s.fontSize]})()")==nlohmann::json::array({"16px","320px","64px","18px"}),"toast uses the scaled Figma floating-panel radius while retaining its existing size");
     check(script(L"(()=>{const s=getComputedStyle(document.querySelector('#view-toast'));return [s.backgroundColor,s.borderColor,s.backdropFilter]})()")
         ==nlohmann::json::array({"rgba(0, 0, 0, 0.8)","rgba(255, 255, 255, 0.2)","blur(50px)"}),"toast material matches the Figma overlay while keeping its size and position");
     check(script(L"(()=>{const t=document.querySelector('#view-toast');return !t.hidden&&getComputedStyle(t).pointerEvents==='none'&&!document.querySelector('#view-divider')&&!document.querySelector('#view-preview')})()")==true,"drag artwork is absent and toast cannot capture browser input");
+    auto nativeVisuals=focusVisuals;nativeVisuals["nativeMaterial"]=true;view->PostWebMessageAsJson(wide(nativeVisuals.dump()).c_str());
+    wait([&]{return script(L"['window-toolbar','meeting-menu','view-toast'].every(id=>getComputedStyle(document.getElementById(id)).backdropFilter==='none')")==true;},"native compositor path disables duplicate CSS backdrop passes");
+    view->PostWebMessageAsJson(wide(focusVisuals.dump()).c_str());
+    wait([&]{return script(L"getComputedStyle(document.getElementById('view-toast')).backdropFilter")=="blur(50px)";},"standalone HTML keeps its Figma backdrop filter");
     check(script(L"(()=>{const a=getComputedStyle(document.querySelector('#toast-layout')),b=getComputedStyle(document.querySelector('#toast-view'));return parseInt(a.fontWeight)>parseInt(b.fontWeight)&&parseFloat(a.fontSize)>parseFloat(b.fontSize)&&getComputedStyle(document.querySelector('#view-toast')).flexDirection==='column'})()")==true,"Layout is the heavier first line; View is a lighter separate line");
     auto gridToast=focusVisuals;gridToast["viewToast"]={{"visible",true},{"layout","Grid layout"},{"view",""}};view->PostWebMessageAsJson(wide(gridToast.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#toast-layout').textContent==='Grid layout'&&document.querySelector('#toast-view').hidden")==true;},"Grid toast never exposes the retired Split view name");
@@ -405,7 +409,7 @@ void pageBehavior(){
     auto noticeVisuals=frame;noticeVisuals["viewToast"]={{"visible",true},{"text","NearHub Cast joined. Double-click to show all."},{"bounds",{{"x",380},{"y",628},{"width",520},{"height",64}}}};
     view->PostWebMessageAsJson(wide(noticeVisuals.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#view-toast').textContent")=="NearHub Cast joined. Double-click to show all.";},"approved arrival text appears in the actual production DOM");
-    check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return !t.hidden&&s.width==='520px'&&s.height==='64px'&&s.borderRadius==='0px'&&s.pointerEvents==='none'})()")==true,"arrival material and native bounds remain square and noninteractive");
+    check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return !t.hidden&&s.width==='520px'&&s.height==='64px'&&s.borderRadius==='16px'&&s.pointerEvents==='none'})()")==true,"arrival and control notices share the rounded material without capturing input");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#view-toast').hidden")==true;},"expired arrival notice is removed");
     check(script(L"getComputedStyle(document.querySelector('#pairing .code-value')).color")=="rgb(255, 255, 255)","requested white code rather than brand-blue text");
@@ -1514,6 +1518,32 @@ void nativeVideoChromeMaterial(){
     wait([&]{warm=sample(headerY);return warm.red>cool.red+30&&warm.blue<cool.blue-40;},
         "title backdrop follows live native-video updates without capturing a stale image",2000);
     check(host.ControlsVisible(),"material sampling does not change the existing title lease");
+    // The visible WebView can resize correctly while the native backdrop still
+    // contains its old surface. Probe both sides after each real size change.
+    for(const auto command:{SC_MAXIMIZE,SC_RESTORE,VK_F11,VK_F11,SC_MAXIMIZE}){
+        std::cout<<"resize command="<<command<<std::endl;
+        if(command==VK_F11)SendMessageW(video,WM_KEYDOWN,VK_F11,0);else SendMessageW(parent,WM_SYSCOMMAND,command,0);
+        GetClientRect(video,&client);
+        check(host.RaiseWindow(),"resized material fixture raised");
+        SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        paint(false);
+        Sample left,right;
+        try {wait([&]{left=sample(headerY);right=sample(headerY,client.right-288);
+            return left.high-left.low<=8&&right.high-right.low<=8&&left.red>40&&left.red<80&&std::abs(left.red-right.red)<5;
+        },"maximized/restored title material remains uniform across its full width",2000);}
+        catch(...){std::cout<<"resized title width="<<client.right<<" left="<<left.red<<','<<left.blue<<" right="<<right.red<<','<<right.blue
+                <<" shown="<<host.ControlsVisible()<<" chromeVisible="<<IsWindowVisible(chrome)<<" foregroundOwner="<<(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent)<<std::endl;
+            saveOwnedPreview(parent,L"figma-maximized-material-failure.png");
+            KillTimer(parent,1);ShowWindow(chrome,SW_HIDE);DwmFlush();Sleep(60);
+            left=sample(headerY);right=sample(headerY,client.right-288);
+            std::cout<<"without HTML: left="<<left.red<<','<<left.blue<<" right="<<right.red<<','<<right.blue<<std::endl;
+            EnumThreadWindows(GetWindowThreadProcessId(parent,nullptr),+[](HWND candidate,LPARAM)->BOOL{wchar_t name[96]{};GetClassNameW(candidate,name,96);if(std::wstring(name)==L"NearCastChromeMaterialBackdrop")ShowWindow(candidate,SW_HIDE);return TRUE;},0);
+            DwmFlush();Sleep(60);left=sample(headerY);right=sample(headerY,client.right-288);
+            std::cout<<"without material: left="<<left.red<<','<<left.blue<<" right="<<right.red<<','<<right.blue<<std::endl;throw;}
+    }
+    saveOwnedPreview(parent,L"figma-v3-maximized-preview.png");
+    SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);GetClientRect(video,&client);
+    check(host.RaiseWindow(),"restore normal fixture before panel checks");paint(false);
     const auto materials=[&]{
         struct Search {HWND owner;std::vector<RECT> rects;} search{parent};
         EnumThreadWindows(GetWindowThreadProcessId(parent,nullptr),+[](HWND candidate,LPARAM value)->BOOL{
@@ -1537,9 +1567,17 @@ void nativeVideoChromeMaterial(){
     frame.meetingView=nearcast::presentation::MeetingView::Sidebar;host.Update(frame);RECT notice{};
     wait([&]{for(const auto& rect:materials())if(rect.top>client.bottom/2){notice=rect;return true;}return false;},"layout toast creates a separate bounded native backdrop");
     wait([&]{panel=sample((notice.top+notice.bottom)/2,notice.left+12,8);return panel.high-panel.low<=8&&panel.red>15&&panel.red<38;},"toast material actually blurs the underlying native video");
+    const auto corner=sample(notice.top+1,notice.left+1,7);
+    check(corner.high-corner.low>150,"rounded toast corners expose sharp video rather than a rectangular blur backing");
+    const auto cap=sample(notice.top+2,(notice.left+notice.right)/2,16);
+    check(cap.high-cap.low<=8,"rounded toast cap retains actual blur inside its curved silhouette");
     paint(false,64);DwmFlush();Sleep(100);saveOwnedPreview(parent,L"figma-native-video-chrome-preview.png");
     ShowWindow(parent,SW_MINIMIZE);SendMessageW(parent,WM_TIMER,1,0);
     check(materials().empty(),"minimizing hides all material backdrops");
+    struct VisibleBands {HWND owner;int count=0;} visibleBands{parent};
+    EnumThreadWindows(GetWindowThreadProcessId(parent,nullptr),+[](HWND candidate,LPARAM value)->BOOL{auto& result=*reinterpret_cast<VisibleBands*>(value);wchar_t name[96]{};GetClassNameW(candidate,name,96);
+        if(GetWindow(candidate,GW_OWNER)==result.owner&&IsWindowVisible(candidate)&&std::wstring(name)==L"NearCastChromeMaterialBlurBand")++result.count;return TRUE;},reinterpret_cast<LPARAM>(&visibleBands));
+    check(visibleBands.count==0,"minimizing leaves no visible rounded-blur fragments");
     host.Stop();SetThreadDpiAwarenessContext(previousDpi);
     std::cout<<"Native video: sharp picture, live blurred title tint and minimized/closed chrome cleanup passed\n";
 }

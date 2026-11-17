@@ -31,16 +31,19 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #window-toolbar button:hover,#window-toolbar button:focus-visible{background:rgba(255,255,255,.22)}
 #window-toolbar svg{width:20px;height:20px;stroke-width:1.5}
 #meeting-toggle{position:absolute;left:8px;top:6px;width:44px!important;flex-basis:44px!important}
-#meeting-menu{background:var(--rx-chrome-overlay);border-color:var(--rx-chrome-stroke);backdrop-filter:blur(var(--rx-chrome-blur));-webkit-backdrop-filter:blur(var(--rx-chrome-blur));position:absolute;left:8px;top:60px;width:328px;max-width:calc(100% - 16px);height:446px;max-height:calc(100% - 68px);overflow:auto;z-index:5;padding:12px;color:#fff;border-radius:12px}
+#meeting-menu{background:var(--rx-chrome-overlay);border-color:var(--rx-chrome-stroke);backdrop-filter:blur(var(--rx-chrome-blur));-webkit-backdrop-filter:blur(var(--rx-chrome-blur));position:absolute;left:8px;top:60px;width:328px;max-width:calc(100% - 16px);height:446px;max-height:calc(100% - 68px);overflow:auto;z-index:5;padding:12px;color:#fff;border-radius:var(--rx-chrome-radius)}
 #meeting-menu[hidden],#meeting-toggle[hidden]{display:none}
 #meeting-menu button{display:flex;align-items:center;justify-content:space-between;width:100%;height:36px;flex-basis:36px;border-radius:8px;padding:6px 10px;margin:4px 0;font-size:13px}
 #meeting-menu .pages,#meeting-menu .segments{display:flex;gap:8px}#meeting-menu .pages button,#meeting-menu .segments button{width:50%;flex:1 1 0}
 #meeting-menu .menu-heading{font-size:11px;font-weight:600;letter-spacing:.7px;color:var(--ds-content-tertiary);margin:5px 0 2px;text-transform:uppercase}
 #presentation-options[hidden]{display:none}
 #meeting-result{display:block;font-size:12px;min-height:16px;color:var(--ds-content-secondary)}
-#view-toast{position:absolute;left:50%;transform:translateX(-50%);height:64px;max-width:100%;display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;color:#fff;font-size:18px;font-weight:600;letter-spacing:.2px;text-align:center;padding:0 20px;line-height:24px;border:1px solid var(--rx-chrome-stroke);border-radius:0;background:var(--rx-chrome-overlay);backdrop-filter:blur(var(--rx-chrome-blur));-webkit-backdrop-filter:blur(var(--rx-chrome-blur));pointer-events:none;user-select:none;z-index:8;bottom:28px;width:320px}
+#view-toast{position:absolute;left:50%;transform:translateX(-50%);height:64px;max-width:100%;display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;color:#fff;font-size:18px;font-weight:600;letter-spacing:.2px;text-align:center;padding:0 20px;line-height:24px;border:1px solid var(--rx-chrome-stroke);border-radius:var(--rx-chrome-radius);background:var(--rx-chrome-overlay);backdrop-filter:blur(var(--rx-chrome-blur));-webkit-backdrop-filter:blur(var(--rx-chrome-blur));pointer-events:none;user-select:none;z-index:8;bottom:28px;width:320px}
 #toast-layout{display:block;font-size:18px;line-height:23px;font-weight:650}#toast-view{display:block;font-size:13px;line-height:18px;font-weight:400;color:#ffffffb8}#toast-view[hidden]{display:none}
 #view-toast[hidden]{display:none}
+/* Native video is blurred by the bounded compositor windows. Avoid stacking
+   another blur pass over it; keep CSS blur in standalone HTML previews. */
+.native-material #window-toolbar,.native-material #meeting-menu,.native-material #view-toast,.native-material #meeting-menu button{backdrop-filter:none;-webkit-backdrop-filter:none}
 #waiting-share{position:absolute;display:grid;place-content:center;overflow:hidden;container-type:size;padding:20px;border-radius:0;color:var(--ds-content-primary);pointer-events:none}
 #waiting-share[hidden]{display:none}
 #waiting-share .waiting-copy{position:relative;z-index:1;max-width:1080px;text-align:center;font-family:'Segoe UI',sans-serif}
@@ -306,6 +309,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
       return;
     }
     if(m.type!=='frame'||!Array.isArray(m.rows))return;
+    document.documentElement.classList.toggle('native-material',m.nativeMaterial===true);
     const toast=document.getElementById('view-toast');toast.hidden=!m.viewToast?.visible;
     const tr=m.viewToast?.bounds;
     if(tr&&['x','y','width','height'].every(k=>Number.isFinite(tr[k]))&&tr.width>0&&tr.height>0)

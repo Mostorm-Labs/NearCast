@@ -1,5 +1,8 @@
 # RX Chrome 合成与第二轮材质
 
+本文记录 1.0.12.163 的实现与验证。后续最大化修复及底部 toast 材质调整见
+[第三轮记录](RX_CHROME_MAXIMIZE_TOAST_20261117.md)，其中的合成与圆角规则替代本文对应说明。
+
 设计源：[Launcher / Screen Cast](https://www.figma.com/design/VyCrgYgQadCLdj5nSjt0mJ/Launcher?node-id=6790-1554)。
 本轮根据本地测试反馈，同时修正桌面顶部窄提示条和投屏窗口内顶栏。
 

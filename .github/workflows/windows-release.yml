@@ -723,6 +723,7 @@ jobs:
           node-version: "22"
 
       - name: Validate and download exact release assets
+        id: prepare_upload
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -740,6 +741,7 @@ jobs:
 
       - name: Upload Windows artifacts to Mosapi CMS
         id: mosapi_upload
+        if: steps.prepare_upload.outputs.already-uploaded != 'true'
         uses: Mostorm-Labs/mosapi-action@v1.0.0
         with:
           token: ${{ secrets.MOSAPI_TOKEN }}
@@ -758,10 +760,4 @@ jobs:
             dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip.sha256
 
       - name: Verify upload completion
-        env:
-          UPDATE_ID: ${{ steps.mosapi_upload.outputs.update-id }}
-          UPLOADED_COUNT: ${{ steps.mosapi_upload.outputs.uploaded-count }}
-        run: |
-          test -n "$UPDATE_ID"
-          test "$UPLOADED_COUNT" = 4
-          echo "Mosapi $MOSAPI_CHANNEL update: $UPDATE_ID ($RELEASE_TAG)" >> "$GITHUB_STEP_SUMMARY"
+        run: node scripts/prepare-mosapi-release.mjs "$RELEASE_TAG" dist verify-only

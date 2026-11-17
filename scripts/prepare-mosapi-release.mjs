@@ -1,11 +1,57 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const repository = 'Mostorm-Labs/NearCast';
+const updatesUrl = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?limit=1000';
+export function publicAssets(tag, updates, names, channel = 'alpha') {
+  if (!Array.isArray(updates.data)) throw Error('Unknown public Mosapi update response');
+  const matches = updates.data.filter(item => String((item.attributes ?? item).version).replace(/^v/, '') === tag.slice(1));
+  if (!matches.length) return null;
+  if (matches.length !== 1) throw Error('Duplicate Mosapi version records');
+  const update = matches[0], value = update.attributes ?? update;
+  if (value.state !== channel) throw Error('Existing update channel differs');
+  const files = (value.otaFiles?.data ?? value.otaFiles ?? []).map(item => {
+    const ota = item.attributes ?? item;
+    return ota.file?.data?.attributes ?? ota.file?.data ?? ota.file?.attributes ?? ota.file;
+  });
+  if (files.length !== names.length) throw Error('Incomplete or unexpected Mosapi asset set');
+  const assets = names.map(name => {
+    const found = files.filter(file => file?.name === name);
+    if (found.length !== 1 || new URL(found[0].url).protocol !== 'https:') throw Error('Missing, duplicate or insecure Mosapi asset: ' + name);
+    return {name, url:found[0].url};
+  });
+  return {id:update.id, assets};
+}
+
+async function verifyPublicAssets(tag, directory, names, updates) {
+  const record = publicAssets(tag, updates, names, process.env.MOSAPI_CHANNEL || 'alpha');
+  if (!record) throw Error('Mosapi update is not publicly visible');
+  for (const asset of record.assets) {
+    const local = await readFile(join(directory, asset.name));
+    const expected = createHash('sha256').update(local).digest('hex');
+    const response = await fetch(asset.url, {signal:AbortSignal.timeout(120000)});
+    if (!response.ok || !response.body) throw Error('Asset download failed: ' + asset.name);
+    const hash = createHash('sha256'); let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > local.length) throw Error('Public asset length differs: ' + asset.name);
+      hash.update(chunk);
+    }
+    if (size !== local.length || hash.digest('hex') !== expected) throw Error('Public asset SHA256 differs: ' + asset.name);
+  }
+  console.log(`Mosapi update ${record.id}: ${names.length} public assets match GitHub bytes`);
+  return record.id;
+}
+
+async function queryUpdates() {
+  const response = await fetch(updatesUrl, {signal:AbortSignal.timeout(30000)});
+  if (!response.ok) throw Error('Cannot check existing Mosapi updates: ' + response.status);
+  return response.json();
+}
 export function releaseAssets(tag, release) {
   if (!/^v\d+\.\d+\.\d+\.\d+$/.test(tag)) throw Error('Expected exact vX.Y.Z.Build tag');
   if (release.tag_name !== tag || release.draft || !release.published_at) throw Error('Release must be published and match tag');
@@ -30,7 +76,17 @@ export async function verifyAssetHashes(directory, names) {
 }
 
 async function main() {
-  const [tag, destination = 'dist'] = process.argv.slice(2);
+  const [tag, destination = 'dist', mode] = process.argv.slice(2);
+  if (mode && mode !== 'verify-only') throw Error('Unknown verification mode');
+  if (mode === 'verify-only') {
+    if (!/^v\d+\.\d+\.\d+\.\d+$/.test(tag)) throw Error('Expected exact release tag');
+    const names = [`NearCast-${tag.slice(1)}-windows-x64.msi`, `NearCast-${tag}-script-tools.zip`].flatMap(name => [name, name + '.sha256']);
+    await verifyAssetHashes(resolve(destination), names);
+    const id = await verifyPublicAssets(tag, resolve(destination), names, await queryUpdates());
+    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
+      `Mosapi ${process.env.MOSAPI_CHANNEL || 'alpha'} update: ${id} (${tag}), four public assets verified.\n`);
+    return;
+  }
   const gh = (...args) => execFileSync('gh', args, {encoding:'utf8', maxBuffer:8 * 1024 * 1024});
   const api = route => JSON.parse(gh('api', `repos/${repository}/${route}`));
   const release = api(`releases/tags/${encodeURIComponent(tag ?? '')}`);
@@ -47,12 +103,8 @@ async function main() {
   }
   if (!verified) throw Error('No successful Windows release validation for exact tag source');
 
-  const response = await fetch('https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?limit=1000');
-  if (!response.ok) throw Error('Cannot check existing Mosapi updates: ' + response.status);
-  const updates = await response.json();
-  if (!Array.isArray(updates.data)) throw Error('Unknown public Mosapi update response');
-  if (updates.data.some(item => String((item.attributes ?? item).version).replace(/^v/, '') === tag.slice(1)))
-    throw Error('Mosapi version already exists; inspect it instead of creating a duplicate');
+  const updates = await queryUpdates();
+  const existing = publicAssets(tag, updates, names, process.env.MOSAPI_CHANNEL || 'alpha');
 
   const staging = await mkdtemp(join(tmpdir(), 'nearcast-mosapi-'));
   try {
@@ -67,6 +119,9 @@ async function main() {
     if (notes.includes('NEARCAST_CHANGELOG_EOF')) throw Error('Unexpected release-note delimiter');
     for (const name of names) await rename(join(staging, name), join(output, name));
     await writeFile(join(output, 'mosapi-changelog.md'), notes.trim() + '\n');
+    if (existing) await verifyPublicAssets(tag, output, names, updates);
+    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT,
+      `already-uploaded=${Boolean(existing)}\n`);
     console.log(`Verified ${tag} at ${ref.sha}: ${names.length} exact assets and checksums`);
   } finally {
     if (dirname(resolve(staging)) !== resolve(tmpdir()) || !basename(staging).startsWith('nearcast-mosapi-'))

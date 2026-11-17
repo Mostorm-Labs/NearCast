@@ -68,7 +68,7 @@ try {
     $params = @{ Version = '1.0.12'; SourceBranch = 'codex/source'; SourceCommit = $sourceCommit; ToolingCommit = $toolingCommit }
     & $initialize @params
     $output = Get-Content $env:GITHUB_OUTPUT -Raw
-    Assert ($output.Contains('tag=v1.0.12.999') -and $output.Contains('prerelease=true') -and $output.Contains('make-latest=false')) 'Prerelease identity is incorrect'
+    Assert ($output.Contains('tag=v1.0.12.999') -and $output.Contains('prerelease=true') -and $output.Contains('make-latest=false') -and $output.Contains('mosapi-channel=alpha')) 'Prerelease identity is incorrect'
     $env:NEARCAST_RELEASE_VERSION='1.0.12.999'
     $env:GITHUB_RUN_NUMBER='12345' # This value must have no effect on the file allocation.
     $env:GITHUB_RUN_ATTEMPT = '2'

@@ -1518,15 +1518,17 @@ void nativeVideoChromeMaterial(){
     wait([&]{warm=sample(headerY);return warm.red>cool.red+30&&warm.blue<cool.blue-40;},
         "title backdrop follows live native-video updates without capturing a stale image",2000);
     check(host.ControlsVisible(),"material sampling does not change the existing title lease");
-    // The visible WebView can resize correctly while the native backdrop still
-    // contains its old surface. Probe both sides after each real size change.
+    // Resize the real host and probe material on both sides of the new width.
     for(const auto command:{SC_MAXIMIZE,SC_RESTORE,VK_F11,VK_F11,SC_MAXIMIZE}){
         std::cout<<"resize command="<<command<<std::endl;
         if(command==VK_F11)SendMessageW(video,WM_KEYDOWN,VK_F11,0);else SendMessageW(parent,WM_SYSCOMMAND,command,0);
         GetClientRect(video,&client);
         check(host.RaiseWindow(),"resized material fixture raised");
         SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-        paint(false);
+        // The HWND bounds can update before DWM releases the old DC clip.
+        // Establish a sharp full-width video fixture before measuring blur.
+        wait([&]{paint(false);const auto rawRight=sample(120,client.right-288);return rawRight.high-rawRight.low>150;},
+            "resized native video fixture is painted across its new width",2000);
         Sample left,right;
         try {wait([&]{left=sample(headerY);right=sample(headerY,client.right-288);
             return left.high-left.low<=8&&right.high-right.low<=8&&left.red>40&&left.red<80&&std::abs(left.red-right.red)<5;

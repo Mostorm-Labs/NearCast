@@ -56,6 +56,13 @@ CSS 而原生模糊仍为矩形的失败日志为 `build-inputs/figma-v3-rounded
 测试表达式简化后另跑原生后景回归，记录为 `figma-v3-readability-tests.log`。
 依赖边界检查与 `git diff --check` 通过。
 
+首次独立检出的原生回归在最大化时失败：右侧不论隐藏 HTML 或后景窗口都为
+黑色，失败截图证实合成视频只画到了旧范围。夹具在 HWND 尺寸更新后、DWM
+完成 DC 裁剪更新前绘制，不能把这次黑底采样用作材质结论。回归补充绘制就绪
+条件：反复绘制直到新宽度右侧原生视频具有高反差，再按原有阈值验证模糊。
+没有放宽左右一致性、模糊程度或圆角泄漏断言。初次日志保留为
+`build-inputs/figma-v3-clean-tests-first-attempt.log`。
+
 合成截图为 `build-touchback-rx/figma-v3-maximized-preview.png` 与
 `build-touchback-rx/figma-native-video-chrome-preview.png`。测试仅证明本机系统
 合成和布局回归；真实投屏下的最终视觉效果由本机体验确认。

@@ -1503,7 +1503,9 @@ void nativeVideoChromeMaterial(){
         Sample result;for(int x=0;x<width;++x){const auto pixel=GetPixel(dc,x,0);const int red=GetRValue(pixel);result.low=std::min(result.low,red);result.high=std::max(result.high,red);result.red+=red/double(width);result.blue+=GetBValue(pixel)/double(width);}
         SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);return result;
     };
-    paint(false);const auto raw=sample(120);
+    Sample raw;
+    wait([&]{paint(false);raw=sample(120);return raw.high-raw.low>150;},
+        "initial native video fixture has completed its first visible paint",2000);
     std::cout<<"native backdrop raw: "<<raw.low<<','<<raw.high<<" mean="<<raw.red<<','<<raw.blue<<std::endl;
     const auto chrome=controlsWindow(parent);const auto chromeRegion=CreateRectRgn(0,0,0,0);GetWindowRgn(chrome,chromeRegion);RECT chromeBox{};GetRgnBox(chromeRegion,&chromeBox);DeleteObject(chromeRegion);
     std::cout<<"native backdrop region="<<chromeBox.left<<','<<chromeBox.top<<','<<chromeBox.right<<','<<chromeBox.bottom<<std::endl;

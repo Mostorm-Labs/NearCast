@@ -73,5 +73,26 @@
 - 合成截图：`build-touchback-rx/figma-native-video-chrome-preview.png` 和
   `build-touchback-rx/figma-native-material-preview.png`。背景和代码均为测试内容。
 
-应用构建和干净递归检出结果在完成后补充。以上自动化仅使用合成内容，真实投屏
-和触摸硬件的视觉验收仍由本机实测确认。
+## 干净检出与本地运行
+
+- 实现提交：`51f0df85142e6fc96a162ad04b0a74270b31b823`。
+- 独立目录 `C:/Users/Chado/AppData/Local/Temp/nc-chrome-5zxjb8ev` 从提交和六个
+  精确子模块指针重新检出、恢复锁定协议包、配置并编译两个 Windows UI 目标。
+  五项材质/页面测试一次性通过（21.44 秒），包含原生视频、设置浮层、toast
+  的实际模糊验证；构建后七个仓库保持干净。记录为
+  `build-inputs/figma-chrome-v2-clean-checkout-result.json`，日志前缀为
+  `build-inputs/figma-chrome-v2-clean-`。
+- 应用 Release 构建成功，版本 **1.0.12.163**，源码 Git 标识为 `51f0df8`。
+  首次并行构建因分配计数后 CMake 并行重新生成冲突而失败；保留失败日志，按
+  `docs/VERSIONING.md` 在同一批产物中显式复用已经分配的 163 串行完成，没有
+  回退计数。之后已清空本地 CMake 的精确版本覆盖，恢复下次构建自动递增。
+  成功日志：`build-inputs/figma-chrome-v2-app-resume-build.log`。
+- 产物：`build-inputs/ti1-rx-binaries/Release/nearcast.exe`。
+  SHA-256：`e7dc44d4c1cc6f7acf8478c21c5e43ab526059275da3607f2fd52d957a243f3a`。
+- 本地启动已经通过非运行参数校验和真实 `controlReady` 回执。接收端名称为
+  `nearcast-jc5k`，沿用 HID+AirPlay、容量 1、随机连接密码、localhost:7020。
+  控制面确认主窗口可见且非持续置顶。没有覆盖安装目录，也没有发布分发包。
+- 稳定截图副本为 `build-inputs/figma-material-visuals/rx-chrome-v2-preview.png`、
+  `build-inputs/figma-material-visuals/rx-desktop-strip-v2-preview.png`。
+
+以上自动化仅使用合成内容，真实投屏和触摸硬件的视觉验收仍由本机实测确认。

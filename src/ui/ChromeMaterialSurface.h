@@ -1,5 +1,7 @@
 #pragma once
 #include <windows.h>
+#include <objidl.h>
+#include <gdiplus.h>
 #include <algorithm>
 #include <string>
 
@@ -27,9 +29,17 @@ public:
     ChromeMaterialSurface(const ChromeMaterialSurface&)=delete;
     ChromeMaterialSurface& operator=(const ChromeMaterialSurface&)=delete;
     bool Valid() const{return dc_&&maskDc_&&bitmap_&&maskBitmap_&&pixels_&&mask_&&width_>0&&height_>0;}
-    void Region(HRGN region,COLORREF color,BYTE alpha,int stroke=0){
-        ClearMask();const auto white=static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
-        if(stroke)FrameRgn(maskDc_,region,white,stroke,stroke);else FillRgn(maskDc_,region,white);
+    void Path(Gdiplus::GraphicsPath& path,COLORREF color,BYTE alpha,float stroke=0){
+        ClearMask();
+        {
+            Gdiplus::Bitmap mask(width_,height_,width_*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(mask_));
+            Gdiplus::Graphics graphics(&mask);
+            graphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            if(stroke){Gdiplus::Pen white(Gdiplus::Color(255,255,255,255),stroke);graphics.DrawPath(&white,&path);}
+            else {Gdiplus::SolidBrush white(Gdiplus::Color(255,255,255,255));graphics.FillPath(&white,&path);}
+            graphics.Flush(Gdiplus::FlushIntentionSync);
+        }
         Composite(color,alpha);
     }
     void Text(const std::wstring& value,RECT rect,int size,COLORREF color,const wchar_t* face,int weight,int spacing=0){
@@ -41,6 +51,21 @@ public:
         SetTextCharacterExtra(maskDc_,0);SelectObject(maskDc_,previous);DeleteObject(font);Composite(color,255);
     }
     bool Present(HWND window){
+        // Clip the compositor backdrop to all covered pixels, including the
+        // fractional edge. A binary path clip used to cut off the smooth edge.
+        const auto coverage=CreateRectRgn(0,0,0,0);if(!coverage)return false;
+        for(int y=0;y<height_;++y){
+            int x=0;while(x<width_){
+                while(x<width_&&!(pixels_[std::size_t(y)*width_+x]>>24))++x;
+                const int left=x;
+                while(x<width_&&(pixels_[std::size_t(y)*width_+x]>>24))++x;
+                if(left<x){const auto row=CreateRectRgn(left,y,x,y+1);CombineRgn(coverage,coverage,row,RGN_OR);DeleteObject(row);}
+            }
+        }
+        const auto current=CreateRectRgn(0,0,0,0);GetWindowRgn(window,current);
+        const bool changed=!EqualRgn(coverage,current);DeleteObject(current);
+        if(changed){if(!SetWindowRgn(window,coverage,FALSE)){DeleteObject(coverage);return false;}}
+        else DeleteObject(coverage);
         const auto screen=GetDC(nullptr);SIZE size{width_,height_};POINT origin{};
         BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
         const bool result=UpdateLayeredWindow(window,screen,nullptr,&size,dc_,&origin,0,&blend,ULW_ALPHA)!=FALSE;

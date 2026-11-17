@@ -17,26 +17,21 @@ bool same(const std::vector<PairingCodeEntry>& a,const std::vector<PairingCodeEn
     for(std::size_t i=0;i<a.size();++i)if(a[i].label!=b[i].label||a[i].code!=b[i].code)return false;
     return true;
 }
-HRGN WaterdropIsland(int width,int height,unsigned dpi){
-    // Concave shoulders flow from the screen edge into the narrower body;
-    // convex lower corners round it back out. The window's region, rather
-    // than a painted backing rectangle, owns the complete silhouette.
-    const int shoulder=std::max(1,std::min({MulDiv(16,dpi,96),width/4,height/3}));
-    const int lower=std::max(1,std::min({MulDiv(20,dpi,96),(width-2*shoulder)/2,height-shoulder}));
-    const int sk=static_cast<int>(std::lround(shoulder*.55228475)),bk=static_cast<int>(std::lround(lower*.55228475));
-    const auto dc=CreateCompatibleDC(nullptr);if(!dc)return nullptr;
-    const auto curve=[&](LONG x1,LONG y1,LONG x2,LONG y2,LONG x,LONG y){
-        const POINT points[]={{x1,y1},{x2,y2},{x,y}};return PolyBezierTo(dc,points,3)!=FALSE;
-    };
-    const bool path=BeginPath(dc)&&MoveToEx(dc,0,0,nullptr)&&LineTo(dc,width,0)&&
-        curve(width-sk,0,width-shoulder,shoulder-sk,width-shoulder,shoulder)&&
-        LineTo(dc,width-shoulder,height-lower)&&
-        curve(width-shoulder,height-lower+bk,width-shoulder-lower+bk,height,width-shoulder-lower,height)&&
-        LineTo(dc,shoulder+lower,height)&&
-        curve(shoulder+lower-bk,height,shoulder,height-lower+bk,shoulder,height-lower)&&
-        LineTo(dc,shoulder,shoulder)&&curve(shoulder,shoulder-sk,sk,0,0,0)&&CloseFigure(dc)&&EndPath(dc);
-    const auto region=path?PathToRegion(dc):nullptr;
-    if(!path)AbortPath(dc);DeleteDC(dc);return region;
+void CompactStripPath(Gdiplus::GraphicsPath& path,int width,int height,unsigned dpi){
+    // Retain the external bounds, with a subtle 4 DIP shoulder and 8 DIP foot.
+    // Keep floating-point curves through rasterization; no integer HRGN paint.
+    const float edge=.5f,right=width-edge,bottom=height-edge;
+    const float shoulder=std::min({4.f*dpi/96.f,width/4.f,height/3.f});
+    const float lower=std::min({8.f*dpi/96.f,(width-2*shoulder)/2.f,height-shoulder-1.f});
+    const float sk=shoulder*.55228475f,bk=lower*.55228475f;
+    path.StartFigure();path.AddLine(edge,edge,right,edge);
+    path.AddBezier(right,edge,right-sk,edge,right-shoulder,edge+shoulder-sk,right-shoulder,edge+shoulder);
+    path.AddLine(right-shoulder,edge+shoulder,right-shoulder,bottom-lower);
+    path.AddBezier(right-shoulder,bottom-lower,right-shoulder,bottom-lower+bk,right-shoulder-lower+bk,bottom,right-shoulder-lower,bottom);
+    path.AddLine(right-shoulder-lower,bottom,edge+shoulder+lower,bottom);
+    path.AddBezier(edge+shoulder+lower,bottom,edge+shoulder+lower-bk,bottom,edge+shoulder,bottom-lower+bk,edge+shoulder,bottom-lower);
+    path.AddLine(edge+shoulder,bottom-lower,edge+shoulder,edge+shoulder);
+    path.AddBezier(edge+shoulder,edge+shoulder,edge+shoulder,edge+shoulder-sk,edge+sk,edge,edge,edge);path.CloseFigure();
 }
 }
 AirPlayPasswordToast::~AirPlayPasswordToast(){Stop();}
@@ -44,7 +39,10 @@ void AirPlayPasswordToast::Hide(){
     if(window_)ShowWindow(window_,SW_HIDE);
     passwords_.clear();offset_=0;
 }
-void AirPlayPasswordToast::Stop(){Hide();if(window_)DestroyWindow(window_);window_=nullptr;}
+void AirPlayPasswordToast::Stop(){
+    Hide();if(window_)DestroyWindow(window_);window_=nullptr;
+    if(graphicsToken_){Gdiplus::GdiplusShutdown(graphicsToken_);graphicsToken_=0;}
+}
 bool AirPlayPasswordToast::OverlapsStrip(HWND presentation,const ControlRect& banner)const{
     if(!window_||!IsWindowVisible(window_)||banner.width<=0||banner.height<=0)return false;
     RECT popup{},intersection{};POINT origin{};
@@ -88,16 +86,11 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
             fingerprint_?L"NearHub Cast device fingerprint":webcast_?L"NearHub Cast WebCast code":L"NearHub Cast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
         if(!window_)return;
         TryEnableNativeChromeBackdrop(window_);
-        // Per-pixel material: only the black plate is 80% opaque. Text remains
+        // Per-pixel title material: only the black plate is 55% opaque. Text remains
         // fully legible; the window does not dim all of its content uniformly.
     }
     RECT old{};GetWindowRect(window_,&old);
     const bool moved=old.left!=x||old.top!=y||old.right-old.left!=width||old.bottom-old.top!=height;
-    if(moved||created){
-        const auto island=WaterdropIsland(width,height,dpi_);
-        if(!island){Hide();return;}
-        if(!SetWindowRgn(window_,island,TRUE)){DeleteObject(island);Hide();return;}
-    }
     if(moved||changed||!IsWindowVisible(window_)){
         SetWindowPos(window_,HWND_TOPMOST,x,y,width,height,SWP_NOACTIVATE);
         if(!Paint()){Hide();return;}
@@ -109,12 +102,13 @@ void AirPlayPasswordToast::Scroll(int rows){
     if(next!=offset_){offset_=next;if(!Paint())Hide();}
 }
 bool AirPlayPasswordToast::Paint(){
+    if(!graphicsToken_){Gdiplus::GdiplusStartupInput input;if(Gdiplus::GdiplusStartup(&graphicsToken_,&input,nullptr)!=Gdiplus::Ok){graphicsToken_=0;return false;}}
     RECT client{};if(!GetClientRect(window_,&client)||client.right<=0||client.bottom<=0)return false;
     const auto output=GetDC(window_);ChromeMaterialSurface surface(output,client.right,client.bottom);
     if(output)ReleaseDC(window_,output);if(!surface.Valid())return false;
-    const auto island=WaterdropIsland(client.right,client.bottom,dpi_);if(!island)return false;
-    surface.Region(island,RGB(0,0,0),ChromeOverlayAlpha);
-    surface.Region(island,RGB(255,255,255),ChromeStrokeAlpha,std::max(1,MulDiv(1,dpi_,96)));DeleteObject(island);
+    Gdiplus::GraphicsPath island;CompactStripPath(island,client.right,client.bottom,dpi_);
+    surface.Path(island,RGB(0,0,0),ChromeTitleAlpha);
+    surface.Path(island,RGB(255,255,255),ChromeStrokeAlpha,std::max(1.f,dpi_/96.f));
     const auto px=[&](int value){return MulDiv(value,dpi_,96);};
     const auto text=[&](const std::wstring& value,RECT r,int size,COLORREF color,const wchar_t* face,int weight){
         surface.Text(value,r,px(size),color,face,weight);

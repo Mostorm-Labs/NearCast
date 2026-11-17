@@ -36,10 +36,16 @@ media/layout ownership, audio policy or protocol retry behavior.
   The first movement restores fullscreen/maximized bounds under the physical
   pointer anchor; a stationary tap only reveals controls without restoring.
 
-One UI-thread native child owns mouse/touch/pen caption input above the video
-and WebView children. Its layered alpha is 1/255 (zero alpha would disable hit
-testing), so it adds no opaque rectangle when the visual strip fades. The
-WebView clip is removed after its existing fade; gestures do not depend on a
+The visible chrome uses an owned, non-activating WebView popup with separate,
+physically bounded native backdrops for the title, settings panel and toast.
+These compositor surfaces blur live native video without blurring the rest of
+the picture. They do not capture the desktop or duplicate the media path.
+See [the compositor contract](../implementation/RX_CHROME_COMPOSITOR_20261117.md).
+
+UI-thread native caption inputs cover the visible chrome and, independently,
+the video when the chrome fades. Their layered alpha is 1/255 (zero alpha would
+disable hit testing), so they add no opaque rectangle. Both use the same native
+drag handler. The WebView clip is removed after its existing fade; gestures do not depend on a
 DOM timer, cross-process pointer capture or GStreamer's internal child input.
 Mouse capture and native pointer capture use the same physical-pixel move
 path. Only the primary touch/pen contact starts a gesture; capture loss,

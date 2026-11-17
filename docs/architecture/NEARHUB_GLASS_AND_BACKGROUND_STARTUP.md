@@ -31,8 +31,8 @@ display lease, its content is the current `AirPlay` label and password,
 replacing WebCast until that lease ends or the challenge is withdrawn.
 
 The password popup is a screen-anchored island: centered at the selected
-monitor's work-area top, with concave 16 DIP shoulder curves narrowing into
-the body and convex 20 DIP lower corners (a waterdrop silhouette). Its 56 DIP
+monitor's work-area top, with subtle 4 DIP shoulder curves narrowing into
+the body and 8 DIP lower corners, rendered with fractional edge coverage. Its 56 DIP
 height matches the top bar, and its width is at most 360 DIP. Maximize, restore,
 fullscreen, hide and minimize do not choose another positioning strategy.
 Changing monitor/DPI still projects it within that monitor's work area.

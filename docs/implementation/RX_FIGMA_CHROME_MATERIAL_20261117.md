@@ -1,5 +1,9 @@
 # RX 顶栏、桌面提示与 toast 材质
 
+> 本文记录首轮 `1.0.12.162` 的实现和已知限制。
+> 后续的圆角、抗锯齿及原生视频实时模糊实现见
+> [RX Chrome 合成与第二轮材质](RX_CHROME_COMPOSITOR_20261117.md)。
+
 日期：2026-11-17。
 设计源：[Launcher / Screen Cast，6790:1554](https://www.figma.com/design/VyCrgYgQadCLdj5nSjt0mJ/Launcher?node-id=6790-1554)。
 参考节点：顶栏 `6790:1557`、按钮 `6790:1561`、浮层 `6790:1575`。

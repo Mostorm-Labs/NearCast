@@ -2,6 +2,7 @@
 #include "ui/PresentationControlsPage.h"
 #include "ui/AirPlayPasswordToast.h"
 #include "ui/TouchMouseHalo.h"
+#include "ui/NativeChromeBackdrop.h"
 #include <windows.h>
 #include <dwmapi.h>
 #include <windowsx.h>
@@ -57,7 +58,7 @@ struct PresentationControlsHost::Impl {
     std::atomic<bool> closeRequested{false};
     std::atomic<bool> interactionClosed{false};
     std::atomic<HWND> window{nullptr},video{nullptr};
-    HWND overlay=nullptr,dragSurface=nullptr,sourceSurface=nullptr,toastSurface=nullptr;
+    HWND overlay=nullptr,dragSurface=nullptr,chromeDragSurface=nullptr,sourceSurface=nullptr,toastSurface=nullptr;
     std::optional<nearcast::presentation::MeetingView> lastView;
     std::uint64_t viewToastUntil=0;
     FocusAdmissionNotice admissionNotice;
@@ -118,6 +119,7 @@ struct PresentationControlsHost::Impl {
     AirPlayPasswordToast passwordToast;
     AirPlayPasswordToast webcastCodeToast{true};
     AirPlayPasswordToast trustFingerprintToast{true,true};
+    ChromeBackdropWindow titleBackdrop,menuBackdrop,noticeBackdrop;
     std::string trustFingerprint,pendingTrustFingerprint;
     std::string pendingCodeBackend,codeBackend,displayedBackendCode,displayedCodeLabel;
     std::uint64_t webcastCodeUntil=0;
@@ -127,6 +129,22 @@ struct PresentationControlsHost::Impl {
     bool refreshing=false,refreshAgain=false;
     RECT restored{};
     DWORD restoredStyle=0;
+
+    void SyncChrome(){
+        if(!overlay||!window.load())return;
+        const bool ownerTopmost=(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
+        if(bool((GetWindowLongPtrW(overlay,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0)!=ownerTopmost)
+            SetWindowPos(overlay,ownerTopmost?HWND_TOPMOST:HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+        RECT client{},bounds{};GetClientRect(window,&client);POINT origin{};ClientToScreen(window,&origin);GetWindowRect(overlay,&bounds);
+        if(bounds.left!=origin.x||bounds.top!=origin.y||bounds.right-bounds.left!=client.right||bounds.bottom-bounds.top!=client.bottom)
+            SetWindowPos(overlay,nullptr,origin.x,origin.y,client.right,client.bottom,SWP_NOZORDER|SWP_NOACTIVATE);
+        RECT box{};const bool visible=!interactionClosed&&IsWindowVisible(window)&&!IsIconic(window)&&appliedHitRegion&&GetRgnBox(appliedHitRegion,&box)!=NULLREGION;
+        if(bool(IsWindowVisible(overlay))!=visible){
+            ShowWindow(overlay,visible?SW_SHOWNOACTIVATE:SW_HIDE);
+            if(controller){if(visible)controller->put_IsVisible(TRUE);controller->NotifyParentWindowPositionChanged();}
+        }
+        if(!visible){titleBackdrop.Hide();menuBackdrop.Hide();noticeBackdrop.Hide();}
+    }
 
     void Clip(HRGN region){
         if(appliedHitRegion && EqualRgn(appliedHitRegion,region)){DeleteObject(region);return;}
@@ -218,6 +236,9 @@ struct PresentationControlsHost::Impl {
         model.Update({},0,0,96,GetTickCount64());lastFrame.clear();
         if(overlay)Clip(CreateRectRgn(0,0,0,0));
         if(dragSurface)ShowWindow(dragSurface,SW_HIDE);
+        if(chromeDragSurface)ShowWindow(chromeDragSurface,SW_HIDE);
+        if(overlay)ShowWindow(overlay,SW_HIDE);
+        titleBackdrop.Hide();menuBackdrop.Hide();noticeBackdrop.Hide();
         if(toastSurface)ShowWindow(toastSurface,SW_HIDE);
         if(sourceSurface){SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);ShowWindow(sourceSurface,SW_HIDE);}
         lastTapTarget.reset();lastTapSide.reset();meetingMenuOpen=false;admissionNotice={};
@@ -249,12 +270,12 @@ struct PresentationControlsHost::Impl {
         } scope{*this,operatorVisibilityRevision};
         // A sink can reorder its borrowed native video parent during reset.
         // Keep both product surfaces above it, without repeated z-order churn.
-        if(dragSurface&&GetWindow(window,GW_CHILD)!=dragSurface&&GetWindow(window,GW_CHILD)!=toastSurface)
+        if(dragSurface&&GetWindow(window,GW_CHILD)!=dragSurface)
             SetWindowPos(dragSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-        if(toastSurface&&GetWindow(window,GW_CHILD)==toastSurface&&GetWindow(toastSurface,GW_HWNDNEXT)!=dragSurface)
-            SetWindowPos(dragSurface,toastSurface,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-        if(dragSurface&&GetWindow(overlay,GW_HWNDPREV)!=dragSurface)
-            SetWindowPos(overlay,dragSurface,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        if(chromeDragSurface&&GetWindow(overlay,GW_CHILD)!=chromeDragSurface&&GetWindow(overlay,GW_CHILD)!=toastSurface)
+            SetWindowPos(chromeDragSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        if(chromeDragSurface&&toastSurface&&GetWindow(overlay,GW_CHILD)==toastSurface&&GetWindow(toastSurface,GW_HWNDNEXT)!=chromeDragSurface)
+            SetWindowPos(chromeDragSurface,toastSurface,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         RECT client{};GetClientRect(window,&client);const unsigned dpi=GetDpiForWindow(window);
         ControlsFrame latest;bool touchbackAvailable=false,touchbackEnabled=false;
         {std::lock_guard<std::mutex> lock(mutex);latest=frame;updatePending=false;
@@ -326,7 +347,7 @@ struct PresentationControlsHost::Impl {
         POINT pointer{};
         if(IsWindowVisible(window) && !IsIconic(window) && GetCursorPos(&pointer)){
             const HWND under=WindowFromPoint(pointer);
-            if((under==window || IsChild(window,under)) && (pointer.x!=lastPointer.x || pointer.y!=lastPointer.y)){
+            if(GetAncestor(under,GA_ROOTOWNER)==window && (pointer.x!=lastPointer.x || pointer.y!=lastPointer.y)){
                 lastPointer=pointer;ScreenToClient(window,&pointer);chromeUntil=GetTickCount64()+chromeIdleMs;
                 if(!touchbackEnabled)model.RevealAt(pointer.x,pointer.y,GetTickCount64());
             }
@@ -343,6 +364,9 @@ struct PresentationControlsHost::Impl {
             if(dragSurface)SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,
                 std::max(0L,client.right-static_cast<LONG>(112*dpi/96)-edge-menu),
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
+            if(chromeDragSurface)SetWindowPos(chromeDragSurface,HWND_TOP,edge+menu,edge,
+                std::max(0L,client.right-static_cast<LONG>(112*dpi/96)-edge-menu),
+                std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
         }
         const auto view=latest.primary?(latest.meetingView==nearcast::presentation::MeetingView::Focus?nearcast::presentation::MeetingView::Focus:nearcast::presentation::MeetingView::Sidebar):latest.meetingView;
         const auto inputCount=std::count_if(latest.regions.begin(),latest.regions.end(),[](const auto& row){return row.geometry.visible;});
@@ -356,6 +380,7 @@ struct PresentationControlsHost::Impl {
         const bool controlling=Controlling(latest);
         const bool chromeVisible=!controlling&&now<until;chromeShown=chromeVisible;
         if(dragSurface&&bool(IsWindowVisible(dragSurface))==controlling)ShowWindow(dragSurface,controlling?SW_HIDE:SW_SHOWNOACTIVATE);
+        if(chromeDragSurface&&bool((GetWindowLongPtrW(chromeDragSurface,GWL_STYLE)&WS_VISIBLE)!=0)==controlling)ShowWindow(chromeDragSurface,controlling?SW_HIDE:SW_SHOWNOACTIVATE);
         if(!chromeVisible)meetingMenuOpen=false;
         message["meeting"]={{"supported",latest.supportsMeeting},{"enabled",latest.meeting.enabled},
             {"autoEnter",latest.meeting.autoEnter},{"view",nearcast::presentation::MeetingViewName(view)},{"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
@@ -464,7 +489,7 @@ struct PresentationControlsHost::Impl {
             const auto x=row.area.x+std::max(0.0,row.area.width-52*d),y=row.area.y+std::min(64*d,std::max(0.0,row.area.height-48*d));
             HRGN button=CreateRectRgn(static_cast<int>(x),static_cast<int>(y),static_cast<int>(x+44*d),static_cast<int>(y+44*d));CombineRgn(toastInput,toastInput,button,RGN_DIFF);DeleteObject(button);
         }
-        if(toastSurface){SetWindowRgn(toastSurface,toastInput,TRUE);if(GetWindow(window,GW_CHILD)!=toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}else DeleteObject(toastInput);
+        if(toastSurface){SetWindowRgn(toastSurface,toastInput,TRUE);if(GetWindow(overlay,GW_CHILD)!=toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}else DeleteObject(toastInput);
         if(sourceSurface){
             HRGN input=CreateRectRgn(0,0,0,0);
             if(touchbackEnabled||(latest.supportsMeeting&&latest.meeting.enabled))for(const auto& row:rows){
@@ -514,20 +539,27 @@ struct PresentationControlsHost::Impl {
         // Reapplying identical HWND regions generates native hit-test/pointer
         // churn. Update only on real geometry/visibility changes.
         Clip(region);
+        SyncChrome();
+        const auto materialRect=[](const ControlRect& r){return RECT{static_cast<LONG>(std::floor(r.x)),static_cast<LONG>(std::floor(r.y)),static_cast<LONG>(std::ceil(r.x+r.width)),static_cast<LONG>(std::ceil(r.y+r.height))};};
+        const bool materialsVisible=IsWindowVisible(overlay)!=FALSE;
+        titleBackdrop.Update(window,overlay,materialRect(top),materialsVisible&&!controlling&&(chromeVisible||(until&&now<until+180)));
+        menuBackdrop.Update(window,overlay,materialRect(menuRect),materialsVisible&&meetingMenuOpen);
+        noticeBackdrop.Update(window,overlay,materialRect(PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty()||!controlNotice.empty())),materialsVisible&&toastVisible);
         const auto serialized=message.dump();if(serialized!=lastFrame&&webview){Post(message);lastFrame=serialized;}
     }
     void Resize(){
         RECT r{};GetClientRect(window,&r);
-        MoveWindow(video,0,0,r.right,r.bottom,TRUE);MoveWindow(overlay,0,0,r.right,r.bottom,TRUE);
-        if(sourceSurface)SetWindowPos(sourceSurface,overlay,0,0,r.right,r.bottom,SWP_NOACTIVATE);
+        MoveWindow(video,0,0,r.right,r.bottom,TRUE);SyncChrome();
+        if(sourceSurface)SetWindowPos(sourceSurface,dragSurface,0,0,r.right,r.bottom,SWP_NOACTIVATE);
         if(toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,r.right,r.bottom,SWP_NOACTIVATE);
         if(controller){controller->put_Bounds(r);controller->NotifyParentWindowPositionChanged();}
-        SetWindowPos(overlay,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         if(dragSurface){
             const unsigned dpi=GetDpiForWindow(window);
             const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
             const int menu=(captionMeeting||captionTouchback)?static_cast<int>(56*dpi/96):0;
             SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,std::max(0L,r.right-static_cast<LONG>(112*dpi/96)-edge-menu),
+                std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
+            if(chromeDragSurface)SetWindowPos(chromeDragSurface,HWND_TOP,edge+menu,edge,std::max(0L,r.right-static_cast<LONG>(112*dpi/96)-edge-menu),
                 std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
         }
         Refresh();
@@ -654,7 +686,7 @@ struct PresentationControlsHost::Impl {
     static bool Controlling(const ControlsFrame& state){return state.touchbackMasterEnabled&&std::any_of(state.regions.begin(),state.regions.end(),[](const auto& row){return row.touchbackState=="active"&&row.touchbackOptIn&&row.touchbackRequested;});}
     static double HeaderHeight(const ControlsFrame& state,unsigned dpi){return Controlling(state)?0:PairingStripHeightDip*dpi/96.0;}
     bool InputWindowActive()const{
-        const HWND hwnd=window.load();return hwnd&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&GetAncestor(GetForegroundWindow(),GA_ROOT)==hwnd;
+        const HWND hwnd=window.load();return hwnd&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==hwnd;
     }
     // Caller holds mutex. A resumed native window gets a fresh history fence;
     // timer refreshes while already active must not keep advancing that fence.
@@ -823,7 +855,7 @@ struct PresentationControlsHost::Impl {
             self->webcastCodeUntil=0;
             self->trustFingerprintUntil=GetTickCount64()+60000;self->Refresh();return self->trustFingerprintToast.Visible();
         }
-        if(m==WM_CLOSE&&main){self->Refresh();self->Hide();self->Refresh();return 0;}
+        if(m==WM_CLOSE&&(main||hwnd==self->overlay)){self->Refresh();self->Hide();self->Refresh();return 0;}
         if(m==WM_SYSCOMMAND&&main&&(w&0xFFF0)==SC_MINIMIZE){self->Refresh();self->SuppressCurrentAdmissions(OperatorVisibility::Minimized);}
         if(m==WM_COMMAND&&main){
             if(LOWORD(w)==PresentationExitCommand){self->Exit();return 0;}
@@ -847,7 +879,9 @@ struct PresentationControlsHost::Impl {
             }
             const unsigned dpi=GetDpiForWindow(hwnd);info->ptMinTrackSize={static_cast<LONG>(320*dpi/96),static_cast<LONG>(240*dpi/96)};return 0;
         }
-        if(hwnd==self->dragSurface){
+        if((hwnd==self->overlay||hwnd==self->chromeDragSurface)&&m==WM_MOUSEACTIVATE){SetForegroundWindow(self->window);return MA_NOACTIVATE;}
+        if(hwnd==self->overlay&&m==WM_PAINT){PAINTSTRUCT paint{};const auto dc=BeginPaint(hwnd,&paint);FillRect(dc,&paint.rcPaint,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));EndPaint(hwnd,&paint);return 0;}
+        if(hwnd==self->dragSurface||hwnd==self->chromeDragSurface){
             // This UI-thread child owns input even while the WebView is clipped
             // away or a GStreamer child owns the video area. Alpha is 1/255:
             // zero alpha would also remove this window from native hit testing.
@@ -894,7 +928,8 @@ struct PresentationControlsHost::Impl {
         }
         if(m==WM_DESTROY&&hwnd==self->window.load()){PostQuitMessage(0);return 0;}
         if(m==WM_SIZE&&hwnd==self->window.load()&&self->overlay){if(w!=SIZE_MINIMIZED)self->Resize();else self->Refresh();return 0;}
-        if(m==WM_MOVE&&self->controller)self->controller->NotifyParentWindowPositionChanged();
+        if(main&&m==WM_MOVE){self->SyncChrome();if(self->controller)self->controller->NotifyParentWindowPositionChanged();}
+        if(main&&m==WM_SHOWWINDOW&&!w&&self->overlay){ShowWindow(self->overlay,SW_HIDE);self->titleBackdrop.Hide();self->menuBackdrop.Hide();self->noticeBackdrop.Hide();}
         if(m==WM_DPICHANGED&&hwnd==self->window.load()){
             const auto* r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);self->Resize();return 0;
         }
@@ -1005,15 +1040,22 @@ struct PresentationControlsHost::Impl {
         HWND main=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast Reciever",(WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
             CW_USEDEFAULT,CW_USEDEFAULT,1296,759,nullptr,nullptr,wc.hInstance,this);window=main;
         video=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast native video",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
-        overlay=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast presentation controls",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        // A child WebView backdrop cannot sample the separate native video.
+        // An owned, non-activating chrome window lets DWM blur that live surface.
+        // The owner still controls visibility, focus, lifetime and client geometry.
+        overlay=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,wc.lpszClassName,L"NearHub Cast presentation controls",WS_POPUP|WS_CLIPCHILDREN,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        MARGINS glass{-1,-1,-1,-1};DwmExtendFrameIntoClientArea(overlay,&glass);
         sourceSurface=CreateWindowExW(WS_EX_LAYERED,gestureClass.lpszClassName,L"NearHub Cast presentation gestures",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
         if(sourceSurface){SetLayeredWindowAttributes(sourceSurface,0,1,LWA_ALPHA);SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);}
-        toastSurface=CreateWindowExW(WS_EX_LAYERED,toastClass.lpszClassName,L"NearHub Cast toast input",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
+        toastSurface=CreateWindowExW(WS_EX_LAYERED,toastClass.lpszClassName,L"NearHub Cast toast input",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,overlay,nullptr,wc.hInstance,this);
         if(toastSurface){SetLayeredWindowAttributes(toastSurface,0,1,LWA_ALPHA);SetWindowRgn(toastSurface,CreateRectRgn(0,0,0,0),TRUE);}
         dragSurface=CreateWindowExW(WS_EX_LAYERED,dragClass.lpszClassName,L"",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,
             0,0,0,0,main,nullptr,wc.hInstance,this);
+        chromeDragSurface=CreateWindowExW(WS_EX_LAYERED,dragClass.lpszClassName,L"NearHub Cast visible caption",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,
+            0,0,0,0,overlay,nullptr,wc.hInstance,this);
+        if(chromeDragSurface)SetLayeredWindowAttributes(chromeDragSurface,0,1,LWA_ALPHA);
         const bool inputReady=dragSurface&&SetLayeredWindowAttributes(dragSurface,0,1,LWA_ALPHA);
-        if(!main||!video.load()||!overlay||!inputReady||!toastSurface){const auto reason="Presentation window creation failed: "+std::to_string(GetLastError());Fail(reason.c_str());if(main)DestroyWindow(main);CoUninitialize();return;}
+        if(!main||!video.load()||!overlay||!inputReady||!chromeDragSurface||!toastSurface){const auto reason="Presentation window creation failed: "+std::to_string(GetLastError());Fail(reason.c_str());if(main)DestroyWindow(main);CoUninitialize();return;}
         // CreateWindow adds WS_CAPTION to a non-popup overlapped window even
         // when omitted from the requested style. Remove that actual style too.
         SetWindowLongPtrW(main,GWL_STYLE,GetWindowLongPtrW(main,GWL_STYLE)&~WS_CAPTION);
@@ -1095,10 +1137,11 @@ struct PresentationControlsHost::Impl {
         if(!interactionClosed)SetTimer(main,1,50,nullptr);
         MSG m{};while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
         gestureHalo.Stop();passwordToast.Stop();webcastCodeToast.Stop();trustFingerprintToast.Stop();
+        titleBackdrop.Stop();menuBackdrop.Stop();noticeBackdrop.Stop();
         if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
         if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
         if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;toastSurface=nullptr;
-        if(loader)FreeLibrary(loader);loader=nullptr;window=nullptr;video=nullptr;overlay=nullptr;dragSurface=nullptr;CoUninitialize();
+        if(loader)FreeLibrary(loader);loader=nullptr;window=nullptr;video=nullptr;overlay=nullptr;dragSurface=nullptr;chromeDragSurface=nullptr;CoUninitialize();
     }
 };
 PresentationControlsHost::PresentationControlsHost():impl_(std::make_unique<Impl>()){}

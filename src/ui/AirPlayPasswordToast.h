@@ -19,6 +19,7 @@ private:
     bool Paint();
     void Scroll(int rows);
     HWND window_=nullptr;
+    ULONG_PTR graphicsToken_=0;
     unsigned dpi_=96;
     int offset_=0,visibleEntries_=1;
     std::vector<PairingCodeEntry> passwords_;

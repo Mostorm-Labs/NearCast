@@ -18,15 +18,32 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 #include "native_touch_injector.h"
+#include "presentation_controls_native_fixture.h"
 
 using Microsoft::WRL::ComPtr;using Microsoft::WRL::Callback;
 using namespace nearcast::ui;
 namespace {
 void check(bool b,const char* m){if(!b)throw std::runtime_error(m);}
+void saveOwnedPreview(HWND window,const wchar_t* path){
+    RECT rect{};GetClientRect(window,&rect);POINT origin{};ClientToScreen(window,&origin);
+    const auto screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);const auto bitmap=CreateCompatibleBitmap(screen,rect.right,rect.bottom);const auto old=SelectObject(dc,bitmap);
+    check(BitBlt(dc,0,0,rect.right,rect.bottom,screen,origin.x,origin.y,SRCCOPY|CAPTUREBLT),"capture owned material preview");
+    ULONG_PTR token=0;Gdiplus::GdiplusStartupInput input;check(Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok,"preview encoder startup");
+    {
+        UINT count=0,bytes=0;Gdiplus::GetImageEncodersSize(&count,&bytes);std::vector<BYTE> storage(bytes);auto* encoders=reinterpret_cast<Gdiplus::ImageCodecInfo*>(storage.data());Gdiplus::GetImageEncoders(count,bytes,encoders);
+        CLSID png{};bool found=false;for(UINT i=0;i<count;++i)if(std::wstring(encoders[i].MimeType)==L"image/png"){png=encoders[i].Clsid;found=true;break;}
+        check(found,"preview PNG encoder");Gdiplus::Bitmap image(bitmap,nullptr);check(image.Save(path,&png)==Gdiplus::Ok,"material preview saved");
+    }
+    Gdiplus::GdiplusShutdown(token);SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);
+}
+HWND controlsWindow(HWND owner){
+    return nearcast::test::PresentationControlsWindow(owner);
+}
 bool isAbove(HWND first,HWND second){
     for(HWND window=first;window;window=GetWindow(window,GW_HWNDNEXT))if(window==second)return true;
     return false;
@@ -70,6 +87,8 @@ void activateOwnedFixture(HWND window){
     // fixture's current caption. Never send clicks to an unrelated window.
     struct RestoreCursor {POINT point{};RestoreCursor(){GetCursorPos(&point);}~RestoreCursor(){SetCursorPos(point.x,point.y);}} restore;
     const auto d=GetDpiForWindow(window)/96.0;POINT point{static_cast<LONG>(180*d),static_cast<LONG>(24*d)};ClientToScreen(window,&point);
+    if(GetAncestor(WindowFromPoint(point),GA_ROOT)!=window){const auto hit=WindowFromPoint(point);wchar_t name[96]{};GetClassNameW(hit,name,96);
+        std::cout<<"activation diagnostic: hit="<<utf8(name)<<" topmost="<<((GetWindowLongPtrW(GetAncestor(hit,GA_ROOT),GWL_EXSTYLE)&WS_EX_TOPMOST)!=0)<<std::endl;}
     check(GetAncestor(WindowFromPoint(point),GA_ROOT)==window,"foreground activation point belongs only to the owned fixture");
     check(SetCursorPos(point.x,point.y),"place cursor over owned fixture caption");
     INPUT events[2]{};events[0].type=events[1].type=INPUT_MOUSE;events[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;events[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
@@ -550,7 +569,7 @@ constexpr UINT dragTraceBarrier=WM_APP+816;
 struct NativeDragTrace;
 std::atomic<NativeDragTrace*> nativeDragTrace{nullptr};
 struct NativeDragTrace {
-    HWND input=nullptr,parent=nullptr;WNDPROC inputProcedure=nullptr,parentProcedure=nullptr;HHOOK hook=nullptr;
+    HWND input=nullptr,visibleInput=nullptr,parent=nullptr;WNDPROC inputProcedure=nullptr,visibleInputProcedure=nullptr,parentProcedure=nullptr;HHOOK hook=nullptr;
     std::mutex mutex;std::vector<std::string> messages;
     std::atomic<bool> barrierReached{false},barrierReleased{false};
     std::atomic<unsigned> downs{0},updates{0},ups{0};
@@ -561,7 +580,7 @@ LRESULT CALLBACK traceNativeDragQueue(int code,WPARAM w,LPARAM l){
     auto* trace=nativeDragTrace.load();
     if(code==HC_ACTION&&w==PM_REMOVE&&trace){
         const auto& message=*reinterpret_cast<const MSG*>(l);
-        if((message.hwnd==trace->parent||IsChild(trace->parent,message.hwnd))&&
+        if(GetAncestor(message.hwnd,GA_ROOTOWNER)==trace->parent&&
             (message.message==WM_POINTERDOWN||message.message==WM_POINTERUPDATE||message.message==WM_POINTERUP||message.message==WM_POINTERCAPTURECHANGED)){
             POINTER_INFO info{};const bool known=GetPointerInfo(GET_POINTERID_WPARAM(message.wParam),&info);const auto error=known?0:GetLastError();
             wchar_t name[128]{};GetClassNameW(message.hwnd,name,128);
@@ -588,8 +607,8 @@ LRESULT CALLBACK traceNativeDrag(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         while(!trace.barrierReleased&&GetTickCount64()<limit)Sleep(1);
         return 0;
     }
-    const auto result=CallWindowProcW(hwnd==trace.input?trace.inputProcedure:trace.parentProcedure,hwnd,message,w,l);
-    if(hwnd==trace.input){if(message==WM_POINTERDOWN)++trace.downs;else if(message==WM_POINTERUPDATE)++trace.updates;else if(message==WM_POINTERUP)++trace.ups;}
+    const auto result=CallWindowProcW(hwnd==trace.input?trace.inputProcedure:hwnd==trace.visibleInput?trace.visibleInputProcedure:trace.parentProcedure,hwnd,message,w,l);
+    if(hwnd==trace.input||hwnd==trace.visibleInput){if(message==WM_POINTERDOWN)++trace.downs;else if(message==WM_POINTERUPDATE)++trace.updates;else if(message==WM_POINTERUP)++trace.ups;}
     return result;
 }
 void captionDragHost(){
@@ -604,6 +623,10 @@ void captionDragHost(){
     trace.input=input;trace.parent=parent;trace.inputProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(input,GWLP_WNDPROC));trace.parentProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(parent,GWLP_WNDPROC));
     SetPropW(input,dragTraceProperty,&trace);SetPropW(parent,dragTraceProperty,&trace);
     SetWindowLongPtrW(input,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(traceNativeDrag));SetWindowLongPtrW(parent,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(traceNativeDrag));
+    trace.visibleInput=FindWindowExW(controlsWindow(parent),nullptr,L"NearCastPresentationDragSurface",nullptr);
+    check(trace.visibleInput!=nullptr,"visible title has a native caption input above its compositor material");
+    trace.visibleInputProcedure=reinterpret_cast<WNDPROC>(GetWindowLongPtrW(trace.visibleInput,GWLP_WNDPROC));
+    SetPropW(trace.visibleInput,dragTraceProperty,&trace);SetWindowLongPtrW(trace.visibleInput,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(traceNativeDrag));
     nativeDragTrace=&trace;trace.hook=SetWindowsHookExW(WH_GETMESSAGE,traceNativeDragQueue,nullptr,GetWindowThreadProcessId(parent,nullptr));check(trace.hook!=nullptr,"owned caption thread input observer installed");
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
     RuntimeConfig bootstrap;std::filesystem::path root(NEARCAST_UNIFIED_GST_ROOT);
@@ -624,21 +647,22 @@ void captionDragHost(){
     ControlsFrame frame;frame.pairing={{"WebCast","TEST",""}};host.Update(frame);
     check(host.RaiseWindow(),"isolated drag fixture raised");
     SetWindowPos(video,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
+    const HWND overlay=controlsWindow(parent);
     // Both z-order updates belong to the UI thread; do not assert the midpoint
     // observed by this test thread between its two native calls.
-    const HWND toastInput=FindWindowExW(parent,nullptr,L"NearCastPresentationToastInput",nullptr);
+    const HWND toastInput=FindWindowExW(overlay,nullptr,L"NearCastPresentationToastInput",nullptr);
     check(toastInput!=nullptr,"caption fixture includes the existing transparent notice input layer");
-    wait([&]{const auto top=GetWindow(parent,GW_CHILD);return (top==input||(top==toastInput&&GetWindow(toastInput,GW_HWNDNEXT)==input))&&GetWindow(overlay,GW_HWNDPREV)==input;},
+    wait([&]{return GetWindow(parent,GW_CHILD)==input&&GetWindow(overlay,GW_OWNER)==parent;},
         "media child reorder restores caption and WebView above native video");
     const auto inputOwner=[&](POINT point){
         const auto hit=WindowFromPoint(point);wchar_t name[128]{};GetClassNameW(hit,name,128);
-        if(hit!=input){
+        const bool caption=hit==input||hit==FindWindowExW(overlay,nullptr,L"NearCastPresentationDragSurface",nullptr);
+        if(!caption){
             RECT bounds{};GetWindowRect(input,&bounds);
             std::cout<<"caption input diagnostic: foregroundFixture="<<(GetForegroundWindow()==parent)
                 <<" hitInput="<<(hit==input)<<" hitClass="<<utf8(name)<<" bounds="<<bounds.left<<','<<bounds.top<<','<<bounds.right<<','<<bounds.bottom<<std::endl;
         }
-        return hit==input;
+        return caption;
     };
     const auto drag=[&](const char* label,bool faded=false){
         const auto scale=GetDpiForWindow(parent)/96.0;
@@ -852,11 +876,11 @@ void authPromptHost(){
             "AirPlay island is anchored to the screen work-area top center in every window state");
         check(height==MulDiv(PairingStripHeightDip,GetDpiForWindow(parent),96),"screen island retains the top-bar height at actual DPI");
         const auto shape=CreateRectRgn(0,0,0,0);const auto regionType=GetWindowRgn(prompt(),shape);
-        const bool notch=regionType!=ERROR&&!PtInRegion(shape,1,1)&&!PtInRegion(shape,width-2,1)&&
+        const bool notch=regionType!=ERROR&&!PtInRegion(shape,0,2)&&!PtInRegion(shape,width-1,2)&&
             PtInRegion(shape,width/2,1)&&!PtInRegion(shape,1,height/2)&&
-            PtInRegion(shape,MulDiv(18,GetDpiForWindow(parent),96),height/2)&&
+            PtInRegion(shape,MulDiv(8,GetDpiForWindow(parent),96),height/2)&&
             !PtInRegion(shape,1,height-2)&&PtInRegion(shape,width/2,height-2);
-        DeleteObject(shape);check(notch,"screen island has concave waterdrop shoulders and convex lower corners without a backing rectangle");
+        DeleteObject(shape);check(notch,"screen strip has compact shoulders and smooth lower corners without a backing rectangle");
     };
     checkIsland();
     check(!host.WindowState().visible&&GetForegroundWindow()!=toast,"auth prompt neither opens the media window nor takes keyboard focus");
@@ -883,7 +907,7 @@ void authPromptHost(){
     nearcast::presentation::PresentationControlTarget a{{"auth-test",1},0,1,1};
     frame.regions={{a,{0,0,0,1280,720},false,false}};host.Update(frame);
     wait([&]{return host.WindowState().visible;},"actual media admission opens the main window");
-    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
+    const HWND overlay=controlsWindow(parent);
     const HRGN authRegion=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,authRegion);
     RECT authClient{};GetClientRect(parent,&authClient);
     check(!host.ControlsVisible(),"consumed authentication cannot reveal WebCast on admission");DeleteObject(authRegion);
@@ -896,6 +920,10 @@ void authPromptHost(){
     // Activation changes foreground before its queued caption click is handled.
     // Observe that activity first, then wait for its lease to expire.
     wait([&]{return host.ControlsVisible();},"owned activation input is processed before observing idle chrome");
+    RECT idleBounds{};GetWindowRect(parent,&idleBounds);
+    // This phase tests an idle foreground window. Keep ambient operator mouse
+    // input outside it, while the independent desktop prompt stays onscreen.
+    SetWindowPos(parent,nullptr,-32000,-32000,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     wait([&]{return !host.ControlsVisible();},"ordinary raise lease expires before the foreground password request");
     const auto authStarted=GetTickCount64();
     frame.airplayPasswords={{"AirPlay #2","5678",""}};frame.incomingRequests={"candidate2:challenge2"};host.Update(frame);
@@ -908,6 +936,7 @@ void authPromptHost(){
     const auto authElapsed=GetTickCount64()-authStarted;
     std::cout<<"AirPlay foreground popup request-to-expiry interval="<<authElapsed<<"ms"<<std::endl;
     check(authElapsed>=7900&&authElapsed<10000,"foreground password popup expires at about eight seconds without indefinite holds");
+    SetWindowPos(parent,nullptr,idleBounds.left,idleBounds.top,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
     struct ForegroundFixture {
         HWND window=CreateWindowExW(0,L"STATIC",L"NearCast synthetic foreground fixture",WS_OVERLAPPEDWINDOW,
             80,80,420,240,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -988,9 +1017,11 @@ void embeddedHost(bool windowClose){
     const auto aHit=center(rows[0].toolbar),bHit=center(rows[1].toolbar);
     const auto aTouch=center(rows[0].area),bTouch=center(rows[1].area);
     const auto bannerHit=center(PairingBannerRect(input.pairing.size(),client.right,client.bottom,dpi));
-    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
+    const HWND overlay=controlsWindow(parent);
     check(overlay!=nullptr,"one shared native controls surface exists");
-    const HWND chrome=GetWindow(overlay,GW_CHILD);
+    HWND chrome=GetWindow(overlay,GW_CHILD);
+    while(chrome){wchar_t name[96]{};GetClassNameW(chrome,name,96);const std::wstring type(name);
+        if(type!=L"NearCastPresentationDragSurface"&&type!=L"NearCastPresentationToastInput")break;chrome=GetWindow(chrome,GW_HWNDNEXT);}
     check(chrome&&(GetWindowLongPtrW(chrome,GWL_STYLE)&WS_VISIBLE),"production host must explicitly make its WebView controller visible");
     const auto hasPoint=[&](int x,int y){HRGN r=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,r);const bool inside=PtInRegion(r,x,y);DeleteObject(r);return inside;};
     waiting.waitingShares={"native-peer-1"};host.Update(waiting);
@@ -1063,7 +1094,7 @@ void embeddedHost(bool windowClose){
 void compactControlsHost(){
     PresentationControlsHost host;check(host.Start(false),"compact native controls fixture starts");
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
-    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
+    const HWND overlay=controlsWindow(parent);
     check(overlay!=nullptr,"compact fixture has the real native WebView surface");
     RECT client{};GetClientRect(parent,&client);const auto dpi=GetDpiForWindow(parent);
     nearcast::presentation::PresentationControlTarget a{{"compact-main",1},0,1,1},b{{"compact-upper",1},1,2,1},c{{"compact-lower",1},2,3,1};
@@ -1177,7 +1208,7 @@ void meetingHost(){
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     frame.regions.push_back({{{"notice-hid",1},2,10,3},{2,0,0,1280,720,false},false,false,false,"hid",3});
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
-    const HWND overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
+    const HWND overlay=controlsWindow(parent);
     const auto noticeBounds=PresentationViewToastRect(client.right,client.bottom,GetDpiForWindow(parent),true);
     wait([&]{HRGN region=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,region);const bool hit=PtInRegion(region,static_cast<int>(noticeBounds.x+4),static_cast<int>(noticeBounds.y+4));DeleteObject(region);return hit;},"hidden native admission expands the real WebView clip to the notice bounds");
     check(host.TakeCommands().empty(),"admission notification never changes primary, audio, admission or settings");
@@ -1223,7 +1254,7 @@ void touchbackModeHost(){
     PresentationControlsHost host;check(host.Start(false),"touchback native fixture starts");
     const auto parent=GetParent(reinterpret_cast<HWND>(host.VideoWindowHandle()));
     const auto source=FindWindowExW(parent,nullptr,L"NearCastPresentationGestureSurface",nullptr);
-    const auto overlay=FindWindowExW(parent,nullptr,L"NearCastUnifiedPresentationHost",L"NearHub Cast presentation controls");
+    const auto overlay=controlsWindow(parent);
     // Production child class is shared with the caption; locate by position if needed.
     check(parent&&overlay&&source,"owned native fixture surfaces exist");
     SetWindowPos(parent,nullptr,100,100,1000,700,SWP_NOZORDER|SWP_NOACTIVATE);
@@ -1396,9 +1427,19 @@ void nativeChromeMaterial(){
     check(GetAncestor(WindowFromPoint(body),GA_ROOT)==toast,"capture body belongs to the owned popup");
     check(GetAncestor(WindowFromPoint({bounds.left+1,bounds.top+height/2}),GA_ROOT)==backing,"capture shoulders contain only the synthetic backdrop");
     const auto screen=GetDC(nullptr);DwmFlush();
+    HDC edgeCapture=CreateCompatibleDC(screen);HBITMAP edgeBitmap=CreateCompatibleBitmap(screen,width,height);
+    const auto edgeSelected=SelectObject(edgeCapture,edgeBitmap);
+    check(BitBlt(edgeCapture,0,0,width,height,screen,bounds.left,bounds.top,SRCCOPY|CAPTUREBLT),"capture owned popup edges once");
+    std::set<COLORREF> edgeColors;
+    for(int y=1;y<height;++y)for(int x=0;x<std::min(44,width/8);++x)
+        edgeColors.insert(GetPixel(edgeCapture,x,y));
+    SelectObject(edgeCapture,edgeSelected);DeleteObject(edgeBitmap);DeleteDC(edgeCapture);
+    check(edgeColors.size()>=6,"curved popup edges have fractional coverage rather than binary GDI steps");
+    check(GetAncestor(WindowFromPoint({bounds.left+MulDiv(8,GetDpiForWindow(toast),96),bounds.top+height/2}),GA_ROOT)==toast,
+        "compact shoulders retain the existing outer width without the old deep inset");
     auto bodyColor=GetPixel(screen,body.x,body.y);
-    check(std::abs(int(GetRValue(bodyColor))-20)<=5&&std::abs(int(GetGValue(bodyColor))-30)<=5&&std::abs(int(GetBValue(bodyColor))-40)<=5,
-        "native 80 percent black plate blends over the known background");
+    check(std::abs(int(GetRValue(bodyColor))-45)<=5&&std::abs(int(GetGValue(bodyColor))-68)<=5&&std::abs(int(GetBValue(bodyColor))-90)<=5,
+        "screen-top strip uses the Figma title tint, preserving 45 percent of the blurred background");
     const bool nativeBlur=TryEnableNativeChromeBackdrop(toast);
     const auto background=GetDC(backing);
     for(int x=0;x<area.right-area.left;x+=4){
@@ -1425,12 +1466,88 @@ void nativeChromeMaterial(){
     }
     Gdiplus::GdiplusShutdown(token);SelectObject(capture,selected);DeleteObject(bitmap);DeleteDC(capture);ReleaseDC(nullptr,screen);
     popup.Stop();DestroyWindow(backing);UnregisterClassW(wc.lpszClassName,wc.hInstance);DeleteObject(brush);SetThreadDpiAwarenessContext(previousDpi);
-    std::cout<<"Native material: black 80 percent plate, white 20 percent outline, opaque text and compositor blur="<<nativeBlur<<" passed\n";
+    std::cout<<"Native material: compact smooth edges, black 55 percent title, opaque text and compositor blur="<<nativeBlur<<" passed\n";
+}
+void nativeVideoChromeMaterial(){
+    std::cout<<"native backdrop: starting owned host"<<std::endl;
+    const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    PresentationControlsHost host;check(host.Start(),host.Error().c_str());
+    const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle());const auto parent=GetParent(video);
+    std::cout<<"native backdrop: positioning owned host"<<std::endl;
+    SetWindowPos(parent,HWND_TOPMOST,100,100,1000,700,SWP_NOACTIVATE);
+    ControlsFrame frame;frame.supportsMeeting=true;frame.pairing={{"Synthetic WebCast","TEST",""}};host.Update(frame);
+    frame.regions={{{{"native-pattern",1},0,1,1},{0,0,0,1280,720},false,false}};host.Update(frame);
+    check(host.RaiseWindow(),"owned native-video material fixture raised");
+    SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    RECT client{};GetClientRect(video,&client);
+    // Paint the UI-owned native video HWND itself. A test-thread child here
+    // would make cross-thread DestroyWindow wait on the unwinding test thread.
+    const auto pattern=video;UpdateWindow(pattern);
+    std::cout<<"native backdrop: painting pattern"<<std::endl;
+    const auto paint=[&](bool warm,int pitch=4){
+        const auto dc=GetDC(pattern);
+        for(int x=0;x<client.right;x+=pitch){const bool alternate=x%(pitch*2)==0;const auto brush=CreateSolidBrush(warm?(alternate?RGB(240,180,20):RGB(240,100,20)):(alternate?RGB(240,240,240):RGB(20,80,200)));
+            RECT stripe{x,0,x+pitch,client.bottom};FillRect(dc,&stripe,brush);DeleteObject(brush);}
+        ReleaseDC(pattern,dc);DwmFlush();
+    };
+    struct Sample {int low=255,high=0;double red=0,blue=0;};
+    const auto sample=[&](int y,int left=128,int width=160){
+        POINT location{0,0};ClientToScreen(parent,&location);
+        const auto screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);const auto bitmap=CreateCompatibleBitmap(screen,width,1);const auto old=SelectObject(dc,bitmap);
+        check(GetAncestor(WindowFromPoint({location.x+left+width/2,location.y+y}),GA_ROOTOWNER)==parent,"sample belongs to this owned video/chrome fixture");
+        check(BitBlt(dc,0,0,width,1,screen,location.x+left,location.y+y,SRCCOPY|CAPTUREBLT),"capture owned native material scanline");
+        Sample result;for(int x=0;x<width;++x){const auto pixel=GetPixel(dc,x,0);const int red=GetRValue(pixel);result.low=std::min(result.low,red);result.high=std::max(result.high,red);result.red+=red/double(width);result.blue+=GetBValue(pixel)/double(width);}
+        SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);return result;
+    };
+    paint(false);const auto raw=sample(120);
+    std::cout<<"native backdrop raw: "<<raw.low<<','<<raw.high<<" mean="<<raw.red<<','<<raw.blue<<std::endl;
+    const auto chrome=controlsWindow(parent);const auto chromeRegion=CreateRectRgn(0,0,0,0);GetWindowRgn(chrome,chromeRegion);RECT chromeBox{};GetRgnBox(chromeRegion,&chromeBox);DeleteObject(chromeRegion);
+    std::cout<<"native backdrop region="<<chromeBox.left<<','<<chromeBox.top<<','<<chromeBox.right<<','<<chromeBox.bottom<<std::endl;
+    check(raw.high-raw.low>150,"raw native video retains its sharp high contrast pattern");
+    std::cout<<"native backdrop: measuring glass"<<std::endl;
+    const int headerY=MulDiv(28,GetDpiForWindow(parent),96);
+    Sample cool;
+    try {wait([&]{cool=sample(headerY);return cool.high-cool.low<=8&&cool.red>40&&cool.red<80;},
+        "title glass actually blurs the separate native video surface",3000);}
+    catch(...){std::cout<<"native backdrop title: "<<cool.low<<','<<cool.high<<" mean="<<cool.red<<','<<cool.blue<<std::endl;throw;}
+    paint(true);Sample warm;
+    wait([&]{warm=sample(headerY);return warm.red>cool.red+30&&warm.blue<cool.blue-40;},
+        "title backdrop follows live native-video updates without capturing a stale image",2000);
+    check(host.ControlsVisible(),"material sampling does not change the existing title lease");
+    const auto materials=[&]{
+        struct Search {HWND owner;std::vector<RECT> rects;} search{parent};
+        EnumThreadWindows(GetWindowThreadProcessId(parent,nullptr),+[](HWND candidate,LPARAM value)->BOOL{
+            auto& search=*reinterpret_cast<Search*>(value);wchar_t name[96]{};GetClassNameW(candidate,name,96);
+            if(GetWindow(candidate,GW_OWNER)==search.owner&&IsWindowVisible(candidate)&&std::wstring(name)==L"NearCastChromeMaterialBackdrop"){
+                RECT rect{};GetWindowRect(candidate,&rect);POINT origin{};ClientToScreen(search.owner,&origin);OffsetRect(&rect,-origin.x,-origin.y);search.rects.push_back(rect);}
+            return TRUE;
+        },reinterpret_cast<LPARAM>(&search));return search.rects;
+    };
+    struct RestoreCursor {POINT point{};RestoreCursor(){GetCursorPos(&point);}~RestoreCursor(){SetCursorPos(point.x,point.y);}} cursor;
+    POINT settings{MulDiv(28,GetDpiForWindow(parent),96),headerY};ClientToScreen(parent,&settings);
+    check(GetAncestor(WindowFromPoint(settings),GA_ROOTOWNER)==parent,"settings click belongs only to this fixture");SetCursorPos(settings.x,settings.y);
+    INPUT clicks[2]{};clicks[0].type=clicks[1].type=INPUT_MOUSE;clicks[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;clicks[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+    check(SendInput(2,clicks,sizeof(INPUT))==2,"open the actual WebView settings button");
+    RECT menu{};wait([&]{for(const auto& rect:materials())if(rect.top>headerY&&rect.top<client.bottom/2){menu=rect;return true;}return false;},"settings creates its own bounded native backdrop");
+    paint(false);Sample panel;
+    // The right gutter contains Chromium's opaque scrollbar. Sample the left
+    // padding instead, away from both controls and the rounded edge.
+    try {wait([&]{panel=sample((menu.top+menu.bottom)/2,menu.left+2,8);return panel.high-panel.low<=8&&panel.red>15&&panel.red<38;},"settings material blurs native video at the 80 percent floating-panel tint",3000);}
+    catch(...){std::cout<<"settings material: "<<panel.low<<','<<panel.high<<" mean="<<panel.red<<','<<panel.blue<<std::endl;saveOwnedPreview(parent,L"figma-native-video-chrome-failure.png");throw;}
+    frame.meetingView=nearcast::presentation::MeetingView::Sidebar;host.Update(frame);RECT notice{};
+    wait([&]{for(const auto& rect:materials())if(rect.top>client.bottom/2){notice=rect;return true;}return false;},"layout toast creates a separate bounded native backdrop");
+    wait([&]{panel=sample((notice.top+notice.bottom)/2,notice.left+12,8);return panel.high-panel.low<=8&&panel.red>15&&panel.red<38;},"toast material actually blurs the underlying native video");
+    paint(false,64);DwmFlush();Sleep(100);saveOwnedPreview(parent,L"figma-native-video-chrome-preview.png");
+    ShowWindow(parent,SW_MINIMIZE);SendMessageW(parent,WM_TIMER,1,0);
+    check(materials().empty(),"minimizing hides all material backdrops");
+    host.Stop();SetThreadDpiAwarenessContext(previousDpi);
+    std::cout<<"Native video: sharp picture, live blurred title tint and minimized/closed chrome cleanup passed\n";
 }
 int main(int argc,char** argv){try{
     const std::string mode=argc>1?argv[1]:"";
     if(mode=="--dump-page"&&argc==3){std::ofstream output(argv[2],std::ios::binary);output<<utf8(PresentationControlsPage());check(output.good(),"export product page for headless DOM regression");return 0;}
     if(mode=="--material-only"){nativeChromeMaterial();return 0;}
+    if(mode=="--native-backdrop-only"){nativeVideoChromeMaterial();return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--auth-only"){authPromptHost();return 0;}

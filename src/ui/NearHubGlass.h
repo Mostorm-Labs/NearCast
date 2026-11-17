@@ -7,6 +7,7 @@ namespace nearcast::ui {
 // Receiver chrome material: Launcher Figma VyCrgYgQadCLdj5nSjt0mJ,
 // 6790:1557 (title), 6790:1561 (button), 6790:1575 (floating panel).
 inline constexpr unsigned char ChromeOverlayAlpha=204; // Black at 80%.
+inline constexpr unsigned char ChromeTitleAlpha=140;   // Black at 55%.
 inline constexpr unsigned char ChromeStrokeAlpha=51;   // White at 20%.
 inline const wchar_t* NearHubGlassStyles(){return LR"css(
 :root{--ds-base:#0c1016;--ds-surface-1:#ffffff08;--ds-surface-2:#ffffff12;--ds-surface-3:rgba(18,21,27,.86);--ds-primary:#439bfc;--ds-primary-glass:#429bfc26;--ds-glass:#ffffff1a;--ds-glass-medium:#ffffff33;--ds-content-primary:#fff;--ds-content-secondary:#ffffffb2;--ds-content-tertiary:#94a3b8;--ds-status-error:#f44336;--ds-panel-radius:20px;--ds-card-radius:40px;--ds-panel-blur:20px;--ds-panel-border:1px solid var(--ds-glass)}

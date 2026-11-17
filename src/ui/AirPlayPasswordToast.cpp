@@ -2,6 +2,7 @@
 #include "ui/ChromeMaterialSurface.h"
 #include "ui/NearHubGlass.h"
 #include "ui/NativeChromeBackdrop.h"
+#include "ui/SelfCaptureGuard.h"
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
@@ -85,6 +86,7 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
         window_=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_LAYERED,wc.lpszClassName,
             fingerprint_?L"NearHub Cast device fingerprint":webcast_?L"NearHub Cast WebCast code":L"NearHub Cast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
         if(!window_)return;
+        if(!InitializeSelfCaptureGuard(window_)){DestroyWindow(window_);window_=nullptr;return;}
         TryEnableNativeChromeBackdrop(window_);
         // Per-pixel title material: only the black plate is 55% opaque. Text remains
         // fully legible; the window does not dim all of its content uniformly.

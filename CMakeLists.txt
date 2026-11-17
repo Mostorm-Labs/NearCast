@@ -1912,10 +1912,24 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME PresentationNativeBackdropTest COMMAND PresentationControlsWebViewTest --native-backdrop-only)
     add_test(NAME PresentationControlsPageTest COMMAND PresentationControlsWebViewTest --page-only)
     add_test(NAME PresentationSourceControlsTest COMMAND PresentationControlsWebViewTest --compact-only)
-    set_tests_properties(PresentationControlsWebViewTest PresentationChromeMaterialTest PresentationNativeBackdropTest PresentationControlsPageTest PresentationSourceControlsTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+    add_test(NAME PresentationSourceMaterialTest COMMAND PresentationControlsWebViewTest --source-material-only)
+    add_test(NAME PresentationSourceD3DMaterialTest COMMAND PresentationControlsWebViewTest --source-d3d-material-only)
+    add_test(NAME PresentationSourceH264MaterialTest COMMAND PresentationControlsWebViewTest --source-h264-material-only)
+    # C++/WinRT uses C++20; keep the existing UI fixtures' C++17 UTF-8 contract.
+    add_executable(PresentationCaptureGuardTest tests/presentation_capture_guard_test.cpp resources/presentation-dpi.manifest)
+    target_compile_features(PresentationCaptureGuardTest PRIVATE cxx_std_20)
+    target_link_libraries(PresentationCaptureGuardTest PRIVATE nearcast_presentation_controls_win windowsapp d3d11 dxgi)
+    add_custom_command(TARGET PresentationCaptureGuardTest POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nearcast_controls_webview_loader}" "$<TARGET_FILE_DIR:PresentationCaptureGuardTest>/WebView2Loader.dll")
+    add_test(NAME PresentationSelfCaptureGuardTest COMMAND PresentationCaptureGuardTest --guard)
+    add_test(NAME PresentationSelfCaptureDefaultTest COMMAND PresentationCaptureGuardTest)
+    set_tests_properties(PresentationControlsWebViewTest PresentationChromeMaterialTest PresentationNativeBackdropTest PresentationControlsPageTest PresentationSourceControlsTest PresentationSourceMaterialTest PresentationSourceD3DMaterialTest PresentationSourceH264MaterialTest PresentationSelfCaptureGuardTest PresentationSelfCaptureDefaultTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME PresentationCaptionDragTest COMMAND PresentationControlsWebViewTest --drag-only)
     add_test(NAME PresentationTouchbackModeTest COMMAND PresentationControlsWebViewTest --touchback-only)
+    add_test(NAME PresentationSelfCaptureInputTest COMMAND PresentationControlsWebViewTest --touchback-only)
+    set_tests_properties(PresentationSelfCaptureInputTest PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR};NEARCAST_SELF_CAPTURE_GUARD=set:1")
     set_tests_properties(PresentationTouchbackModeTest PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     set_tests_properties(PresentationCaptionDragTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE

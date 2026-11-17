@@ -1,4 +1,5 @@
 #include "ui/TouchMouseHalo.h"
+#include "ui/SelfCaptureGuard.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
@@ -25,6 +26,7 @@ void TouchMouseHalo::Update(HWND presentation,const std::optional<TouchMouseFeed
         if(!atom&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return;
         window_=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,L"NearCastTouchMouseHalo",L"",WS_POPUP,0,0,0,0,presentation,nullptr,GetModuleHandleW(nullptr),nullptr);
         if(!window_)return;
+        if(!InitializeSelfCaptureGuard(window_)){DestroyWindow(window_);window_=nullptr;return;}
     }
     const double scale=GetDpiForWindow(presentation)/96.0;
     const int size=static_cast<int>(std::ceil(96*scale));

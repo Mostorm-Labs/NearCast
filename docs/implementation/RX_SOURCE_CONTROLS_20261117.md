@@ -1,5 +1,8 @@
 # 每路反控、声音和断开按钮
 
+同机整屏投屏的按钮发白调查和工程防回采选项，见
+[RX 同机防回采记录](RX_SELF_CAPTURE_GUARD_20261118.md)。
+
 设计源：[Launcher 6703:1998](https://www.figma.com/design/VyCrgYgQadCLdj5nSjt0mJ/Launcher?node-id=6703-1998)。
 采用更新后的关闭态 `6703:2056` 和生效态 `6808:1683`；图稿中两行用来展示
 状态，产品中每路只显示一组三个按钮。

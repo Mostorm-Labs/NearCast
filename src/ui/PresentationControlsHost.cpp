@@ -1,5 +1,6 @@
 #include "ui/PresentationControlsHost.h"
 #include "ui/PresentationControlsPage.h"
+#include "ui/SelfCaptureGuard.h"
 #include "ui/AirPlayPasswordToast.h"
 #include "ui/TouchMouseHalo.h"
 #include "ui/NativeChromeBackdrop.h"
@@ -1076,6 +1077,9 @@ struct PresentationControlsHost::Impl {
         const DWMNCRENDERINGPOLICY policy=DWMNCRP_DISABLED;
         DwmSetWindowAttribute(main,DWMWA_NCRENDERING_POLICY,&policy,sizeof(policy));
         SetWindowPos(main,nullptr,0,0,0,0,SWP_FRAMECHANGED|SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        if(!InitializeSelfCaptureGuard(main)||!InitializeSelfCaptureGuard(overlay)){
+            Fail(("Self-capture guard unavailable: "+std::to_string(GetLastError())).c_str());DestroyWindow(main);CoUninitialize();return;
+        }
         SetWindowRgn(overlay,CreateRectRgn(0,0,0,0),TRUE);
         wchar_t exe[MAX_PATH]{};GetModuleFileNameW(nullptr,exe,MAX_PATH);std::wstring path(exe);path.resize(path.find_last_of(L"\\/")+1);
         const auto packagedLoader=path+L"runtime\\webview2\\WebView2Loader.dll";

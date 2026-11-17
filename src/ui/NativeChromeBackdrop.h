@@ -4,6 +4,7 @@
 #include <cmath>
 #include <memory>
 #include <vector>
+#include "ui/SelfCaptureGuard.h"
 
 namespace nearcast::ui {
 // The Win32 layered desktop popup has no CSS backdrop. Use compositor blur
@@ -42,6 +43,7 @@ public:
             window_=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_TRANSPARENT,
                 band_?L"NearCastChromeMaterialBlurBand":L"NearCastChromeMaterialBackdrop",L"NearCast chrome material",WS_POPUP,0,0,0,0,owner,nullptr,GetModuleHandleW(nullptr),nullptr);
             if(!window_)return;
+            if(!InitializeSelfCaptureGuard(window_)){DestroyWindow(window_);window_=nullptr;return;}
             rounded_=cornerRadius>0;
             supported_=rounded_?SetLayeredWindowAttributes(window_,0,0,LWA_ALPHA)!=FALSE:TryEnableNativeChromeBackdrop(window_);
         }

@@ -5,6 +5,8 @@
 #include "ui/NativeChromeBackdrop.h"
 #include "media/gstreamer/presentation/VideoPresentationPipeline.h"
 #include "media/gstreamer/GStreamerRuntime.h"
+#include <gst/gst.h>
+#include <gst/app/gstappsink.h>
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -1451,6 +1453,7 @@ void touchbackModeHost(){
         SelectObject(dc,old);DeleteObject(image);DeleteDC(dc);ReleaseDC(nullptr,screen);
     }
     check(std::abs((haloRect.left+haloRect.right)/2-picture.x)<=1&&std::abs((haloRect.top+haloRect.bottom)/2-picture.y)<=1,"halo is centered on physical touch coordinates");
+    if(SelfCaptureGuardEnabled()){DWORD affinity=0;check(GetWindowDisplayAffinity(halo,&affinity)&&affinity==0x11,"same-machine guard also excludes the independent input feedback halo");}
     inject(POINTER_FLAG_UP);wait([&]{return !IsWindowVisible(halo);},"lifting finger hides halo immediately");host.TakeTouchSamples();
     TouchMouseSettings noHalo;noHalo.feedback=false;check(host.SetGestureSettings(target,noHalo),"native host applies halo setting");Sleep(20);
     inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(70);check(!IsWindowVisible(halo),"disabled feedback stays hidden during touch");inject(POINTER_FLAG_UP);host.TakeTouchSamples();
@@ -1522,6 +1525,87 @@ void nativeChromeMaterial(){
     popup.Stop();DestroyWindow(backing);UnregisterClassW(wc.lpszClassName,wc.hInstance);DeleteObject(brush);SetThreadDpiAwarenessContext(previousDpi);
     std::cout<<"Native material: compact smooth edges, black 55 percent title, opaque text and compositor blur="<<nativeBlur<<" passed\n";
 }
+void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false){
+    const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    PresentationControlsHost host;check(host.Start(false),host.Error().c_str());
+    using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
+    PresentationClockDomainWinGst clock;VideoPresentationPipeline pipeline;std::optional<PresentationBranchHandle> branch;
+    std::map<COLORREF,std::vector<std::uint8_t>> encodedFrames;
+    const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
+    SetWindowPos(parent,HWND_TOPMOST,100,100,1000,700,SWP_NOACTIVATE);
+    ControlsFrame frame;frame.regions={{{{"source-material",1},0,1,1},{0,0,0,1280,720},false,false}};
+    host.Update(frame);check(host.RaiseWindow(),"native source-material fixture raised");
+    SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    RECT client{};GetClientRect(video,&client);const auto dpi=GetDpiForWindow(parent);
+    PresentationControls projection;projection.Update(frame,client.right,client.bottom,dpi,0);auto row=projection.Rows(0).at(0);
+    const auto pixel=[&](int x,int y){
+        POINT point{x,y};ClientToScreen(parent,&point);
+        check(GetAncestor(WindowFromPoint(point),GA_ROOTOWNER)==parent,"material pixel belongs to the owned source fixture");
+        const auto screen=GetDC(nullptr);const auto value=GetPixel(screen,point.x,point.y);ReleaseDC(nullptr,screen);return value;
+    };
+    const auto paint=[&](COLORREF color){
+        if(d3d){
+            const auto now=clock.Snapshot();IngressSample sample;
+            sample.target.presentationClockEpoch=now.presentationClockEpoch;sample.target.sessionGeneration=sample.target.trackGeneration=sample.target.mapperSegmentId=sample.target.mappingRevision=1;
+            sample.target.targetClockTimeNs=now.nowClockTimeNs+100'000'000;sample.target.durationNs=33'333'333;
+            if(encoded)sample.payload=encodedFrames.at(color);
+            else{sample.payload.resize(64*36*4);for(std::size_t i=0;i<sample.payload.size();i+=4){sample.payload[i]=GetBValue(color);sample.payload[i+1]=GetGValue(color);sample.payload[i+2]=GetRValue(color);sample.payload[i+3]=255;}}
+            const auto submitted=pipeline.Submit(*branch,std::move(sample));
+            check(submitted.status==IngressSubmitStatus::Submitted||submitted.status==IngressSubmitStatus::WouldBlock,"source fixture raw-frame submission remains current");
+        }else{const auto dc=GetDC(video);const auto brush=CreateSolidBrush(color);FillRect(dc,&client,brush);DeleteObject(brush);ReleaseDC(video,dc);}
+        DwmFlush();
+    };
+    if(d3d){
+        RuntimeConfig bootstrap;const std::filesystem::path root(NEARCAST_UNIFIED_GST_ROOT);
+        bootstrap.runtimeBinDirectory=(root/"bin").u8string();bootstrap.pluginPath=(root/"lib/gstreamer-1.0").u8string();bootstrap.pluginSystemPath=bootstrap.pluginPath;
+        bootstrap.pluginScanner=(root/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();bootstrap.registryPath=(std::filesystem::temp_directory_path()/("nearcast-material-gst-"+std::to_string(GetCurrentProcessId())+".bin")).u8string();
+        check(ConfigureGStreamerRuntime(bootstrap)&&clock.Start(),"source material D3D11 runtime and clock");
+        if(encoded)for(const auto color:{RGB(32,48,64),RGB(224,224,224)}){
+            const auto argb=std::uint32_t(0xff000000)|(std::uint32_t(GetRValue(color))<<16)|(std::uint32_t(GetGValue(color))<<8)|GetBValue(color);
+            const auto specification="videotestsrc pattern=solid-color foreground-color="+std::to_string(argb)+" num-buffers=2 ! video/x-raw,format=I420,width=640,height=360,framerate=30/1 ! x264enc tune=zerolatency key-int-max=1 ! video/x-h264,profile=baseline,stream-format=byte-stream,alignment=au ! appsink name=out sync=false";
+            GError* error=nullptr;auto* generator=gst_parse_launch(specification.c_str(),&error);check(generator&&!error,"independent solid H264 source generator");
+            auto* sink=gst_bin_get_by_name(GST_BIN(generator),"out");gst_element_set_state(generator,GST_STATE_PLAYING);
+            auto* image=gst_app_sink_try_pull_sample(GST_APP_SINK(sink),3*GST_SECOND);check(image!=nullptr,"independent H264 source produces an IDR");
+            GstMapInfo map{};check(gst_buffer_map(gst_sample_get_buffer(image),&map,GST_MAP_READ),"map independent H264 access unit");encodedFrames[color].assign(map.data,map.data+map.size);
+            gst_buffer_unmap(gst_sample_get_buffer(image),&map);gst_sample_unref(image);gst_element_set_state(generator,GST_STATE_NULL);gst_object_unref(sink);gst_object_unref(generator);
+        }
+        VideoPipelineConfig config;config.windowHandle=host.VideoWindowHandle();config.syntheticHeight=36;check(pipeline.Start(clock,config),"source material uses the product D3D11 sink");
+        nearcast::media::EncodedMediaDescriptor descriptor;descriptor.key={"source-material",1,1};descriptor.codec="h264";descriptor.transportFormat="byte-stream";descriptor.alignment="au";descriptor.width=640;descriptor.height=360;descriptor.frameRate=30;
+        const auto prepared=encoded?pipeline.PrepareEncodedBranch(frame.regions[0].target.session,descriptor,1).get():pipeline.PrepareSyntheticBranch(frame.regions[0].target.session,1,1).get();check(prepared.accepted&&prepared.handle,"source material prepares video ingress");branch=prepared.handle;
+        check(pipeline.Prime(*branch).get(),"source material primes video ingress");
+        wait([&]{paint(RGB(32,48,64));const auto state=pipeline.Branch(*branch);return state&&state->state==BranchLifecycleState::Ready;},"source material reaches its decoded frame boundary");
+        check(pipeline.Activate(*branch).get(),"source material activates its video branch");
+        const auto layout=pipeline.ApplyLayout({{*branch,1,{0,0,0,1280,720}}}).get();check(layout.applied&&!layout.handles.empty(),"source material commits its full canvas");branch=layout.handles.front();
+    }
+    try {wait([&]{paint(RGB(32,48,64));return std::abs(int(GetRValue(pixel(100,200)))-32)<=2;},"native solid source is presented before chrome sampling",3000);}
+    catch(...){const auto raw=pixel(100,200);std::cout<<"raw fixture d3d="<<d3d<<" rgb="<<int(GetRValue(raw))<<','<<int(GetGValue(raw))<<','<<int(GetBValue(raw))<<std::endl;saveOwnedPreview(parent,L"source-material-d3d-baseline-failure.png");throw;}
+    const auto overlay=controlsWindow(parent);
+    for(int lifecycle=0;lifecycle<(d3d?7:1);++lifecycle){
+    if(lifecycle==1){SendMessageW(parent,WM_CLOSE,0,0);check(host.RaiseWindow(),"restore hidden source material fixture");}
+    if(lifecycle==2)SetWindowPos(parent,nullptr,100,40,690,748,SWP_NOZORDER|SWP_NOACTIVATE);
+    if(lifecycle==3)SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+    if(lifecycle==4){SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);SetWindowPos(parent,nullptr,100,100,1000,700,SWP_NOZORDER|SWP_NOACTIVATE);}
+    if(lifecycle>=5){frame.regions[0].target.bindingGeneration++;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);}
+    GetClientRect(video,&client);projection.Update(frame,client.right,client.bottom,dpi,0);row=projection.Rows(0).at(0);
+    if(lifecycle==6){const auto button=SourceControlButtonRect(row,1);const auto hit=MAKELPARAM(static_cast<int>(button.x+button.width/2),static_cast<int>(button.y+button.height/2));SendMessageW(video,WM_LBUTTONDOWN,MK_LBUTTON,hit);SendMessageW(video,WM_LBUTTONUP,0,hit);}
+    else SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+lifecycle,client.bottom/2));
+    wait([&]{const auto region=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,region);const bool visible=PtInRegion(region,static_cast<int>(row.toolbar.x+10),static_cast<int>(row.toolbar.y+10));DeleteObject(region);return visible;},"actual source buttons are revealed over the native picture");
+    for(const auto background:{RGB(32,48,64),RGB(224,224,224)}){
+        wait([&]{paint(background);const auto raw=pixel(static_cast<int>(row.area.x+row.area.width/2),static_cast<int>(row.area.y+row.area.height/2));return std::abs(int(GetRValue(raw))-int(GetRValue(background)))<=2;},"source color is current before sampling the corresponding plate",3000);
+        std::vector<int> reds;
+        try {wait([&]{
+            if(d3d)paint(background);
+            reds.clear();for(unsigned i=0;i<3;++i){const auto button=SourceControlButtonRect(row,i);reds.push_back(GetRValue(pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5))));}
+            const bool dark=GetRValue(background)<100;
+            return std::all_of(reds.begin(),reds.end(),[&](int red){return dark?red>35&&red<100:red>210&&red<240;});
+        },"all three source buttons preserve the Figma translucent plate over native video",2000);}
+        catch(...){std::cout<<"source material d3d="<<d3d<<" lifecycle="<<lifecycle<<" background="<<int(GetRValue(background))<<" reds=";for(auto red:reds)std::cout<<red<<',';std::cout<<std::endl;saveOwnedPreview(parent,L"source-controls-native-material-failure.png");throw;}
+    if(lifecycle==6)Sleep(GetDoubleClickTime()+100);
+    }
+    }
+    saveOwnedPreview(parent,L"source-controls-native-material-preview.png");
+    pipeline.Stop();clock.Stop();host.Stop();SetThreadDpiAwarenessContext(previousDpi);
+}
 void nativeVideoChromeMaterial(){
     std::cout<<"native backdrop: starting owned host"<<std::endl;
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1592,7 +1676,10 @@ void nativeVideoChromeMaterial(){
         wait([&]{paint(false);const auto rawRight=sample(120,client.right-288);return rawRight.high-rawRight.low>150;},
             "resized native video fixture is painted across its new width",2000);
         Sample left,right;
-        try {wait([&]{left=sample(headerY);right=sample(headerY,client.right-288);
+        // This fixture draws through GetDC rather than a continuous video
+        // producer. A late resize erase can overwrite that one-shot pattern;
+        // keep supplying the source while measuring the compositor result.
+        try {wait([&]{paint(false);left=sample(headerY);right=sample(headerY,client.right-288);
             return left.high-left.low<=8&&right.high-right.low<=8&&left.red>40&&left.red<80&&std::abs(left.red-right.red)<5;
         },"maximized/restored title material remains uniform across its full width",2000);}
         catch(...){std::cout<<"resized title width="<<client.right<<" left="<<left.red<<','<<left.blue<<" right="<<right.red<<','<<right.blue
@@ -1650,6 +1737,9 @@ int main(int argc,char** argv){try{
     if(mode=="--dump-page"&&argc==3){std::ofstream output(argv[2],std::ios::binary);output<<utf8(PresentationControlsPage());check(output.good(),"export product page for headless DOM regression");return 0;}
     if(mode=="--material-only"){nativeChromeMaterial();return 0;}
     if(mode=="--native-backdrop-only"){nativeVideoChromeMaterial();return 0;}
+    if(mode=="--source-material-only"){nativeSourceControlsMaterial();return 0;}
+    if(mode=="--source-d3d-material-only"){nativeSourceControlsMaterial(true);return 0;}
+    if(mode=="--source-h264-material-only"){nativeSourceControlsMaterial(true,true);return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--auth-only"){authPromptHost();return 0;}

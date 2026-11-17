@@ -65,3 +65,27 @@ CTest，并沿用正常测试所需的 GStreamer、vcpkg、DNS-SD 依赖路径�
 诊断后，独立三次运行全部通过（9.21 秒），见
 `build-inputs/source-controls-blur-diagnostic-tests.log`。未稳定复现该首次失败，
 没有据此修改生产模糊实现、放宽采样阈值或跳过断言，也不宣称该暂态已根治。
+
+## 独立检出与本机预览
+
+- 实现和测试提交：`00452dd4a2c1d7158554e78516a06d08454b640d`。
+- 独立递归检出目录 `C:/Users/Chado/AppData/Local/Temp/nc-chrome-v3-7g_y1_dj`
+  精确更新到该提交及六个子模块指针，恢复锁定开发协议，重新配置、编译两个
+  Windows UI 目标。六项回归一次性全部通过（28.22 秒），其中原生模糊 3.35 秒、
+  页面含 hover 19.31 秒、小卡片命中 0.78 秒。构建后七个仓库保持干净。
+  记录为 `build-inputs/source-controls-clean-checkout-result.json`；日志为
+  `source-controls-clean-validation.log`、`source-controls-clean-tests.log`。
+- 边界检查及 `git diff --check` 通过。上文首次模糊暂态未在独立检出中复现，
+  继续保留失败及诊断证据。
+- 应用 Release 预留并构建为 **1.0.12.165**，源码为上述实现提交。构建后清空
+  CMake 精确版本覆盖，下一次应用构建继续自动递增；测试目标没有消耗编号。
+  构建日志：`build-inputs/source-controls-app-build.log`。
+- 产物：`build-inputs/ti1-rx-binaries/Release/nearcast.exe`。
+  SHA-256：`b4224bedcb28ee3f5ec4116a5a384958dba9b0de72c65bffe712738ccfe3dace`。
+- 本机参数预检成功，真实启动返回 `controlReady`，控制面确认主窗口可见且非
+  持续置顶。保留 `nearcast-jc5k`、HID+AirPlay、容量 1、localhost:7020 的调试配置。
+  启动回执为 `build-inputs/source-controls-launch-result.log`，未覆盖已安装应用。
+- 合成预览稳定副本位于 `build-inputs/figma-material-visuals/`：
+  `rx-source-controls-states.png`、`rx-source-controls-active-hover.png`、
+  `rx-source-controls-disconnect-hover.png`。它们用于组件验收，真实投屏内容和
+  硬件注入体验继续由本机实测确认。

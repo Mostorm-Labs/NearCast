@@ -48,4 +48,26 @@ WebView 属于独立合成层，CSS backdrop-filter 无法采样该视频；系�
 - 截图：`build-touchback-rx/figma-chrome-material-preview.png` 与
   `build-touchback-rx/figma-native-material-preview.png`；Figma 参考保存在
   `build-inputs/figma-material-visuals/figma-reference.png`。均不作为运行时资源。
-- 依赖边界与 `git diff --check` 通过。干净递归检出与应用构建结果在完成后追加。
+- 依赖边界与 `git diff --check` 通过。
+
+## 干净检出与应用产物
+
+- 实现提交：`0618f272312d8295eb78acfc05e766c325b08746`。
+- 独立临时目录重新检出该提交，初始化全部六个锁定子模块，恢复仓库内协议包，
+  重新配置并编译受影响的两个 Windows UI 测试目标。构建后主仓库和六个子模块
+  均无修改，递归指针与主仓库记录一致，依赖边界通过。
+- 干净副本首次运行五项测试时，四项通过；完整窗口测试在等待普通顶栏的
+  自动隐藏时超时。保留原始 `figma-material-clean-tests.log`，没有修改产品
+  自动隐藏时间或放宽断言。停止并行应用构建后，单独重跑完整窗口测试通过
+  （67.17 秒），日志为 `figma-material-clean-webview-retry.log`。此现象尚未
+  证明根因，不能把首次运行描述为五项一次性全部通过。
+- 可复核记录：`build-inputs/figma-material-clean-checkout-result.json`，
+  `figma-material-clean-build.log`，`figma-material-clean-root-boundary.log`。
+- Windows 应用 `nearcast` Release 构建成功，消费本地构建号 **1.0.12.162**。
+  产物：`build-inputs/ti1-rx-binaries/Release/nearcast.exe`。
+  SHA-256：`ca3dca059b100a3de32cb0fa16f7ebe5b88de930d9bfa31363357ab8dcd3e58e`。
+  日志：`build-inputs/figma-material-app-build.log`。未安装、替换或重启当前运行的 RX。
+- 最终截图副本：`build-inputs/figma-material-visuals/rx-chrome-preview.png`、
+  `build-inputs/figma-material-visuals/rx-desktop-popup-preview.png`。
+
+以上均为本地开发产物与验证，不构成正式版本发布，也没有上传分发包。

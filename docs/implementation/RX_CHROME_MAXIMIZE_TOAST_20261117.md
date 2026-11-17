@@ -68,3 +68,26 @@ CSS 而原生模糊仍为矩形的失败日志为 `build-inputs/figma-v3-rounded
 合成截图为 `build-touchback-rx/figma-v3-maximized-preview.png` 与
 `build-touchback-rx/figma-native-video-chrome-preview.png`。测试仅证明本机系统
 合成和布局回归；真实投屏下的最终视觉效果由本机体验确认。
+
+## 干净检出与本机预览
+
+- 产品实现提交：`94fa89282a84a5e98c8e03f3766e99f4128b5d2b`。
+  最终测试夹具及计数提交：`afc03c1981ad1327b740e2cdc2317549bacab3e9`。
+  两者之间 `src/` 与子模块没有差异。
+- 独立目录 `C:/Users/Chado/AppData/Local/Temp/nc-chrome-v3-7g_y1_dj` 从提交和
+  六个子模块精确检出，恢复锁定的开发协议包并重新配置、编译两个 Windows
+  UI 目标。夹具就绪修正提交后更新到精确提交，再编译并运行五项 UI 回归，
+  全部通过（21.82 秒）；构建后主仓库及六个子模块保持干净。
+  记录：`build-inputs/figma-v3-clean-checkout-result.json`；最终日志：
+  `build-inputs/figma-v3-clean-revalidation-final.log` 和 `figma-v3-clean-tests.log`。
+- 应用 Release 构建成功：**1.0.12.164**。本批先预留计数 164，再以精确预留
+  版本串行编译，日志为 `build-inputs/figma-v3-app-build.log`。构建后已清空
+  CMake 精确版本覆盖，后续应用构建继续自动递增，没有再次编译应用。
+- 产物：`build-inputs/ti1-rx-binaries/Release/nearcast.exe`。
+  SHA-256：`6fcffaa61c8afdaba547301ab4c9536726e25b6cfbec99b99bcb6fe653b2ac84`。
+- 本机预览已通过非运行参数校验，真实启动返回 `controlReady`。控制面确认
+  主窗口可见且非持续置顶。名称仍为 `nearcast-jc5k`，沿用 HID+AirPlay、
+  容量 1、随机连接密码、localhost:7020。启动记录为
+  `build-inputs/figma-v3-launch-result.log`；没有覆盖安装目录或发布分发包。
+- 合成截图稳定副本：`build-inputs/figma-material-visuals/rx-chrome-v3-maximized.png`
+  与 `build-inputs/figma-material-visuals/rx-chrome-v3-toast.png`。

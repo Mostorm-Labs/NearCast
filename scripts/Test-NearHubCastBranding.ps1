@@ -27,7 +27,7 @@ $visibleFiles = @(
     'control-plane-ws-debugger/index.html',
     'control-plane-ws-debugger/src-tauri/tauri.conf.json'
 )
-$forbidden = [regex]::new('NearCast receiver runtime|NearCast AirPlay password|NearCast Unified Presentation|NearCast native video|NearCast presentation controls|NearCast presentation gestures|NearCast toast input|NearCast product runtime|NearCast prerequisite required|NearCast GStreamer unavailable|NearCast installation identity|Starting nearcast\.|Another NearCast instance|"ProductName", "NearCast|"model","NearCast"|NearCast Tools Manager|NearCast diagnostic log upload|NearCast joined|NearCast Receiver|NearCast ControlPlane|NearCast Feedback|NearCast GStreamer Diagnostics|NearCast 日志|NearCast 安装目录|NearCast diagnostic log upload', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+$forbidden = [regex]::new('NearCast receiver runtime|NearCast AirPlay password|NearCast device fingerprint|NearCast Unified Presentation|NearCast native video|NearCast presentation controls|NearCast presentation gestures|NearCast toast input|NearCast product runtime|NearCast prerequisite required|NearCast GStreamer unavailable|NearCast installation identity|Starting nearcast\.|Another NearCast instance|"ProductName", "NearCast|"model","NearCast"|NearCast Tools Manager|NearCast diagnostic log upload|NearCast joined|NearCast Receiver|NearCast ControlPlane|NearCast Feedback|NearCast GStreamer Diagnostics|NearCast 日志|NearCast 安装目录|NearCast diagnostic log upload', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
 $failures = @()
 foreach ($relative in $visibleFiles) {
     $path = Join-Path $Root $relative

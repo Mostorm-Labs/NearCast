@@ -50,7 +50,7 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
     std::vector<PairingCodeEntry> next;
     if(display){
         if(!webcast_)next=AirPlayPasswordEntries(input);
-        else for(const auto& entry:input)if((fingerprint_?entry.label.rfind("NearCast device fingerprint",0)==0:entry.label.rfind("WebCast",0)==0)&&
+        else for(const auto& entry:input)if((fingerprint_?entry.label.rfind("NearHub Cast device fingerprint",0)==0:entry.label.rfind("WebCast",0)==0)&&
             (fingerprint_?entry.code.size()==64:entry.code.size()==4)&&
             std::all_of(entry.code.begin(),entry.code.end(),[&](unsigned char c){return fingerprint_?((c>='0'&&c<='9')||(c>='A'&&c<='F')||(c>='a'&&c<='f')):((c>='0'&&c<='9')||(c>='A'&&c<='Z')||(c>='a'&&c<='z'));})){
                 next.push_back({entry.label,entry.code,{}});break;

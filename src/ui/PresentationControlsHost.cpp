@@ -348,7 +348,7 @@ struct PresentationControlsHost::Impl {
         const bool hasWebCastCode=std::any_of(codeEntries.begin(),codeEntries.end(),[](const auto& entry){return entry.label.rfind("WebCast",0)==0&&!entry.code.empty();});
         if(!hasWebCastCode)webcastCodeUntil=0;
         webcastCodeToast.Update(window,show&&!authDisplayActive&&authNow<webcastCodeUntil,codeEntries);
-        std::vector<PairingCodeEntry> fingerprintEntries;if(!trustFingerprint.empty())fingerprintEntries.push_back({"NearCast device fingerprint",trustFingerprint,{}});
+        std::vector<PairingCodeEntry> fingerprintEntries;if(!trustFingerprint.empty())fingerprintEntries.push_back({"NearHub Cast device fingerprint",trustFingerprint,{}});
         trustFingerprintToast.Update(window,show&&!authDisplayActive&&authNow<trustFingerprintUntil,fingerprintEntries);
         POINT pointer{};
         if(IsWindowVisible(window) && !IsIconic(window) && GetCursorPos(&pointer)){

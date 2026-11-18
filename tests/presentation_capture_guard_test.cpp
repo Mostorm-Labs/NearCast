@@ -61,7 +61,7 @@ void selfCaptureGuard(bool guarded){
     AirPlayPasswordToast desktopToast,webcastToast(true),fingerprintToast(true,true);
     desktopToast.Update(parent,true,{{"AirPlay fixture","1234",""}});
     webcastToast.Update(parent,true,{{"WebCast fixture","TEST",""}});
-    fingerprintToast.Update(parent,true,{{"NearCast device fingerprint fixture",std::string(64,'a'),""}});
+    fingerprintToast.Update(parent,true,{{"NearHub Cast device fingerprint fixture",std::string(64,'a'),""}});
     check(desktopToast.Visible()&&webcastToast.Visible()&&fingerprintToast.Visible(),"capture guard preserves independent desktop prompts on the physical display");
     struct AffinityState {bool guarded;unsigned tested=0,hostSurfaces=0;bool valid=true;std::set<std::wstring> popups;} affinity{guarded};
     EnumWindows(+[](HWND window,LPARAM data)->BOOL{

@@ -1011,6 +1011,9 @@ void authPromptHost(){
     } other;
     check(other.window!=nullptr,"create owned background-routing fixture");
     ShowWindow(other.window,SW_SHOW);SetForegroundWindow(other.window);
+    // The receiver is deliberately topmost in this pixel fixture. Put our
+    // other owned window in the same band before fencing its activation click.
+    SetWindowPos(other.window,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     activateOwnedFixture(other.window); // Establish focus even when Windows denies SetForegroundWindow.
     wait([&]{return GetForegroundWindow()==other.window;},"owned unrelated window becomes foreground");
     SendMessageW(parent,WM_TIMER,1,0);
@@ -1753,10 +1756,18 @@ void nativeVideoChromeMaterial(){
     Sample cool;
     wait([&]{paint(false);cool=sample(headerY);return cool.high-cool.low>=20&&cool.high-cool.low<=40&&cool.red>48&&cool.red<64;},
         "title matte composites sharp native video with bounded translucency",3000);
+    std::cout<<"title first tint="<<cool.red<<','<<cool.blue<<std::endl;
+    // A broad range accepts the 180ms reveal transition before full opacity.
+    // Use independent hand-derived settled colors before comparing source changes.
+    wait([&]{paint(false);cool=sample(headerY);return std::abs(cool.red-55.8)<2&&std::abs(cool.blue-71.7)<2;},
+        "title reaches its steady matte blend before the source changes",2000);
     for(const int y:{0,1}){const auto edge=sample(y);check(edge.high-edge.low<=40&&edge.low>35&&edge.high<110,"title covers its first two pixel rows without an empty gap");}
     paint(true);Sample warm;
-    wait([&]{paint(true);warm=sample(headerY);return warm.red>cool.red+12&&warm.blue<cool.blue-20;},
-        "title matte follows live native video without stale blur frames",2000);
+    try{wait([&]{paint(true);const auto source=sample(120);warm=sample(headerY);
+        return std::abs(source.red-240)<2&&std::abs(source.blue-20)<2&&std::abs(warm.red-69.5)<2&&std::abs(warm.blue-45.4)<2;},
+        "title matte follows the presented warm source at its steady blend",2000);}
+    catch(...){std::cout<<"title cool="<<cool.red<<','<<cool.blue<<" warm="<<warm.red<<','<<warm.blue<<" chrome="<<host.ControlsVisible()<<std::endl;throw;}
+    check(warm.red>cool.red+9&&warm.blue<cool.blue-20,"both color channels track the live source with the independent matte opacity");
     check(host.ControlsVisible(),"material sampling does not change the existing title lease");
     // Resize the real host and probe material on both sides of the new width.
     for(const auto command:{SC_MAXIMIZE,SC_RESTORE,VK_F11,VK_F11,SC_MAXIMIZE}){

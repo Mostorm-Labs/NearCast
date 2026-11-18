@@ -20,6 +20,9 @@ A pending click disables duplicate submissions without changing selection.
 Rejection leaves the popup available and displays a retry message. A successful
 acknowledgement dismisses the popup; the next authoritative frame supplies the
 applied selection. Presentation Mode needs an admitted/presented source.
+Before a source exists, the disabled Presentation card uses the normal cursor
+and a start-sharing tooltip. Only a submitted, unacknowledged layout operation
+sets `aria-busy` and the progress cursor; unavailability is not a loading state.
 
 The original receiver settings entry and its Layout / Remote control tabs are
 hidden by default. `nearcast.exe --internal-debug` or

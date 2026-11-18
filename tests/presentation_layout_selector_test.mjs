@@ -78,6 +78,11 @@ try {
   await js('document.getElementById("layout-toggle").click()');
   assert.deepEqual(await messages(),[{type:'layout-menu',open:true}]);
   frame.meeting.layoutMenuOpen=true;await send();
+  delete frame.meeting.presentationTarget;await send();
+  assert.equal(await js('document.getElementById("layout-presentation").disabled'),true,'no presented source disables Presentation Mode');
+  assert.equal(await js('getComputedStyle(document.getElementById("layout-presentation")).cursor'),'default','unavailable is not a pending operation');
+  assert.equal(await js('document.getElementById("layout-presentation").title'),'Start sharing to use Presentation Mode');
+  frame.meeting.presentationTarget=target;await send();
   assert.equal(await js('document.getElementById("layout-menu").hidden'),false);
   assert.equal(await js('document.getElementById("layout-grid").getAttribute("aria-checked")'),'true');
   assert.deepEqual(await js('["layout-grid-label","layout-presentation-label"].map(id=>document.getElementById(id).textContent)'),['Grid Mode','Presentation Mode']);
@@ -120,9 +125,13 @@ try {
   let commands=(await messages()).filter(m=>m.type==='meeting-setting');assert.equal(commands.length,1,'pending click cannot duplicate a mutation');
   assert.equal(commands[0].field,'layoutMode');assert.equal(commands[0].value,'presentation');
   assert.equal(commands[0].expectedSettingsRevision,'9007199254740994','layout mutation retains the full uint64 fence');
+  assert.equal(await js('document.getElementById("layout-menu").getAttribute("aria-busy")'),'true','only a submitted mutation marks the menu busy');
+  assert.equal(await js('getComputedStyle(document.getElementById("layout-presentation")).cursor'),'progress','pending work has a distinct cursor');
   assert.equal(await js('document.getElementById("layout-grid").getAttribute("aria-checked")'),'true','selection waits for committed state');
   await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:commands[0].requestId,accepted:false})}})`);
   assert.equal(await js('document.getElementById("layout-menu").hidden'),false,'rejected switch keeps retry controls available');
+  assert.equal(await js('document.getElementById("layout-menu").getAttribute("aria-busy")'),'false','a rejected mutation ends the busy state');
+  assert.equal(await js('getComputedStyle(document.getElementById("layout-presentation")).cursor'),'pointer','an available retry is no longer processing');
   assert.equal(await js('!!document.getElementById("layout-result").textContent'),true,'failed switch is visible');
   await js('document.getElementById("layout-presentation").click()');commands=(await messages()).filter(m=>m.type==='meeting-setting');
   assert.equal(commands.length,1);frame.meeting.layoutMode='presentation';frame.meeting.view='focus';frame.meeting.primaryTarget=target;await send();

@@ -64,7 +64,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #layout-menu .layout-choice:hover:not(:disabled) .layout-preview{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.45)}
 #layout-menu .layout-choice[aria-checked=true]:hover .layout-preview{border-color:var(--ds-primary)}
 #layout-menu .layout-choice:focus-visible .layout-preview{outline:2px solid var(--ds-primary);outline-offset:2px}
-#layout-menu .layout-choice:disabled{cursor:wait;opacity:.45}#layout-menu .layout-choice[aria-checked=true]:disabled{cursor:default;opacity:1}
+#layout-menu .layout-choice:disabled{cursor:default;opacity:.45}#layout-menu .layout-choice[aria-checked=true]:disabled{cursor:default;opacity:1}
+#layout-menu[aria-busy=true] .layout-choice:disabled{cursor:progress}
 #layout-result{position:absolute;left:8px;right:8px;bottom:3px;text-align:center;font-size:10px;line-height:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#ffd28c}
 #layout-result:empty{display:none}
 #meeting-menu{background:var(--rx-chrome-overlay);border-color:var(--rx-chrome-stroke);backdrop-filter:blur(var(--rx-chrome-blur));-webkit-backdrop-filter:blur(var(--rx-chrome-blur));position:absolute;left:8px;top:60px;width:328px;max-width:calc(100% - 16px);height:446px;max-height:calc(100% - 68px);overflow:auto;z-index:5;padding:12px;color:#fff;border-radius:var(--rx-chrome-radius)}
@@ -165,9 +166,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   const layoutButton=mode=>document.getElementById('layout-'+mode);
   const language=(navigator.languages?.[0]||navigator.language||'en').toLowerCase();
   const labels=language.startsWith('zh')?(language.includes('tw')||language.includes('hk')||language.includes('hant')?
-    {grid:'網格模式',presentation:'簡報模式',layout:'版面模式',failed:'未能套用，請重試',applying:'正在套用…'}:
-    {grid:'网格模式',presentation:'演示模式',layout:'布局模式',failed:'未能应用，请重试',applying:'正在应用…'}):
-    {grid:'Grid Mode',presentation:'Presentation Mode',layout:'Layout mode',failed:'Not applied. Please try again.',applying:'Applying…'};
+    {grid:'網格模式',presentation:'簡報模式',layout:'版面模式',failed:'未能套用，請重試',applying:'正在套用…',startSharing:'請先開始投屏以使用簡報模式'}:
+    {grid:'网格模式',presentation:'演示模式',layout:'布局模式',failed:'未能应用，请重试',applying:'正在应用…',startSharing:'请先开始投屏以使用演示模式'}):
+    {grid:'Grid Mode',presentation:'Presentation Mode',layout:'Layout mode',failed:'Not applied. Please try again.',applying:'Applying…',startSharing:'Start sharing to use Presentation Mode'};
   for(const mode of ['grid','presentation'])document.getElementById('layout-'+mode+'-label').textContent=labels[mode];
   layoutToggle.title=labels.layout;layoutToggle.setAttribute('aria-label',labels.layout);layoutMenu.setAttribute('aria-label',labels.layout);
   document.getElementById('layout-choices').setAttribute('aria-label',labels.layout);
@@ -236,6 +237,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const supported=!!meeting?.supported,visible=windowBar.classList.contains('visible');
     const hadFocus=!layoutMenu.hidden&&layoutMenu.contains(document.activeElement);
     layoutToggle.hidden=!supported;layoutMenu.hidden=!(supported&&visible&&meeting?.layoutMenuOpen);
+    layoutMenu.setAttribute('aria-busy',String(!!meetingPending));
     if(hadFocus&&layoutMenu.hidden&&supported&&visible)layoutToggle.focus();
     layoutToggle.setAttribute('aria-expanded',String(!layoutMenu.hidden));
     const bounds=meeting?.layoutMenuBounds;
@@ -243,7 +245,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const grid=meeting?.layoutMode?meeting.layoutMode==='grid':meeting?.view==='split';
     layoutButton('grid').setAttribute('aria-checked',String(grid));layoutButton('presentation').setAttribute('aria-checked',String(!grid));
     layoutButton('grid').disabled=!!meetingPending||!supported||grid;
-    layoutButton('presentation').disabled=!!meetingPending||!supported||!meeting?.enabled||!(meeting?.presentationTarget||meeting?.primaryTarget)||!grid;
+    const hasSource=!!(meeting?.presentationTarget||meeting?.primaryTarget);
+    layoutButton('presentation').disabled=!!meetingPending||!supported||!meeting?.enabled||!hasSource||!grid;
+    layoutButton('presentation').title=hasSource?labels.presentation:labels.startSharing;
   }
   // Hover/focus are activity pulses, never permanent visibility holds.
   windowBar.addEventListener('pointerenter',()=>windowHold(true));

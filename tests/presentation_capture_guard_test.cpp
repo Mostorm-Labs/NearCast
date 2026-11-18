@@ -36,7 +36,10 @@ void selfCaptureGuard(bool guarded){
     refresh();POINT sample{static_cast<LONG>(button.x+6),static_cast<LONG>(button.y+20)};ClientToScreen(parent,&sample);
     {
         nearcast::test::NativeMonitorPixelProbe capture(parent);COLORREF captured=CLR_INVALID;
-        try {wait([&]{refresh();const auto value=capture.Sample(parent,sample);if(!value)return false;captured=*value;const auto red=GetRValue(captured);return guarded?std::abs(int(red)-12)<=2:std::abs(int(red)-49)<=4;},
+        // GPU/capture initialization can outlive the source-controls lease on
+        // a cold profile. Keep this fixture's chrome revealed while sampling.
+        unsigned revealPulse=0;
+        try {wait([&]{SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++revealPulse%11),client.bottom/2));refresh();const auto value=capture.Sample(parent,sample);if(!value)return false;captured=*value;const auto red=GetRValue(captured);return guarded?std::abs(int(red)-12)<=2:std::abs(int(red)-49)<=4;},
             guarded?"same-monitor capture excludes receiver chrome and reveals the fixture behind it":"ordinary mode keeps receiver chrome available to monitor capture",4000);}
         catch(...){std::cout<<"guard="<<guarded<<" captured="<<int(GetRValue(captured))<<','<<int(GetGValue(captured))<<','<<int(GetBValue(captured))<<std::endl;throw;}
         const auto initial=captured;

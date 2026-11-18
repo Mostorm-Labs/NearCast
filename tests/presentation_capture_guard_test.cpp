@@ -63,17 +63,19 @@ void selfCaptureGuard(bool guarded){
     webcastToast.Update(parent,true,{{"WebCast fixture","TEST",""}});
     fingerprintToast.Update(parent,true,{{"NearCast device fingerprint fixture",std::string(64,'a'),""}});
     check(desktopToast.Visible()&&webcastToast.Visible()&&fingerprintToast.Visible(),"capture guard preserves independent desktop prompts on the physical display");
-    struct AffinityState {bool guarded;unsigned tested=0;bool valid=true;} affinity{guarded};
+    struct AffinityState {bool guarded;unsigned tested=0,hostSurfaces=0;bool valid=true;std::set<std::wstring> popups;} affinity{guarded};
     EnumWindows(+[](HWND window,LPARAM data)->BOOL{
         auto& result=*reinterpret_cast<AffinityState*>(data);DWORD process=0;GetWindowThreadProcessId(window,&process);if(process!=GetCurrentProcessId())return TRUE;
         wchar_t name[96]{};GetClassNameW(window,name,96);const std::wstring type(name);
         if(type!=L"NearCastUnifiedPresentationHost"&&type!=L"NearCastChromeMaterialBackdrop"&&type!=L"NearCastChromeMaterialBlurBand"&&type!=L"NearCastAirPlayPasswordToast"&&type!=L"NearCastWebCastCodeToast"&&type!=L"NearCastTrustFingerprintToast")return TRUE;
+        if(type==L"NearCastUnifiedPresentationHost")++result.hostSurfaces;
+        if(type==L"NearCastAirPlayPasswordToast"||type==L"NearCastWebCastCodeToast"||type==L"NearCastTrustFingerprintToast")result.popups.insert(type);
         DWORD value=0;const bool known=GetWindowDisplayAffinity(window,&value)!=FALSE;
         if(known){++result.tested;result.valid=result.valid&&(value==(result.guarded?0x11U:0U));}
         else if(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_LAYERED)result.valid=false;
         return TRUE;},reinterpret_cast<LPARAM>(&affinity));
     std::cout<<"capture affinity guard="<<guarded<<" windows="<<affinity.tested<<" valid="<<affinity.valid<<std::endl;
-    check(affinity.valid&&affinity.tested>=6,"capture policy covers native chrome and independent desktop popups");
+    check(affinity.valid&&affinity.hostSurfaces==2&&affinity.popups.size()==3,"capture policy covers both host surfaces and all three independent popup types");
     fingerprintToast.Stop();webcastToast.Stop();desktopToast.Stop();
     host.Stop();DestroyWindow(backing);UnregisterClassW(backingClass.lpszClassName,backingClass.hInstance);DeleteObject(backingBrush);SetThreadDpiAwarenessContext(previousDpi);winrt::uninit_apartment();
 }

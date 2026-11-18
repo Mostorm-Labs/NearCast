@@ -1202,6 +1202,7 @@ void sourceExpandHost(){
     frame.supportsMeeting=true;frame.primary=a.session;frame.meetingRevision=7;frame.settingsRevision="9007199254740994";
     host.Update(frame);check(host.RaiseWindow(),"raise owned expansion fixture");
     SetWindowPos(parent,HWND_TOPMOST,100,100,1000,700,SWP_NOACTIVATE);SendMessageW(parent,WM_TIMER,1,0);
+    activateOwnedFixture(parent);
     RECT client{};GetClientRect(parent,&client);const auto body=MAKELPARAM(client.right/4,client.bottom/2);
     SendMessageW(surface,WM_LBUTTONDOWN,0,body);SendMessageW(surface,WM_LBUTTONDBLCLK,0,body);
     const auto gesture=host.TakeCommands();check(gesture.size()==1,"reference double tap emits one transition");
@@ -1215,6 +1216,8 @@ void sourceExpandHost(){
         wait([&]{const auto region=CreateRectRgn(0,0,0,0);GetWindowRgn(controlsWindow(parent),region);const bool included=PtInRegion(region,static_cast<int>(button.x+button.width/2),static_cast<int>(button.y+button.height/2));DeleteObject(region);return included;},"source expansion button owns a visible native input region");
         check(GetAncestor(WindowFromPoint(hit),GA_ROOTOWNER)==parent,"only the owned expansion fixture receives input");
         SetCursorPos(hit.x,hit.y);Sleep(120);
+        wchar_t hitClass[96]{};GetClassNameW(WindowFromPoint(hit),hitClass,96);
+        std::wcout<<L"expand click source="<<source<<L" revision="<<frame.meetingRevision<<L" pixel="<<hit.x<<L","<<hit.y<<L" class="<<hitClass<<std::endl;
         INPUT clicks[2]{};clicks[0].type=clicks[1].type=INPUT_MOUSE;clicks[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;clicks[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
         check(SendInput(2,clicks,sizeof(INPUT))==2,"click actual WebView expand button once");
     };

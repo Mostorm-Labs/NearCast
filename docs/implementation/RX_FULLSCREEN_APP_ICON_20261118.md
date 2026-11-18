@@ -46,4 +46,34 @@
 构建不再改变计数。新应用构建使用 1.0.12.174。
 
 回归先在旧实现上失败：旧图标没有新底板、按钮没有确认后的还原状态。新资源
-和 DOM / 布局回归已通过；独立检出、原生交互与最终构建结果在验证后补齐。
+和 DOM / 布局回归已通过。
+
+## 后台验证与交付
+
+用户要求继续使用桌面，本轮最终验证采用不显示窗口、不移动系统鼠标的路径。
+测试程序只创建隐藏 HWND；Edge 使用独立的 headless 会话，虚拟鼠标属于该会话。
+原生鼠标、拖动、最大化等可见桌面回归按用户要求留待空闲时执行。
+
+- 独立递归检出在新 binary 目录编译了三个 Windows 测试目标，六个固定子模块
+  无变动。模型和图标资源测试通过，包含 60 次 HICON 绘制及隐藏窗口图标设置。
+- 使用独立 WebView profile 启动 `allowDisplay=false` 的隐藏投屏宿主，确认实际
+  宿主已经设置大小应用图标，并通过紧凑卡片的原生裁切检查；没有显示测试窗口。
+- 无界面 Edge 加载独立检出导出的实际生产 HTML，检查展开与还原图标的完整
+  SVG 哈希、Focus/窗口状态分离、无乐观切换、确认后的状态、另一来源不继承
+  Focus、48→16 图标几何、hover 和更换绑定后的延迟确认。全部通过。
+- 应用 exe 以 `LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE` 只读
+  映射，验证最终二进制的三个图标资源与全部尺寸。不会执行另一个接收端实例。
+- 应用 1.0.12.174 已构建并保持 WebCast 接收运行；后续测试与元数据更新不重启
+  用户正在使用的进程。exe SHA-256：
+  `09f0c34666f112c0e735513b843de85791d5220e89d010fc3d9a0f0831c7d722`。
+
+本轮完成五项后台检查：模型、图标 fixture、隐藏投屏宿主、无界面 Edge、最终
+exe 资源。其中 fixture 和最终 exe 各完成三个资源 ID × 十个尺寸 × 两种背景
+的 60 次绘制。资源构建前后产品计数均为 174。可见的鼠标 / 拖动回归本轮未运行。
+根仓库与独立检出均完成边界、差异和递归干净状态核验，固定子模块保持不变。
+
+后台脚本为 `tests/presentation_expand_state.browser.mjs`，浏览器预览保存至
+`build-inputs/brand-icons-headless-preview.png`；应用图标的深浅背景预览和生成
+记录在 `build-inputs/brand-icon-preview`。这些是合成测试证据，不包含实际投屏。
+验证输出为 `brand-icons-fresh-headless.log`、`brand-icons-fresh-hidden-host.log`、
+`brand-icons-headless-browser.log` 和 `brand-icons-executable-resource.log`。

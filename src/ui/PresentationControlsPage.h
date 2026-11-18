@@ -358,6 +358,10 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
       // Scale the complete rail, including unchanged 48px Figma SVG roots.
       Object.assign(v.node.style,{left:r.x+'px',top:r.y+'px',transform:'scale('+(r.width/40)+')'});
       updateSourceControl(v);v.expand.hidden=v.audio.hidden=v.stop.hidden=!row.visible;
+      const expanded=row.expanded===true,expandImage=v.expand.querySelector('img'),expandAsset=expanded?sourceFullscreenExitIcon:sourceFullscreenIcon;
+      v.expand.setAttribute('aria-pressed',String(expanded));v.expand.setAttribute('aria-expanded',String(expanded));
+      v.expand.title=expanded?'Restore this source':'Fullscreen / expand this source';v.expand.setAttribute('aria-label',v.expand.title);
+      if(expandImage.getAttribute('src')!==expandAsset)expandImage.src=expandAsset;
       v.audio.setAttribute('aria-pressed',String(row.enabled));v.audio.classList.toggle('waiting',row.enabled&&!row.effective);
       v.audio.title=row.enabled?(row.effective?'Mute this source':'Audio enabled, waiting for audio. Click to mute.'):'Enable audio';
       v.audio.disabled=!!v.pending||!!row.audioLocked||row.interactive===false;v.expand.disabled=v.stop.disabled=!!v.pending||row.interactive===false;

@@ -1078,7 +1078,7 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-v
 configure_file(src/ui/TouchbackUiScript.h.in generated/TouchbackUiScript.h @ONLY)
 
 # Embed original Figma SVG bytes as data URLs; no runtime asset paths/network.
-foreach(_source_icon IN ITEMS touchback touchback-on audio-on audio-off fullscreen)
+foreach(_source_icon IN ITEMS touchback touchback-on audio-on audio-off fullscreen fullscreen-exit)
     set(_source_icon_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/source-controls/${_source_icon}.svg")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source_icon_path}")
     file(READ "${_source_icon_path}" _source_icon_hex HEX)
@@ -1886,13 +1886,21 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     target_include_directories(nearcast_presentation_controls_win PRIVATE ${NEARCAST_WEBVIEW2_INCLUDE_DIR})
     target_compile_definitions(nearcast_presentation_controls_win PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(nearcast_presentation_controls_win PRIVATE /utf-8)
-    target_link_libraries(nearcast_presentation_controls_win PUBLIC nearcast_presentation_controls user32 gdi32 ole32 dwmapi gdiplus)
+    target_link_libraries(nearcast_presentation_controls_win PUBLIC nearcast_presentation_controls user32 gdi32 ole32 dwmapi gdiplus advapi32)
     add_executable(ChromeTextRasterTest tests/chrome_text_raster_test.cpp)
     target_include_directories(ChromeTextRasterTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_features(ChromeTextRasterTest PRIVATE cxx_std_17)
     target_compile_definitions(ChromeTextRasterTest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(ChromeTextRasterTest PRIVATE user32 gdi32 gdiplus)
     add_test(NAME ChromeTextRasterTest COMMAND ChromeTextRasterTest)
+    # Test-only resources must not depend on the application's build allocation.
+    configure_file(tests/icon_resources.rc.in generated/test-icon-resources.rc @ONLY)
+    add_executable(WindowIconResourcesTest tests/window_icon_resources_test.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/test-icon-resources.rc")
+    target_include_directories(WindowIconResourcesTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_features(WindowIconResourcesTest PRIVATE cxx_std_17)
+    target_compile_definitions(WindowIconResourcesTest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(WindowIconResourcesTest PRIVATE user32 gdi32 advapi32)
+    add_test(NAME WindowIconResourcesTest COMMAND WindowIconResourcesTest)
     target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_presentation_controls_win)
     find_file(_nearcast_controls_webview_loader WebView2Loader.dll
         PATHS "${NEARCAST_AIRPLAY_PREBUILT_ROOT}/webview2/runtimes/win-x64/native"
@@ -1901,7 +1909,7 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_custom_command(TARGET AirPlayUnifiedReceiver POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nearcast_controls_webview_loader}" "$<TARGET_FILE_DIR:AirPlayUnifiedReceiver>/WebView2Loader.dll")
     add_executable(PresentationControlsWebViewTest tests/presentation_controls_webview_test.cpp
-        src/media/gstreamer/GStreamerRuntime.cpp resources/presentation-dpi.manifest)
+        src/media/gstreamer/GStreamerRuntime.cpp resources/presentation-dpi.manifest "${CMAKE_CURRENT_BINARY_DIR}/generated/test-icon-resources.rc")
     target_link_libraries(PresentationControlsWebViewTest PRIVATE nearcast_presentation_controls_win nearcast_presentation_win_gst_foundation)
     target_include_directories(PresentationControlsWebViewTest PRIVATE ${NEARCAST_WEBVIEW2_INCLUDE_DIR})
     target_compile_options(PresentationControlsWebViewTest PRIVATE /utf-8)

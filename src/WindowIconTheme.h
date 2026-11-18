@@ -26,8 +26,8 @@ inline bool IsSystemUsingLightTheme()
 
 inline int CurrentThemeIconResourceId()
 {
-    // The light glyph is white and is intended for a dark taskbar. The dark
-    // glyph is black and is intended for a light taskbar.
+    // Both legacy theme resource IDs now contain the same self-contained
+    // Figma navy plate and white symbol. Theme changes must not invert it.
     return IsSystemUsingLightTheme() ? IDI_NEARCAST_TASKBAR_DARK : IDI_NEARCAST_TASKBAR_LIGHT;
 }
 
@@ -58,17 +58,18 @@ inline bool ApplyCurrentThemeIcon(HWND hwnd)
     if (instance == nullptr) {
         instance = GetModuleHandleW(nullptr);
     }
+    const auto dpi=GetDpiForWindow(hwnd);
     const HICON largeIcon = LoadCurrentThemeIcon(
-        instance, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+        instance, GetSystemMetricsForDpi(SM_CXICON,dpi), GetSystemMetricsForDpi(SM_CYICON,dpi));
     const HICON smallIcon = LoadCurrentThemeIcon(
-        instance, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        instance, GetSystemMetricsForDpi(SM_CXSMICON,dpi), GetSystemMetricsForDpi(SM_CYSMICON,dpi));
     if (largeIcon == nullptr || smallIcon == nullptr) {
         return false;
     }
 
     // Keep both the per-window icon and its class icon in sync. Windows 11
     // may use the class icon when creating or regrouping the taskbar button;
-    // updating only WM_SETICON can otherwise leave the executable's blue
+    // updating only WM_SETICON can otherwise leave the executable's stale
     // application icon visible until the next process restart.
     SetClassLongPtrW(hwnd, GCLP_HICON, reinterpret_cast<LONG_PTR>(largeIcon));
     SetClassLongPtrW(hwnd, GCLP_HICONSM, reinterpret_cast<LONG_PTR>(smallIcon));

@@ -452,6 +452,11 @@ std::optional<nearcast::presentation::PresentationControlAction> PresentationDou
     if(frame.meeting.gridOnDoubleClick)return PresentationControlAction::EndPrimary;
     return {};
 }
+bool PresentationSourceExpanded(const ControlsFrame& frame,const nearcast::presentation::SessionKey& target,bool windowFullscreen){
+    if(frame.supportsMeeting&&frame.meeting.enabled)
+        return frame.primary==target&&frame.meetingView==nearcast::presentation::MeetingView::Focus;
+    return windowFullscreen;
+}
 std::vector<PairingCodeEntry> AirPlayPasswordEntries(const std::vector<PairingCodeEntry>& input){
     std::vector<PairingCodeEntry> result;
     for(const auto& entry:input){

@@ -198,6 +198,7 @@ private:
     ControlRect Area(const ControlsRegion&) const;
 };
 std::optional<nearcast::presentation::PresentationControlAction> PresentationDoubleClickAction(const ControlsFrame&,const nearcast::presentation::SessionKey&);
+bool PresentationSourceExpanded(const ControlsFrame&,const nearcast::presentation::SessionKey&,bool windowFullscreen);
 std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&,bool airplayDisplayActive);
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi);

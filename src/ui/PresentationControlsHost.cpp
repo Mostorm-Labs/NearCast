@@ -4,6 +4,7 @@
 #include "ui/AirPlayPasswordToast.h"
 #include "ui/TouchMouseHalo.h"
 #include "ui/NativeChromeBackdrop.h"
+#include "WindowIconTheme.h"
 #include <windows.h>
 #include <dwmapi.h>
 #include <windowsx.h>
@@ -445,6 +446,7 @@ struct PresentationControlsHost::Impl {
             const bool controlVisible=row.visible||row.region.touchbackRequested||row.region.touchbackOptIn||(flash!=inputFlashes.end()&&now<flash->second.second);
             const auto tone=flash!=inputFlashes.end()&&now<flash->second.second?flash->second.first:row.region.touchbackState=="active"&&row.region.touchbackOptIn&&row.region.touchbackRequested?"success":row.region.touchbackState=="opening"&&row.region.touchbackRequested?"warning":"neutral";
             message["rows"].push_back({{"target",targetJson(row.region.target)},
+                {"expanded",PresentationSourceExpanded(latest,row.region.target.session,fullscreen.load())},
                 {"enabled",row.region.enabled},{"effective",row.region.effective},{"visible",row.visible},{"audioLocked",row.region.audioLocked},
                 {"interactive",model.ControlAllowed(row.region.target,now)},
                 {"inputControl",{{"visible",controlVisible},{"enabled",row.region.touchbackRequested||row.region.touchbackOptIn},{"tone",tone},{"supported",SupportsTouchbackSource(row.region)},{"masterEnabled",latest.touchbackMasterEnabled},
@@ -936,8 +938,9 @@ struct PresentationControlsHost::Impl {
         if(main&&m==WM_MOVE){self->SyncChrome();if(self->controller)self->controller->NotifyParentWindowPositionChanged();}
         if(main&&m==WM_SHOWWINDOW&&!w&&self->overlay){ShowWindow(self->overlay,SW_HIDE);self->HideChromeMaterials();}
         if(m==WM_DPICHANGED&&hwnd==self->window.load()){
-            const auto* r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);self->Resize();return 0;
+            const auto* r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);ApplyCurrentThemeIcon(hwnd);self->Resize();return 0;
         }
+        if(main&&(m==WM_THEMECHANGED||(m==WM_SETTINGCHANGE&&(!l||wcscmp(reinterpret_cast<const wchar_t*>(l),L"ImmersiveColorSet")==0)))){ApplyCurrentThemeIcon(hwnd);return 0;}
         if(m==WM_KEYDOWN&&w==VK_ESCAPE&&self->TouchbackArmed()){self->ExitTouchback();self->Refresh();return 0;}
         if(m==WM_KEYDOWN&&((w==VK_F11)||(w==VK_ESCAPE&&self->fullscreen))){self->Fullscreen();return 0;}
         if(m==WM_LBUTTONDBLCLK&&hwnd==self->video.load()){self->Fullscreen();return 0;}
@@ -1064,6 +1067,7 @@ struct PresentationControlsHost::Impl {
         RegisterClassW(&toastClass);
         HWND main=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast Reciever",(WS_OVERLAPPEDWINDOW&~WS_CAPTION)|WS_CLIPCHILDREN,
             CW_USEDEFAULT,CW_USEDEFAULT,1296,759,nullptr,nullptr,wc.hInstance,this);window=main;
+        if(main)ApplyCurrentThemeIcon(main);
         video=CreateWindowExW(0,wc.lpszClassName,L"NearHub Cast native video",WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS,0,0,1280,720,main,nullptr,wc.hInstance,this);
         // A child WebView backdrop cannot sample the separate native video.
         // An owned, non-activating chrome window lets DWM blur that live surface.

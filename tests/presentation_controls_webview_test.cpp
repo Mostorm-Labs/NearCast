@@ -467,6 +467,13 @@ void pageBehavior(){
     script(L"document.querySelector('.source-expand').click()");check(expandCommands.size()==1,"pending source expansion cannot repeat");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",expandCommands[0]["requestId"]},{"accepted",true}}.dump()).c_str());
     wait([&]{return script(L"!document.querySelector('.source-expand').disabled")==true;},"expand acknowledgement releases all source actions");
+    const auto expandIcon=script(L"document.querySelector('.source-expand img').src");
+    check(script(L"document.querySelector('.source-expand').getAttribute('aria-pressed')")=="false","acknowledgement alone does not invent a full-screen state");
+    auto expandedFrame=frame;expandedFrame["rows"][0]["expanded"]=true;view->PostWebMessageAsJson(wide(expandedFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-expand').getAttribute('aria-pressed')")=="true";},"confirmed full-screen or Focus frame selects the restore state");
+    check(script(L"document.querySelector('.source-expand img').src")!=expandIcon,"expanded source uses the exact inward-corner Figma asset");
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-expand img').src")==expandIcon;},"returning to Sidebar or windowed mode restores the expand asset");
     check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backdropFilter")=="none"&&script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundImage.includes('linear-gradient')")==true,"title strip shares the matte gradient without a compositor blur");
     // Color transitions need a presented WebView, not its hidden setup phase.
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);controller->put_IsVisible(TRUE);UpdateWindow(hwnd);
@@ -625,6 +632,9 @@ void pageBehavior(){
         wait([&]{return script(L"[...document.querySelectorAll('.source-button')].every(b=>parseFloat(getComputedStyle(b,'::after').opacity)===0)")==true;},"hover feedback clears when the mouse leaves");
     }
     check(commands.size()==hoverCommands&&touchbackCommands.size()==hoverInput,"hover cannot toggle input, audio, or disconnect a source");
+    auto restoreVisual=visualFrame;restoreVisual["rows"][0]["expanded"]=true;view->PostWebMessageAsJson(wide(restoreVisual.dump()).c_str());
+    wait([&]{return script(L"(()=>{const b=document.querySelector('.source-expand'),i=b.querySelector('img');return b.getAttribute('aria-pressed')==='true'&&i.complete&&i.naturalWidth===48&&Math.abs(i.getBoundingClientRect().width-16)<.01})()")==true;},"the visible restore asset retains its original root and effective icon geometry");
+    capture("source-controls-expanded-icon-preview.png");
     controller->Close();view.Reset();controller.Reset();env.Reset();DestroyWindow(hwnd);FreeLibrary(loader);CoUninitialize();
     std::cout<<"Real production WebView DOM touch/click, acknowledgement and binding lifecycle passed\n";
 }
@@ -1164,6 +1174,7 @@ void embeddedHost(bool windowClose){
 void compactControlsHost(){
     PresentationControlsHost host;check(host.Start(false),"compact native controls fixture starts");
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
+    check(SendMessageW(parent,WM_GETICON,ICON_BIG,0)&&SendMessageW(parent,WM_GETICON,ICON_SMALL,0),"actual presentation host assigns both application icon sizes");
     const HWND overlay=controlsWindow(parent);
     check(overlay!=nullptr,"compact fixture has the real native WebView surface");
     RECT client{};GetClientRect(parent,&client);const auto dpi=GetDpiForWindow(parent);

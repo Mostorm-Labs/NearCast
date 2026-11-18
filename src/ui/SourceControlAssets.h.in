@@ -5,6 +5,7 @@ namespace nearcast::ui {
 inline std::wstring SourceControlAssetsScript(){
     return std::wstring(LR"NCICON(const sourceTouchIcon='@NEARCAST_SOURCE_ICON_touchback@';)NCICON")
         +LR"NCICON(const sourceFullscreenIcon='@NEARCAST_SOURCE_ICON_fullscreen@';)NCICON"
+        +LR"NCICON(const sourceFullscreenExitIcon='@NEARCAST_SOURCE_ICON_fullscreen_exit@';)NCICON"
         +LR"NCICON(const sourceTouchOnIcon='@NEARCAST_SOURCE_ICON_touchback_on@';)NCICON"
         +LR"NCICON(const sourceAudioOnIcon='@NEARCAST_SOURCE_ICON_audio_on@';)NCICON"
         +LR"NCICON(const sourceAudioOffIcon='@NEARCAST_SOURCE_ICON_audio_off@';)NCICON";

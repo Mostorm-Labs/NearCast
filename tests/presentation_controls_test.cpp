@@ -128,6 +128,15 @@ int main() {
             }
         }
         ControlsFrame cycle;
+        cycle.supportsMeeting=true;cycle.primary=a.session;cycle.meetingView=MeetingView::Focus;
+        check(PresentationSourceExpanded(cycle,a.session,false)&&!PresentationSourceExpanded(cycle,b.session,true),"Focus uses the restore icon only for the focused source");
+        cycle.meetingView=MeetingView::Sidebar;
+        check(!PresentationSourceExpanded(cycle,a.session,true),"OS fullscreen does not mislabel the source-level Focus action in Sidebar");
+        cycle.meeting.enabled=false;
+        check(PresentationSourceExpanded(cycle,a.session,true)&&!PresentationSourceExpanded(cycle,a.session,false),"ordinary mode tracks actual window fullscreen");
+        cycle.meeting.enabled=true;cycle.supportsMeeting=false;
+        check(PresentationSourceExpanded(cycle,b.session,true),"non-presentation hosts track the window's restore state");
+        cycle.supportsMeeting=true;cycle.primary.reset();cycle.meetingView=MeetingView::Split;
         check(cycle.meeting.focusOnDoubleClick&&!cycle.meeting.gridOnDoubleClick,"default is Focus on and Split cycle off");
         for(bool focus:{false,true})for(bool split:{false,true}){
             cycle.meeting.focusOnDoubleClick=focus;cycle.meeting.gridOnDoubleClick=split;

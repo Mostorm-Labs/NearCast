@@ -749,6 +749,10 @@ LRESULT MainWindow::HandleMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM
         }
         return 0;
 
+    case WM_DPICHANGED:
+        ApplyTaskbarIcon();
+        break;
+
     case WM_THEMECHANGED:
         ApplyTaskbarIcon();
         return 0;

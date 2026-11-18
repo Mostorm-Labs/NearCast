@@ -999,6 +999,69 @@ void verifyCompactPreviewCanvas()
 #endif
 }
 
+void verifyAdaptiveRuntimeCanvasAspect()
+{
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+    HidConcurrentPresentationRuntime runtime;
+    HidUnifiedPresentationOptions options;
+    options.outputMode = PresentationOutputMode::SyntheticTest;
+    options.enableAudio = false;
+    options.presentationCapacity = 2;
+    options.presentationSurfaceWidth = options.canvasBaseWidth = 320;
+    options.presentationSurfaceHeight = options.canvasBaseHeight = 180;
+    options.canvasMaxWidth = 800;
+    options.canvasMaxHeight = 450;
+    require(runtime.Start(options), "adaptive aspect fixture must start");
+    const nearcast::presentation::ReceiverFence fence{1, 1, 1};
+    const auto portrait = runtime.OpenReceiverSession({"webcast", "webcast", "canvas-portrait", 1, "portrait"}, fence);
+    const auto landscape = runtime.OpenReceiverSession({"webcast", "webcast", "canvas-desktop", 1, "desktop"}, fence);
+    require(portrait && landscape, "canvas fixture must keep two receiver sessions");
+    nearcast::media::EncodedMediaDescriptor descriptor;
+    descriptor.key = {portrait->id, 1, 1};
+    descriptor.kind = nearcast::media::EncodedMediaKind::Video;
+    descriptor.codec = "h264";
+    descriptor.width = 180;
+    descriptor.height = 400;
+    require(runtime.OpenStream(*portrait, fence, descriptor), "portrait descriptor must grow the canvas");
+    auto snapshot = runtime.Snapshot();
+    require(snapshot.presentationSurfaceWidth == 712 && snapshot.presentationSurfaceHeight == 400,
+            "portrait input must increase canvas resolution without changing its configured 16:9 aspect");
+    descriptor.key = {landscape->id, 1, 1};
+    descriptor.width = 640;
+    descriptor.height = 360;
+    require(runtime.OpenStream(*landscape, fence, descriptor), "desktop must open after portrait input");
+    snapshot = runtime.Snapshot();
+    require(snapshot.presentationSurfaceWidth == 712 && snapshot.presentationSurfaceHeight == 400,
+            "a later desktop must keep the rounded landscape canvas without accumulating padding");
+    descriptor.key.generation = 2;
+    descriptor.width = 1000;
+    descriptor.height = 100;
+    require(runtime.OpenStream(*landscape, fence, descriptor), "bounded ultrawide descriptor must open");
+    snapshot = runtime.Snapshot();
+    require(snapshot.presentationSurfaceWidth == 800 && snapshot.presentationSurfaceHeight == 450,
+            "adaptive growth must apply both configured limits with one common scale");
+    descriptor.key = {portrait->id, 1, 2};
+    descriptor.width = descriptor.height = 100;
+    require(runtime.OpenStream(*portrait, fence, descriptor), "smaller replacement must reopen");
+    snapshot = runtime.Snapshot();
+    require(snapshot.presentationSurfaceWidth == 800 && snapshot.presentationSurfaceHeight == 450,
+            "smaller input must not shrink or repeatedly grow the active canvas");
+    runtime.Stop();
+    options.canvasMode = PresentationCanvasMode::Fixed;
+    require(runtime.Start(options), "fixed canvas fixture must start");
+    const auto fixed = runtime.OpenReceiverSession({"webcast", "webcast", "canvas-fixed", 1, "fixed"}, fence);
+    require(bool(fixed), "fixed canvas receiver must open");
+    descriptor.key = {fixed->id, 1, 1};
+    descriptor.width = 180;
+    descriptor.height = 360;
+    require(runtime.OpenStream(*fixed, fence, descriptor), "fixed canvas must accept portrait input");
+    snapshot = runtime.Snapshot();
+    require(snapshot.presentationSurfaceWidth == 320 && snapshot.presentationSurfaceHeight == 180,
+            "fixed canvas dimensions must remain exact");
+    runtime.Stop();
+#endif
+}
+
 void verifyFixedTwoViewLayout(bool adaptive = false)
 {
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
@@ -3488,6 +3551,11 @@ int wmain(int argc, wchar_t** argv)
     if (argc > 2 && std::wstring(argv[2]) == L"--compact-preview-only") {
         verifyCompactPreviewCanvas();
         std::cout << "Compact centered preview compositor pixels passed\n";
+        return 0;
+    }
+    if (argc > 2 && std::wstring(argv[2]) == L"--adaptive-runtime-canvas-only") {
+        verifyAdaptiveRuntimeCanvasAspect();
+        std::cout << "Adaptive runtime canvas aspect and bounded growth passed\n";
         return 0;
     }
     if (argc > 2 && std::wstring(argv[2]) == L"--adaptive-canvas-only") {

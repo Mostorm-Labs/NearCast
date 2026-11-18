@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <limits>
@@ -211,8 +212,29 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             descriptor.width == 0 || descriptor.height == 0) {
             return true;
         }
-        const auto width = options.canvasMode == PresentationCanvasMode::Fixed ? options.canvasBaseWidth : std::min(options.canvasMaxWidth, std::max(options.presentationSurfaceWidth, descriptor.width));
-        const auto height = options.canvasMode == PresentationCanvasMode::Fixed ? options.canvasBaseHeight : std::min(options.canvasMaxHeight, std::max(options.presentationSurfaceHeight, descriptor.height));
+        auto width = options.canvasBaseWidth;
+        auto height = options.canvasBaseHeight;
+        if (options.canvasMode == PresentationCanvasMode::Adaptive) {
+            // Resolution may grow, but source orientation must not reshape the
+            // output canvas. Independent width/height maxima retain a portrait
+            // height and then letterbox a desktop twice inside a wide window.
+            if (descriptor.width <= options.presentationSurfaceWidth &&
+                descriptor.height <= options.presentationSurfaceHeight) return true;
+            if (width == 0 || height == 0) return false;
+            const auto requiredScale = std::max(
+                static_cast<double>(std::max(options.presentationSurfaceWidth, descriptor.width)) / width,
+                static_cast<double>(std::max(options.presentationSurfaceHeight, descriptor.height)) / height);
+            const auto maximumScale = std::min(
+                static_cast<double>(options.canvasMaxWidth) / width,
+                static_cast<double>(options.canvasMaxHeight) / height);
+            const auto scale = std::min(requiredScale, maximumScale);
+            // Round up to even output pixels; both configured axis limits still
+            // apply. Already-contained sources above cannot accumulate rounding.
+            width = std::min(options.canvasMaxWidth,
+                static_cast<std::uint32_t>(std::ceil(width * scale / 2.0) * 2.0));
+            height = std::min(options.canvasMaxHeight,
+                static_cast<std::uint32_t>(std::ceil(height * scale / 2.0) * 2.0));
+        }
         if (width == options.presentationSurfaceWidth &&
             height == options.presentationSurfaceHeight) {
             return true;

@@ -56,9 +56,11 @@ rectangle. There is no zero-sized branch or capture-window animation.
 
 Only Auto Fit Content observes idle decoded-format changes at 100ms intervals;
 animation geometry commands are limited to about 60Hz. Existing readiness and
-failure fencing still apply. Stop/idle clears pending state. The output canvas
-is fixed; the renderer may letterbox that canvas when its window has another
-aspect ratio. Canvas coordinates are converted to device pixels by the existing
+failure fencing still apply. Stop/idle clears pending state. The configured base
+canvas fixes its aspect ratio; Adaptive canvas mode may increase resolution
+with a common scale under both configured axis limits. Source orientation must
+not independently enlarge one axis and reshape the canvas. The renderer may
+letterbox that canvas when its window has another aspect ratio. Canvas coordinates are converted to device pixels by the existing
 compositor. This is not a promise of physical-device frame-perfect animation.
 
 ## Selection

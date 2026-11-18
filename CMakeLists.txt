@@ -1221,6 +1221,10 @@ if(NEARCAST_HID_GSTREAMER_ENABLED OR NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME MeetingPreviewCanvasTest COMMAND PresentationWinGstExecutionFoundationTest
         "${_nearcast_presentation_foundation_runtime_root}" --compact-preview-only)
     set_tests_properties(MeetingPreviewCanvasTest PROPERTIES TIMEOUT 30)
+    add_test(NAME PresentationAdaptiveCanvasAspectTest COMMAND PresentationWinGstExecutionFoundationTest
+        "${_nearcast_presentation_foundation_runtime_root}" --adaptive-runtime-canvas-only)
+    set_tests_properties(PresentationAdaptiveCanvasAspectTest PROPERTIES TIMEOUT 45
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications}")
     add_executable(PresentationAudioFidelityTest
         tests/presentation_audio_fidelity_test.cpp
         src/media/gstreamer/GStreamerRuntime.cpp)

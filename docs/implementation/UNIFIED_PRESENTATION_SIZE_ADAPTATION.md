@@ -1,6 +1,6 @@
 # Unified presentation size adaptation
 
-Implementation repair note, updated 2026-10-15. This documents the size contract for
+Implementation repair note, updated 2026-11-18. This documents the size contract for
 the non-default Unified HID path, not a capacity qualification or a rewrite of
 P14-P20 authority. LegacySplit, media clocks, admission and stable slot ordering
 are unchanged. On 2026-10-15 the user explicitly replaced the local adaptive
@@ -13,8 +13,10 @@ cropping are deferred, not silently retained as fallbacks.
 1. **Source**: decoder-negotiated video dimensions and pixel aspect ratio.
    Sources may have different resolutions, orientations or change resolution.
 2. **Canvas**: the configured `presentationSurfaceWidth/Height`. The product
-   starts at 1280x720, then grows to the maximum negotiated video width and
-   height when a source is opened. Layout, compositor output and the UI frame
+   starts at 1280x720, then increases resolution with a common scale when a
+   larger source is opened. The configured base width/height determine its
+   aspect ratio. Width and height must not grow independently with source
+   orientation. Layout, compositor output and the UI frame
    use exactly the same dimensions and square output pixels. A smaller source
    does not shrink an already enlarged canvas while other sessions are active;
    this avoids repeated graph churn and preserves stable Touchback coordinates.
@@ -24,10 +26,21 @@ cropping are deferred, not silently retained as fallbacks.
 
 The initial 1280x720 canvas remains compatible with existing layouts. When a
 WebCast or HID descriptor advertises a larger frame, the shared video graph is
-rebuilt on its serialized graph lane with the larger canvas and all current
+rebuilt on its serialized graph lane with an aspect-preserving larger canvas and all current
 branches are reattached. This removes the 720p intermediate bottleneck before
 the sink fits the canvas to the receiver window. The 16,384-pixel per-axis
-limit remains enforced.
+limit remains enforced. The common scale is bounded by both configured axis
+limits, and output dimensions round up to even pixels within those limits.
+An already-contained source does not trigger another rebuild or rounding step.
+
+The previous independent maxima could retain a 1920x2400 canvas after portrait
+input, leaving a later 1920x1080 desktop small in the center of a wide window.
+With a 1280x720 base, a 2400-pixel source height instead requires a
+4268x2400 canvas (subject to configured limits); the desktop can fill that
+landscape canvas. Source pixels are still contained without cropping or
+stretching. `PresentationAdaptiveCanvasAspectTest` covers portrait-to-desktop
+replacement, monotonic growth, limits and unchanged Fixed behavior through the
+real shared runtime and GStreamer graph.
 
 ## Adaptation rules
 
@@ -42,7 +55,7 @@ limit remains enforced.
 | Smaller / larger source | Upscale / downscale to fit its slot; a larger negotiated source may grow the shared canvas, while a smaller source never shrinks it during the active presentation. |
 | Source PAR, photo proportions or landscape/portrait category changes | Update contained content size only; region widths remain 50/50, without an orientation timer or audio-focus change. A larger encoded width/height also grows the shared canvas once. |
 | Window ratio differs from canvas | Fit and center the complete canvas; black borders are expected. |
-| Larger source is opened | Grow the shared canvas to the source dimensions, rebuild once, and reattach all branches under the same clock. |
+| Larger source is opened | Increase both canvas dimensions with one scale preserving the configured base aspect, subject to both limits; rebuild once and reattach all branches under the same clock. |
 | Smaller source follows a larger source | Keep the larger canvas until the presentation session restarts. |
 | Shared graph rebuild | Recreate the same output caps and per-pad contain policy before presentation resumes. |
 | Invalid canvas | Reject zero dimensions or dimensions beyond the compositor's 16384-pixel per-axis limit; no silent fallback. |

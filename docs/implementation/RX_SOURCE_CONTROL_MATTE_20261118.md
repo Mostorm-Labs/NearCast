@@ -46,4 +46,47 @@
 断言。之前测试期间出现过窗口切换造成的采样所有权失败，最终原生检查需要
 协调短暂不操作鼠标键盘；不会放宽所有权或像素断言来掩盖该问题。
 
-全新独立构建、原生验证和本机预览结果在完成后补记。
+## 构建记录
+
+实现提交为 `75cbeca6d4e99211b04e4ee44e408a6b8e17766c`。三个 Windows 测试目标
+已在新的 `build-inputs/source-matte-fresh-build` 编译完成，源代码来自独立的
+七仓库递归检出；尚未以编译完成代替原生测试结论。
+
+应用预留并构建为 **1.0.12.168**，构建后已清空精确版本覆盖。产物为
+`build-inputs/ti1-rx-binaries/Release/nearcast.exe`，SHA-256 为
+`fd38a4134403539396bb84335acbff3ea5cfa37be2f76cd8f6de9638da7a5ad9`。
+生产 EXE 与两种 UI 测试 EXE 均已确认含有亚光页面。构建日志为
+`build-inputs/source-matte-app-build.log` 和 `source-matte-fresh-build.log`。
+
+## 最终验证与启动
+
+用户提供两分钟无鼠标键盘操作的窗口后，全新构建的十二项相关检查一次全部
+通过（74.25 秒）。覆盖模型、真实页面、原生命中、GDI/D3D11/H.264、三色
+对比度、条纹背景、普通/保护采集和普通/保护输入；构建后七个仓库保持干净。
+这解决了验证期间窗口切换的干扰，不把此前被打断的测试当作通过。
+
+| 背景 | 反控比值 | 声音比值 | 断开比值 |
+| --- | --- | --- | --- |
+| 深色 | 12.64 | 13.65 | 12.85 |
+| 浅灰 | 8.84 | 9.47 | 8.99 |
+| 纯白 | 8.30 | 8.89 | 8.44 |
+
+条纹背景的同高度三键底板检查通过。正常录制的底板实测从 46 收敛到 43；
+保护模式仍采到合成背景值 12，两种模式都核验六个实际创建的顶层窗属性。
+主要证据为 `build-inputs/source-matte-fresh-checkout-result.json`、
+`source-matte-fresh-tests.log`、`source-matte-fresh-details.log`。
+
+原生检查结束后已明确通知用户可以恢复鼠标键盘操作。随后真实启动 168，
+参数预检通过、启动返回 `controlReady`，接收窗口可见；保留
+`nearcast-jc5k`、HID+AirPlay+WebCast、容量 1、localhost:7020 配置。WebCast
+云端连接/状态与本地信令均就绪，本地服务在 78 端口运行。启动明确设置
+`NEARCAST_SELF_CAPTURE_GUARD=0`，不对 UI 验收开启截图排除。
+
+启动及后端证据为 `build-inputs/source-matte-launch-result.log`、
+`source-matte-webcast-ready.log`。活动预览记录为
+`build-inputs/figma-rx-active-launch.json`。稳定合成预览位于
+`build-inputs/figma-material-visuals/rx-source-controls-matte-bright.png` 和
+`rx-source-controls-matte-pattern.png`。
+
+用户实际投屏需要用当前投屏码重新连接后复验。这十二项通过是三键相关的
+验证结论，不代表之前记录的顶栏原生模糊暂态已解决。

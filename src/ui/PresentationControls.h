@@ -15,6 +15,9 @@
 namespace nearcast::ui {
 enum class TouchbackInputMode { Native, TouchToMouse };
 inline constexpr auto DefaultTouchbackInputMode=TouchbackInputMode::TouchToMouse;
+// Product preference only; source eligibility and input authorization remain
+// independent. NA20 reports hardware/unknown and retains the gesture default.
+inline TouchbackInputMode DefaultTouchbackInputModeForPlatform(const std::string& platform){return platform=="android"?TouchbackInputMode::Native:DefaultTouchbackInputMode;}
 inline const char* TouchbackInputModeName(TouchbackInputMode mode){return mode==TouchbackInputMode::TouchToMouse?"touch-to-mouse":"native";}
 inline std::optional<TouchbackInputMode> ParseTouchbackInputMode(const std::string& mode){if(mode=="native")return TouchbackInputMode::Native;if(mode=="touch-to-mouse")return TouchbackInputMode::TouchToMouse;return {};}
 // Product gesture policy. These are not AXTP protocol capabilities.

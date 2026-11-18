@@ -1,9 +1,13 @@
 # RX Touchback 控制面与界面合同
 
-2026-11-13 输入默认值：新目标默认「手势操控」，RX 将触摸转换成 Mouse，
-真实鼠标仍发送 Mouse。原生输入保留为显式选择，不因默认模式缺少 Mouse 能力而
-偷偷改发 Touch。NA20 未上报能力时使用有界 Mouse 兼容策略，详见
-[默认手势与 NA20 协商](../implementation/RX_GESTURE_DEFAULT_NA20.md)。
+2026-11-18 输入默认值：按当前发送端已上报的平台选择。Windows、macOS、NA20
+默认「手势操控」(`touch-to-mouse`)，Android 默认「原生控制」(`native`)。
+同一路显式选择优先，包括显式选择与当时默认值相同的模式；单独修改手势参数
+不会锁定模式。未手动选择时，来源更新采用新的平台默认值，已打开的输入流
+沿现有 sourceChanged 释放/重开流程切换，不能在同一旧上下文中混发。
+默认值不授予反控权限，也不以缺少 Mouse 能力为由偷偷改发 Touch。
+NA20 未上报能力时仍使用有界 Mouse 兼容策略，详见
+[分平台默认值与 NA20 协商](../implementation/RX_GESTURE_DEFAULT_NA20.md)。
 
 2026-11-13 补充：反控总开关、客户端主动申请、8 秒发送端授权及逐路提示见
 [RX_TOUCHBACK_MASTER.md](RX_TOUCHBACK_MASTER.md)。下文的旧双门禁描述应结合该产品扩展阅读；

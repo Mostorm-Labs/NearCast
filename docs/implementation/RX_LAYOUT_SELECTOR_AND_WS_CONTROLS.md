@@ -41,6 +41,11 @@ layout popup and returns keyboard focus to its button.
 
 ## Item-by-item WS mapping
 
+Input mode defaults follow the bound sender platform: Windows/macOS/NA20 use
+gesture control and Android uses native control. Explicit per-target selection
+wins; gesture-only edits do not pin the mode. See [the platform defaults and
+NA20 negotiation](RX_GESTURE_DEFAULT_NA20.md).
+
 The endpoint is the AXTP WS ControlPlane, normally `ws://127.0.0.1:7020/`.
 Discover `cast.getControlCapabilities` before enabling controls. Layout
 preferences use `cast.setPresentationSettings` with a **single-field** patch.

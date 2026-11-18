@@ -9,6 +9,10 @@ using namespace nearcast::presentation;
 void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 int main() {
     try {
+        check(DefaultTouchbackInputModeForPlatform("windows")==TouchbackInputMode::TouchToMouse,"Windows defaults to gesture control");
+        check(DefaultTouchbackInputModeForPlatform("macos")==TouchbackInputMode::TouchToMouse,"macOS defaults to gesture control");
+        check(DefaultTouchbackInputModeForPlatform("android")==TouchbackInputMode::Native,"Android defaults to native control");
+        check(DefaultTouchbackInputModeForPlatform("unknown")==TouchbackInputMode::TouchToMouse&&ControlsRegion{}.inputMode==TouchbackInputMode::TouchToMouse,"NA20 hardware and unknown sources retain the gesture default");
         ControlsFrame codes;codes.pairing={{"WebCast","AB12",""}};
         check(PairingDisplayEntries(codes,false).size()==1&&PairingDisplayEntries(codes,false)[0].label=="WebCast","default strip contains only WebCast, no idle AirPlay placeholder");
         codes.airplayPasswords={{"private owner label","1234",""}};

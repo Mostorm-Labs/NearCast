@@ -120,8 +120,8 @@ struct PresentationControlsHost::Impl {
     AirPlayPasswordToast passwordToast;
     AirPlayPasswordToast webcastCodeToast{true};
     AirPlayPasswordToast trustFingerprintToast{true,true};
-    ChromeBackdropWindow menuBackdrop,noticeBackdrop;
-    void HideChromeMaterials(){menuBackdrop.Hide();noticeBackdrop.Hide();}
+    ChromeBackdropWindow menuBackdrop;
+    void HideChromeMaterials(){menuBackdrop.Hide();}
     std::string trustFingerprint,pendingTrustFingerprint;
     std::string pendingCodeBackend,codeBackend,displayedBackendCode,displayedCodeLabel;
     std::uint64_t webcastCodeUntil=0;
@@ -550,7 +550,6 @@ struct PresentationControlsHost::Impl {
         // Source actions share the HTML contrast-safe material. A separate
         // rounded native blur on Stop produced bands and resize remnants.
         menuBackdrop.Update(window,overlay,materialRect(menuRect),materialsVisible&&meetingMenuOpen,MulDiv(16,dpi,96));
-        noticeBackdrop.Update(window,overlay,materialRect(PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty()||!controlNotice.empty())),materialsVisible&&toastVisible,MulDiv(16,dpi,96));
         const auto serialized=message.dump();if(serialized!=lastFrame&&webview){Post(message);lastFrame=serialized;}
     }
     void Resize(){
@@ -1166,7 +1165,7 @@ struct PresentationControlsHost::Impl {
         if(!interactionClosed)SetTimer(main,1,50,nullptr);
         MSG m{};while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
         gestureHalo.Stop();passwordToast.Stop();webcastCodeToast.Stop();trustFingerprintToast.Stop();
-        menuBackdrop.Stop();noticeBackdrop.Stop();
+        menuBackdrop.Stop();
         if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
         if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
         if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;toastSurface=nullptr;

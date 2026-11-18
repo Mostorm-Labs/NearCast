@@ -1887,6 +1887,12 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     target_compile_definitions(nearcast_presentation_controls_win PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(nearcast_presentation_controls_win PRIVATE /utf-8)
     target_link_libraries(nearcast_presentation_controls_win PUBLIC nearcast_presentation_controls user32 gdi32 ole32 dwmapi gdiplus)
+    add_executable(ChromeTextRasterTest tests/chrome_text_raster_test.cpp)
+    target_include_directories(ChromeTextRasterTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_features(ChromeTextRasterTest PRIVATE cxx_std_17)
+    target_compile_definitions(ChromeTextRasterTest PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_link_libraries(ChromeTextRasterTest PRIVATE user32 gdi32 gdiplus)
+    add_test(NAME ChromeTextRasterTest COMMAND ChromeTextRasterTest)
     target_link_libraries(AirPlayUnifiedReceiver PRIVATE nearcast_presentation_controls_win)
     find_file(_nearcast_controls_webview_loader WebView2Loader.dll
         PATHS "${NEARCAST_AIRPLAY_PREBUILT_ROOT}/webview2/runtimes/win-x64/native"

@@ -19,14 +19,14 @@ button:hover,button:focus-visible{background:#ffffff26;outline:2px solid var(--d
 button:disabled{opacity:.45;cursor:wait}button[aria-pressed="true"]{background:var(--ds-primary-glass);color:var(--ds-primary)}
 button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color:var(--ds-status-error)}svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 /* A translucent matte coating keeps texture and contrast without live blur. */
-.toolbar .source-button{position:relative;isolation:isolate;width:40px;height:40px;flex:0 0 40px;padding:0;border:1px solid var(--rx-matte-stroke);border-radius:12px;background:var(--rx-matte-fill);color:#fff;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2);outline:none;transition:background-color .12s,border-color .12s,box-shadow .12s;cursor:pointer}
+.toolbar .source-button{position:relative;isolation:isolate;width:40px;height:40px;flex:0 0 40px;padding:4px calc(32px / 3);gap:calc(16px / 3);border:1px solid var(--rx-matte-stroke);border-radius:12px;background:var(--rx-matte-fill);color:#fff;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2);outline:none;transition:background-color .12s,border-color .12s,box-shadow .12s;cursor:pointer}
 .toolbar .source-button:after{content:"";position:absolute;inset:0;border-radius:inherit;background:#fff;opacity:0;pointer-events:none;z-index:0;transition:opacity .12s}
 .toolbar .source-button:disabled{cursor:wait;opacity:.45}.toolbar .source-action[hidden],.toolbar .source-expand[hidden]{display:grid;visibility:hidden;pointer-events:none}
 .toolbar .source-button:focus-visible{outline:2px solid var(--ds-primary);outline-offset:-2px;border-color:rgba(255,255,255,.65)}
 .toolbar .source-input-toggle[data-tone="success"]{background-image:radial-gradient(circle closest-side,rgba(67,155,252,.5),rgba(67,155,252,.2));border-color:#439bfc}
 .toolbar .source-input-toggle[data-tone="warning"]{background-image:linear-gradient(rgba(255,200,87,.2),rgba(255,200,87,.2));border-color:#ffc857}
 .toolbar .source-input-toggle[data-tone="danger"]{background-image:linear-gradient(rgba(244,67,54,.2),rgba(244,67,54,.2));border-color:#ff6868}
-.toolbar .source-button.waiting{border-style:dashed}.toolbar .source-stop{border-radius:calc(40px / 3)}
+.toolbar .source-button.waiting{border-style:dashed}.toolbar .source-stop{border-radius:calc(40px / 3);padding:calc(20px / 3);gap:calc(8px / 3)}
 .source-icon{display:block;position:relative;z-index:1;pointer-events:none;width:16px;height:16px}.source-icon-art{display:block;width:48px;height:48px;transform:scale(calc(1 / 3));transform-origin:0 0}.source-icon-art img{display:block}
 .source-close{position:relative}.source-close:before,.source-close:after{content:"";position:absolute;left:6px;top:22px;width:36px;height:4px;border-radius:4px;background:#fff;transform:rotate(45deg)}.source-close:after{transform:rotate(-45deg)}
 @media(hover:hover) and (pointer:fine){.toolbar .source-button:hover:not(:disabled){border-color:rgba(255,255,255,.4)}.toolbar .source-button:hover:not(:disabled):after{opacity:.1}.toolbar .source-input-toggle[data-tone="success"]:hover:not(:disabled){border-color:#8cc5ff}.toolbar .source-stop:hover:not(:disabled){border-color:rgba(255,130,130,.75)}.toolbar .source-stop:hover:not(:disabled):after{background:#f44336;opacity:.22}}
@@ -52,11 +52,11 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #meeting-menu .menu-heading{font-size:11px;font-weight:600;letter-spacing:.7px;color:var(--ds-content-tertiary);margin:5px 0 2px;text-transform:uppercase}
 #presentation-options[hidden]{display:none}
 #meeting-result{display:block;font-size:12px;min-height:16px;color:var(--ds-content-secondary)}
-#view-toast{position:absolute;left:50%;transform:translateX(-50%);height:64px;max-width:100%;display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;color:#fff;font-size:18px;font-weight:600;letter-spacing:.2px;text-align:center;padding:0 20px;line-height:24px;border:1px solid var(--rx-chrome-stroke);border-radius:var(--rx-chrome-radius);background:var(--rx-chrome-overlay);backdrop-filter:blur(var(--rx-chrome-blur));-webkit-backdrop-filter:blur(var(--rx-chrome-blur));pointer-events:none;user-select:none;z-index:8;bottom:28px;width:320px}
+#view-toast{position:absolute;left:50%;transform:translateX(-50%);height:64px;max-width:100%;display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;color:#fff;font-size:18px;font-weight:600;letter-spacing:.2px;text-align:center;padding:0 20px;line-height:24px;border:1px solid var(--rx-matte-stroke);border-radius:var(--rx-chrome-radius);background:var(--rx-matte-fill);backdrop-filter:none;-webkit-backdrop-filter:none;pointer-events:none;user-select:none;z-index:8;bottom:28px;width:320px}
 #toast-layout{display:block;font-size:18px;line-height:23px;font-weight:650}#toast-view{display:block;font-size:13px;line-height:18px;font-weight:400;color:#ffffffb8}#toast-view[hidden]{display:none}
 #view-toast[hidden]{display:none}
-/* Native video is blurred by the bounded compositor windows. Avoid stacking
-   another blur pass over it; keep CSS blur in standalone HTML previews. */
+/* Only the settings menu retains a native backdrop. Title, toast and source
+   actions use one matte surface without a second native blur pass. */
 .native-material #window-toolbar,.native-material #meeting-menu,.native-material #view-toast,.native-material #meeting-menu button{backdrop-filter:none;-webkit-backdrop-filter:none}
 /* Native paint/input bounds intentionally exclude external button shadows.
    Use an inner contour here so a clipped glow cannot form a rectangular strip. */

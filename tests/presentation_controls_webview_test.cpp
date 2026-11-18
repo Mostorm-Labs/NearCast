@@ -399,12 +399,12 @@ void pageBehavior(){
     wait([&]{return script(L"document.querySelector('#toast-layout').textContent+'|'+document.querySelector('#toast-view').textContent")=="Presentation layout|Focus view";},"actual English view toast appears");
     check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return [s.borderRadius,s.width,s.height,s.fontSize]})()")==nlohmann::json::array({"16px","320px","64px","18px"}),"toast uses the scaled Figma floating-panel radius while retaining its existing size");
     check(script(L"(()=>{const s=getComputedStyle(document.querySelector('#view-toast'));return [s.backgroundColor,s.borderColor,s.backdropFilter]})()")
-        ==nlohmann::json::array({"rgba(0, 0, 0, 0.8)","rgba(255, 255, 255, 0.2)","blur(50px)"}),"toast material matches the Figma overlay while keeping its size and position");
+        ==nlohmann::json::array({"rgba(28, 30, 34, 0.86)","rgba(255, 255, 255, 0.1)","none"}),"toast shares the matte surface and has no blur pass in either renderer");
     check(script(L"(()=>{const t=document.querySelector('#view-toast');return !t.hidden&&getComputedStyle(t).pointerEvents==='none'&&!document.querySelector('#view-divider')&&!document.querySelector('#view-preview')})()")==true,"drag artwork is absent and toast cannot capture browser input");
     auto nativeVisuals=focusVisuals;nativeVisuals["nativeMaterial"]=true;view->PostWebMessageAsJson(wide(nativeVisuals.dump()).c_str());
     wait([&]{return script(L"['window-toolbar','meeting-menu','view-toast'].every(id=>getComputedStyle(document.getElementById(id)).backdropFilter==='none')")==true;},"native compositor path disables duplicate CSS backdrop passes");
     view->PostWebMessageAsJson(wide(focusVisuals.dump()).c_str());
-    wait([&]{return script(L"getComputedStyle(document.getElementById('view-toast')).backdropFilter")=="blur(50px)";},"standalone HTML keeps its Figma backdrop filter");
+    wait([&]{return script(L"getComputedStyle(document.getElementById('view-toast')).backdropFilter")=="none";},"standalone HTML keeps the same blur-free matte toast");
     check(script(L"(()=>{const a=getComputedStyle(document.querySelector('#toast-layout')),b=getComputedStyle(document.querySelector('#toast-view'));return parseInt(a.fontWeight)>parseInt(b.fontWeight)&&parseFloat(a.fontSize)>parseFloat(b.fontSize)&&getComputedStyle(document.querySelector('#view-toast')).flexDirection==='column'})()")==true,"Layout is the heavier first line; View is a lighter separate line");
     auto gridToast=focusVisuals;gridToast["viewToast"]={{"visible",true},{"layout","Grid layout"},{"view",""}};view->PostWebMessageAsJson(wide(gridToast.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#toast-layout').textContent==='Grid layout'&&document.querySelector('#toast-view').hidden")==true;},"Grid toast never exposes the retired Split view name");
@@ -458,6 +458,7 @@ void pageBehavior(){
     check(script(L"(()=>{const n=document.querySelector('nav');return [n.style.left,n.style.top,getComputedStyle(n).flexDirection]})()")
         ==nlohmann::json::array({"584px","260px","column"}),"production page uses the source right-center vertical rail");
     check(script(L"document.querySelectorAll('.toolbar button').length")==4,"expand, control, audio and disconnect belong to one per-source rail");
+    check(script(L"[...document.querySelectorAll('.source-button:not(.source-stop)')].every(b=>{const s=getComputedStyle(b);return Math.abs(parseFloat(s.paddingTop)-4)<.01&&Math.abs(parseFloat(s.paddingLeft)-32/3)<.01&&parseFloat(s.borderTopWidth)===1&&parseFloat(s.borderRadius)===12})")==true,"source controls match the original Figma padding, stroke and radius at one-third scale");
     check(script(L"(()=>{const r=document.documentElement,n=r.classList.contains('native-material');r.classList.remove('native-material');const ok=[...document.querySelectorAll('.toolbar button')].every(b=>getComputedStyle(b).backdropFilter==='none');r.classList.toggle('native-material',n);return ok})()")==true,"matte source actions never sample a live backdrop in either renderer");
     wait([&]{return script(L"document.querySelectorAll('.toolbar img').length===3&&[...document.querySelectorAll('.toolbar img')].every(i=>i.complete&&i.naturalWidth===48&&Math.abs(i.getBoundingClientRect().width-16)<.01)")==true;},"original 48px Figma icons are loaded locally and rendered at the shared 16 DIP scale");
     check(script(L"[...document.querySelector('.toolbar').children].map(b=>b.classList.contains('source-expand')?'expand':b.classList.contains('source-input-toggle')?'input':b.classList.contains('source-audio')?'audio':'stop')")==nlohmann::json::array({"expand","input","audio","stop"}),"Figma rail order is expand, input, audio, disconnect");
@@ -1808,13 +1809,26 @@ void nativeVideoChromeMaterial(){
     // padding instead, away from both controls and the rounded edge.
     try {wait([&]{panel=sample((menu.top+menu.bottom)/2,menu.left+2,8);return panel.high-panel.low<=8&&panel.red>15&&panel.red<38;},"settings material blurs native video at the 80 percent floating-panel tint",3000);}
     catch(...){std::cout<<"settings material: "<<panel.low<<','<<panel.high<<" mean="<<panel.red<<','<<panel.blue<<std::endl;saveOwnedPreview(parent,L"figma-native-video-chrome-failure.png");throw;}
-    frame.meetingView=nearcast::presentation::MeetingView::Sidebar;host.Update(frame);RECT notice{};
-    wait([&]{for(const auto& rect:materials())if(rect.top>client.bottom/2){notice=rect;return true;}return false;},"layout toast creates a separate bounded native backdrop");
-    wait([&]{panel=sample((notice.top+notice.bottom)/2,notice.left+12,8);return panel.high-panel.low<=8&&panel.red>15&&panel.red<38;},"toast material actually blurs the underlying native video");
+    frame.meetingView=nearcast::presentation::MeetingView::Sidebar;host.Update(frame);
+    const auto toastBounds=PresentationViewToastRect(client.right,client.bottom,GetDpiForWindow(parent));
+    const RECT notice{static_cast<LONG>(toastBounds.x),static_cast<LONG>(toastBounds.y),static_cast<LONG>(toastBounds.x+toastBounds.width),static_cast<LONG>(toastBounds.y+toastBounds.height)};
+    wait([&]{paint(false);panel=sample((notice.top+notice.bottom)/2,notice.left+12,8);return panel.high-panel.low>=20&&panel.high-panel.low<=40&&panel.red>48&&panel.red<64;},"toast uses the same bounded matte composite as the title over native video");
+    const auto toastMaterials=materials();
+    check(std::none_of(toastMaterials.begin(),toastMaterials.end(),[&](const auto& rect){return rect.top>=notice.top;}),"toast has no separate native blur backing");
     const auto corner=sample(notice.top+1,notice.left+1,7);
     check(corner.high-corner.low>150,"rounded toast corners expose sharp video rather than a rectangular blur backing");
     const auto cap=sample(notice.top+2,(notice.left+notice.right)/2,16);
-    check(cap.high-cap.low<=8,"rounded toast cap retains actual blur inside its curved silhouette");
+    check(cap.high-cap.low<=40,"rounded toast cap retains the same matte surface inside its curved silhouette");
+    wait([&]{
+        const auto dc=GetDC(video);const auto brush=CreateSolidBrush(RGB(224,224,224));FillRect(dc,&client,brush);DeleteObject(brush);ReleaseDC(video,dc);DwmFlush();
+        double previous=-1;
+        for(int dy=3;dy<notice.bottom-notice.top-3;++dy){
+            const auto line=sample(notice.top+dy,notice.left+12,8);const double tint=.1-.08*dy/(notice.bottom-notice.top);
+            const double expected=(28*.86+224*.14)*(1-tint)+255*tint;
+            if(line.high-line.low>2||std::abs(line.red-expected)>4||(previous>=0&&std::abs(previous-line.red)>2))return false;
+            previous=line.red;
+        }return true;
+    },"every toast scanline has a continuous matte gradient without horizontal native blur seams");
     paint(false,64);DwmFlush();Sleep(100);saveOwnedPreview(parent,L"figma-native-video-chrome-preview.png");
     ShowWindow(parent,SW_MINIMIZE);SendMessageW(parent,WM_TIMER,1,0);
     check(materials().empty(),"minimizing hides all material backdrops");

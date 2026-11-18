@@ -43,6 +43,12 @@ int main() {
         check(gridMenu.width==328&&gridMenu.height==216&&presentationMenu.height==484,"Layout menu includes automatic entry in either layout");
         const auto smallMenu=PresentationMenuRect(true,400,300,192);
         check(smallMenu.width==368&&smallMenu.y==120&&smallMenu.height==164,"small high-DPI menu stays in the client area with a bottom inset");
+        const auto layoutMenu=PresentationLayoutMenuRect(1280,720,96),layoutMenuDpi=PresentationLayoutMenuRect(2560,1440,192);
+        check(layoutMenu.x==8&&layoutMenu.y==60&&layoutMenu.width==260&&layoutMenu.height==132,"public mode selector shares its exact card bounds with native input");
+        check(layoutMenuDpi.x==16&&layoutMenuDpi.y==120&&layoutMenuDpi.width==520&&layoutMenuDpi.height==264,"mode selector bounds scale with physical DPI");
+        const auto tightLayoutMenu=PresentationLayoutMenuRect(400,300,192);
+        check(tightLayoutMenu.width==368&&tightLayoutMenu.height==164&&tightLayoutMenu.y+tightLayoutMenu.height<=300,"mode selector clipping stays inside a small high-DPI client");
+        check(PresentationLayoutMenuRect(1280,68,96).width==0&&PresentationLayoutMenuRect(16,720,96).width==0,"no popup hit island exists when the viewport cannot fit its inset");
         const auto guide=WebCastWaitingRect(false,2,1280,720,96);
         check(guide.x==16&&guide.y==68&&guide.width==1248&&guide.height==636,"idle WebCast guide reserves only the shared top row");
         const auto compact=WebCastWaitingRect(true,2,1280,720,96);

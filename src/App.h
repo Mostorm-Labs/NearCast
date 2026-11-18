@@ -145,6 +145,7 @@ struct AppOptions {
     std::wstring presentationSettingsPath;
     std::string presentationStartupOverrides = "{}";
     bool legacyCaptureOptionsExplicit = false;
+    bool internalDebug = false;
     AppSourceMode sourceMode = AppSourceMode::All;
     std::wstring uvcMatch;
     std::wstring uacMatch;

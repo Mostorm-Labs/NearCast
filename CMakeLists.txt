@@ -1087,6 +1087,12 @@ foreach(_source_icon IN ITEMS touchback touchback-on audio-on audio-off fullscre
     set(NEARCAST_SOURCE_ICON_${_source_icon_name} "data:image/svg+xml,${_source_icon_url}")
 endforeach()
 configure_file(src/ui/SourceControlAssets.h.in generated/SourceControlAssets.h @ONLY)
+set(_layout_icon_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/layout-controls/mode-switch.svg")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_layout_icon_path}")
+file(READ "${_layout_icon_path}" _layout_icon_hex HEX)
+string(REGEX REPLACE "(..)" "%\\1" _layout_icon_url "${_layout_icon_hex}")
+set(NEARCAST_LAYOUT_SWITCH_ICON "data:image/svg+xml,${_layout_icon_url}")
+configure_file(src/ui/LayoutControlAssets.h.in generated/LayoutControlAssets.h @ONLY)
 target_include_directories(nearcast_presentation_controls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(nearcast_presentation_controls PUBLIC cxx_std_17)
 target_link_libraries(nearcast_presentation_controls PUBLIC nearcast_presentation_semantics nlohmann_json::nlohmann_json axent::input_contract)
@@ -1925,6 +1931,14 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME PresentationChromeMaterialTest COMMAND PresentationControlsWebViewTest --material-only)
     add_test(NAME PresentationNativeBackdropTest COMMAND PresentationControlsWebViewTest --native-backdrop-only)
     add_test(NAME PresentationControlsPageTest COMMAND PresentationControlsWebViewTest --page-only)
+    find_program(NEARCAST_TEST_NODE NAMES node)
+    if(NEARCAST_TEST_NODE AND EXISTS "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
+        add_test(NAME PresentationLayoutSelectorTest COMMAND "${NEARCAST_TEST_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/presentation_layout_selector_test.mjs"
+            --page-exe "$<TARGET_FILE:PresentationControlsWebViewTest>" "${CMAKE_CURRENT_BINARY_DIR}/layout-selector-test")
+        set_tests_properties(PresentationLayoutSelectorTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
+            ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    endif()
     add_test(NAME PresentationSourceControlsTest COMMAND PresentationControlsWebViewTest --compact-only)
     add_test(NAME PresentationSourceExpandTest COMMAND PresentationControlsWebViewTest --source-expand-only)
     set_tests_properties(PresentationSourceExpandTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
@@ -2019,6 +2033,9 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
             add_test(NAME UnifiedControlHostIntegrationTest COMMAND UnifiedControlHostIntegrationTest)
             add_test(NAME UnifiedTouchbackMasterTest COMMAND UnifiedControlHostIntegrationTest --touchback-master-only)
             add_test(NAME UnifiedTouchbackMasterPeerTest COMMAND UnifiedControlHostIntegrationTest --touchback-master-peer-only)
+            add_test(NAME ReceiverSettingsWsTest COMMAND UnifiedControlHostIntegrationTest --receiver-settings-ws-only)
+            set_tests_properties(ReceiverSettingsWsTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
+                ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
             set_tests_properties(UnifiedTouchbackMasterTest UnifiedTouchbackMasterPeerTest PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
             set_tests_properties(UnifiedTouchbackMasterTest UnifiedTouchbackMasterPeerTest PROPERTIES
                 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")

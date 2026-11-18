@@ -30,6 +30,11 @@
   "nonLaunchingProbe": "--launch-check",
   "options": [
     {
+      "name": "--internal-debug",
+      "arity": 0,
+      "profiles": ["unified"]
+    },
+    {
       "name": "--profile",
       "arity": 1,
       "choices": [

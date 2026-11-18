@@ -114,6 +114,7 @@ struct Rpc {
 };
 #include "touchback_window_pause_cases.h"
 #include "touchback_master_peer_cases.h"
+#include "receiver_settings_ws_cases.h"
 std::string AudioLibraryFingerprint() {
     const auto module=GetModuleHandleW(L"gstaudio-1.0-0.dll");require(module!=nullptr,"patched audio module actually loaded");
     std::wstring path(32768,L'\0');const auto length=GetModuleFileNameW(module,path.data(),static_cast<DWORD>(path.size()));require(length>0,"audio module path");path.resize(length);
@@ -623,6 +624,8 @@ void Run() {
     require(casting::SelectUnifiedProfile(app),"product default profile is Unified and ignores saved files");
     app.presentationProfile="unified";app.presentationStartupOverrides=R"({"enabledProtocols":[]})";
     const auto appOptions=casting::MakeUnifiedAppOptions(app);
+    require(!appOptions.internalDebug,"formal App hides the internal panel by default");
+    app.internalDebug=true;require(casting::MakeUnifiedAppOptions(app).internalDebug,"explicit App internal debug reaches the UI owner");
     require(casting::SelectUnifiedProfile(app) && appOptions.airplay.keyFile.empty(),"explicit Unified profile wins; disabled AirPlay does not touch product identity");
     require(appOptions.controlBindAddress=="127.0.0.1","formal App preserves loopback by default");
     app.controlBindAddress=L"0.0.0.0";
@@ -653,6 +656,7 @@ int main(int argc,char** argv){try{
     std::filesystem::create_directories(webviewProfile);
     require(SetEnvironmentVariableW(L"NEARCAST_WEBVIEW_PROFILE_ROOT",webviewProfile.c_str())&&SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER",webviewProfile.c_str()),"process-isolated WebView fixture profile");
     const std::string mode=argc>1?argv[1]:"";
+    if(mode=="--receiver-settings-ws-only"){CheckReceiverSettingsWs();return 0;}
     if(mode=="--touchback-master-only"){CheckTouchbackMaster();return 0;}
     if(mode=="--touchback-master-peer-only"){CheckTouchbackMasterPeer();return 0;}
     if(mode=="--touchback-window-pause-only"){CheckTouchbackWindowPause();CheckTouchbackWindowPause(true);return 0;}

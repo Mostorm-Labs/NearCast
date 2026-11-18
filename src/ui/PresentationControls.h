@@ -95,6 +95,7 @@ struct ControlsFrame {
     std::string settingsRevision="0";
     std::uint32_t sidebarPage=0,sidebarPageCount=1;
     bool supportsMeeting=false,canPersist=false;
+    bool presentationSelected=false;
     bool touchbackMasterEnabled=true;
 };
 enum class PresentationTouchPhase { Down, Move, Up, Cancel };
@@ -205,6 +206,7 @@ ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
 ControlRect AirPlayPasswordBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice=false);
 ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi,double requestedHeightDip=0);
+ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi);
 // Observes committed admissions, independent of resize/layout/lifecycle recovery.
 class FocusAdmissionNotice {
 public:

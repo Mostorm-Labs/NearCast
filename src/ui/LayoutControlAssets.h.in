@@ -1,0 +1,7 @@
+#pragma once
+#include <string>
+namespace nearcast::ui {
+inline std::wstring LayoutControlAssetsScript(){
+    return LR"NCICON(const layoutSwitchIcon='@NEARCAST_LAYOUT_SWITCH_ICON@';)NCICON";
+}
+}

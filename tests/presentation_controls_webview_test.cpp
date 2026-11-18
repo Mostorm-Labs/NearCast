@@ -212,7 +212,7 @@ void pageBehavior(){
     nlohmann::json row={{"target",target},{"enabled",false},{"effective",false},{"visible",true},
         {"inputControl",{{"visible",true},{"enabled",false},{"tone","neutral"},{"supported",true},{"masterEnabled",true}}},
         {"toolbar",{{"x",584},{"y",260},{"width",40},{"height",200}}}};
-    nlohmann::json frame={{"type","frame"},{"rows",nlohmann::json::array({row})}};
+    nlohmann::json frame={{"type","frame"},{"internalDebug",true},{"rows",nlohmann::json::array({row})}};
     frame["window"]={{"visible",true},{"maximized",false},{"fullscreen",false},
         {"bounds",{{"x",0},{"y",0},{"width",1280},{"height",56}}}};
     frame["touchback"]={{"capability",{{"inputTypes",{"touch"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast"}}}},{"available",true},{"enabled",false},{"targets",nlohmann::json::array({{{"target",target},{"receiverOptIn",false},{"controllerRequested",false},{"effectiveEnabled",false},{"lifecycleState","inactive"}}})}};
@@ -396,7 +396,7 @@ void pageBehavior(){
     focusVisuals["viewToast"]={{"visible",true},{"layout","Presentation layout"},{"view","Focus view"}};
     focusVisuals["viewPreview"]={{"x",640},{"y",56},{"height",664},{"label","Release for Split view"}};
     view->PostWebMessageAsJson(wide(focusVisuals.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('#toast-layout').textContent+'|'+document.querySelector('#toast-view').textContent")=="Presentation layout|Focus view";},"actual English view toast appears");
+    wait([&]{return script(L"document.querySelector('#toast-layout').textContent+'|'+document.querySelector('#toast-view').textContent")=="Presentation Mode|Focus view";},"actual English view toast appears");
     check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return [s.borderRadius,s.width,s.height,s.fontSize]})()")==nlohmann::json::array({"16px","320px","64px","18px"}),"toast uses the scaled Figma floating-panel radius while retaining its existing size");
     check(script(L"(()=>{const s=getComputedStyle(document.querySelector('#view-toast'));return [s.backgroundColor,s.borderColor,s.backdropFilter]})()")
         ==nlohmann::json::array({"rgba(28, 30, 34, 0.86)","rgba(255, 255, 255, 0.1)","none"}),"toast shares the matte surface and has no blur pass in either renderer");
@@ -407,7 +407,7 @@ void pageBehavior(){
     wait([&]{return script(L"getComputedStyle(document.getElementById('view-toast')).backdropFilter")=="none";},"standalone HTML keeps the same blur-free matte toast");
     check(script(L"(()=>{const a=getComputedStyle(document.querySelector('#toast-layout')),b=getComputedStyle(document.querySelector('#toast-view'));return parseInt(a.fontWeight)>parseInt(b.fontWeight)&&parseFloat(a.fontSize)>parseFloat(b.fontSize)&&getComputedStyle(document.querySelector('#view-toast')).flexDirection==='column'})()")==true,"Layout is the heavier first line; View is a lighter separate line");
     auto gridToast=focusVisuals;gridToast["viewToast"]={{"visible",true},{"layout","Grid layout"},{"view",""}};view->PostWebMessageAsJson(wide(gridToast.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('#toast-layout').textContent==='Grid layout'&&document.querySelector('#toast-view').hidden")==true;},"Grid toast never exposes the retired Split view name");
+    wait([&]{return script(L"document.querySelector('#toast-layout').textContent==='Grid Mode'&&document.querySelector('#toast-view').hidden")==true;},"Grid toast follows the public mode name");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#view-toast').hidden")==true;},"host expiry removes toast and canceled guide");
     auto noticeVisuals=frame;noticeVisuals["viewToast"]={{"visible",true},{"text","NearHub Cast joined. Double-click to show all."},{"bounds",{{"x",380},{"y",628},{"width",520},{"height",64}}}};

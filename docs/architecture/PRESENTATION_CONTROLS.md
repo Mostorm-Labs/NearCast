@@ -1,6 +1,10 @@
 # Unified per-view controls
 
-Remote control now has a separate tab in receiver settings. It shares its typed
+The public top-left entry switches Grid Mode / Presentation Mode. The original
+settings panel is available only with `--internal-debug`; WS controls remain
+available independently. See [the layout selector and WS audit](../implementation/RX_LAYOUT_SELECTOR_AND_WS_CONTROLS.md).
+
+Remote control has a separate tab in the internal receiver settings. It shares its typed
 input state cards with the ControlPlane debugger; local permission, requested
 control and actual input remain separate. See the
 [RX control contract](../contracts/RX_TOUCHBACK_CONTROL.md) for all lifecycle,
@@ -10,7 +14,7 @@ First version: NearCast-owned WebView2 UI over native D3D11 video. It does not
 decode, copy or render video in HTML, nor own audio policy or protocol sessions.
 
 - Each applied presentation region has a right-side, vertically centered toolbar:
-  audio enable/mute, then stop casting. It follows the applied layout, not a
+  expand/restore, remote control, audio enable/mute, then stop casting. It follows the applied layout, not a
   second geometry strategy. Window letterboxing and DPI are accounted for.
 - Mouse movement into a region and a touch/pen tap reveal its toolbar. A reveal
   tap is consumed and never becomes mute/stop. Controls fade after inactivity;

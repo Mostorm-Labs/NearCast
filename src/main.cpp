@@ -506,6 +506,7 @@ Compatibility aliases:
   --hid-catch-up-trigger-ms <0..60000>    Alias for --hid-max-queue-latency-ms.
 
 Notes:
+  --internal-debug                      Show the internal receiver settings entry (Unified only).
   --launch-check                        Validate and report JSON without starting services.
   Unknown arguments are reported as not applied and ignored. Numeric HID fields accept decimal or 0x-prefixed hex.
   Runtime HID flow/audio/window controls are also available through the WebSocket ControlPlane.
@@ -935,7 +936,9 @@ ParsedCommandLine ParseCommandLine()
             {L"--presentation-split-on-double-click","presentationGridOnDoubleClick"},
             {L"--presentation-grid-on-double-click","presentationGridOnDoubleClick"}};
         const auto meetingField=meetingFields.find(arg);
-        if(meetingField!=meetingFields.end()) {
+        if(arg==L"--internal-debug") {
+            options.internalDebug=true;
+        } else if(meetingField!=meetingFields.end()) {
             if(i+1>=argc){parsed.valid=false;break;}
             const std::wstring value=argv[++i];const std::string text(value.begin(),value.end());
             nlohmann::json setting;
@@ -1341,7 +1344,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
             parsed.options.airplay.authMode==AirPlayAuthMode::None?"none":"legacyOnly";
         const nlohmann::json report={{"schemaVersion",1},{"valid",valid},{"profile",profile},
             {"startup",startup},{"settingsPersistence",false},{"ignoredOptions",parsed.ignoredOptions},
-            {"airplayAuthentication",auth},{"airplayName",LaunchUtf8(parsed.options.airplay.name)},{"runtimeInitialized",false}};
+            {"airplayAuthentication",auth},{"airplayName",LaunchUtf8(parsed.options.airplay.name)},{"internalDebug",parsed.options.internalDebug},{"runtimeInitialized",false}};
         const auto json=report.dump(-1,' ',true)+"\n";
         PrintTextAndExit(std::wstring(json.begin(),json.end()));return valid?0:2;
     }

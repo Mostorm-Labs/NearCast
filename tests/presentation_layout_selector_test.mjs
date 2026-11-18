@@ -1,0 +1,128 @@
+// Exercises the shipping page in an isolated headless Edge, without desktop input.
+// Catches exposing the debug panel by default, stale/optimistic layout state,
+// missing settings fences, and native/DOM menu bounds disagreeing after resize.
+import assert from 'node:assert/strict';
+import {spawn, execFileSync} from 'node:child_process';
+import {mkdtemp, mkdir, readFile, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {pathToFileURL} from 'node:url';
+
+let [pageFile, outputDirectory, testOutput] = process.argv.slice(2);
+if(pageFile==='--page-exe') {
+  await mkdir(testOutput,{recursive:true});
+  const executable=outputDirectory;outputDirectory=testOutput;pageFile=path.join(testOutput,'presentation-page.html');
+  execFileSync(executable,['--dump-page',pageFile],{windowsHide:true,stdio:'pipe'});
+}
+assert(pageFile && outputDirectory, 'Usage: node presentation_layout_selector_test.mjs page.html output-directory');
+const profile = await mkdtemp(path.join(tmpdir(), 'nearcast-layout-test-'));
+const edge = process.env.NEARCAST_TEST_EDGE || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+const browser = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-extensions',
+  '--remote-debugging-port=0', '--remote-allow-origins=*', `--user-data-dir=${profile}`, 'about:blank'],
+  {windowsHide:true, stdio:'ignore'});
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let socket;
+try {
+  let port;
+  for (let i=0; i<200; ++i) {
+    try { port = Number((await readFile(path.join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]); break; }
+    catch { await sleep(50); }
+  }
+  assert(port, 'isolated headless browser starts');
+  const tabs = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  socket = new WebSocket(tabs.find(tab=>tab.type==='page').webSocketDebuggerUrl);
+  await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});
+  let next=0,loaded=0;const pending=new Map();
+  socket.onmessage=event=>{
+    const message=JSON.parse(event.data), task=pending.get(message.id);
+    if(message.method==='Page.loadEventFired')++loaded;
+    if(task){pending.delete(message.id);clearTimeout(task.timer);message.error?task.reject(Error(JSON.stringify(message.error))):task.resolve(message.result);}
+  };
+  const cdp=(method,params={})=>new Promise((resolve,reject)=>{
+    const id=++next,timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timeout: '+method));},10000);
+    pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));
+  });
+  const js=async expression=>{
+    const result=await cdp('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
+    assert(!result.exceptionDetails,JSON.stringify(result.exceptionDetails));return result.result.value;
+  };
+  const navigate=async()=>{
+    const before=loaded;await cdp('Page.navigate',{url:pathToFileURL(path.resolve(pageFile)).href});
+    for(let i=0;i<200&&loaded===before;++i)await sleep(30);
+    assert(loaded>before,'test page finished navigating');
+  };
+  await cdp('Page.enable');
+  const userAgent=(await cdp('Browser.getVersion')).userAgent;
+  await cdp('Network.setUserAgentOverride',{userAgent,acceptLanguage:'en-US,en'});
+  await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`
+    globalThis.__rxMessages=[];
+    globalThis.chrome={webview:{postMessage:m=>__rxMessages.push(m),addEventListener:(name,fn)=>{globalThis.__rxReceive=fn;}}};
+  `});
+  await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
+  await navigate();
+  for(let i=0;i<100&&!(await js('typeof __rxReceive===\"function\"'));++i)await sleep(30);
+  assert.equal(await js('!!document.getElementById("layout-toggle")'),true,'normal mode has a separate layout selector');
+  const target={session:{id:'layout-fixture',generation:'9007199254740993'},slotId:0,bindingGeneration:'4',lifecycleGeneration:'7'};
+  let frame={type:'frame',nativeMaterial:true,internalDebug:false,rows:[],
+    window:{visible:true,bounds:{x:0,y:0,width:1280,height:56}},
+    meeting:{supported:true,enabled:true,view:'split',mode:'automatic',layoutMode:'grid',contentAdaptation:'auto-fit',
+      revision:'9007199254740993',settingsRevision:'9007199254740994',menuOpen:false,layoutMenuOpen:false,
+      layoutMenuBounds:{x:8,y:60,width:260,height:132},presentationTarget:target,page:0,pageCount:1},
+    touchback:{available:true,masterEnabled:true,targets:[]}};
+  const send=()=>js(`__rxReceive({data:${JSON.stringify(frame)}})`);
+  const messages=()=>js('__rxMessages.splice(0)');
+  await send();await messages();
+  assert.equal(await js('document.getElementById("meeting-toggle").hidden'),true,'debug entry is hidden by default');
+  await js('document.getElementById("meeting-toggle").click()');
+  assert.deepEqual(await messages(),[],'hidden debug entry cannot open the settings panel');
+  await js('document.getElementById("layout-toggle").click()');
+  assert.deepEqual(await messages(),[{type:'layout-menu',open:true}]);
+  frame.meeting.layoutMenuOpen=true;await send();
+  assert.equal(await js('document.getElementById("layout-menu").hidden'),false);
+  assert.equal(await js('document.getElementById("layout-grid").getAttribute("aria-checked")'),'true');
+  assert.deepEqual(await js('["layout-grid-label","layout-presentation-label"].map(id=>document.getElementById(id).textContent)'),['Grid Mode','Presentation Mode']);
+  assert.deepEqual(await js('(()=>{const r=document.getElementById("layout-menu").getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()'),[8,60,260,132]);
+  const icon=await js('(async()=>{const image=document.querySelector("#layout-toggle img");await image.decode();const r=image.getBoundingClientRect();return {w:image.naturalWidth,h:image.naturalHeight,rendered:r.width,local:image.src.startsWith("data:image/svg+xml,")}})()');
+  assert.equal(icon.local,true,'layout glyph has no temporary Figma dependency');assert.equal(icon.w,40);assert.equal(icon.h,40);
+  assert(Math.abs(icon.rendered-40/3)<.05,'original SVG is scaled with the entire 48px icon slot');
+  const hover=await js('(()=>{const r=document.getElementById("layout-presentation").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+20}})()');
+  await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...hover});await sleep(150);
+  assert.equal(await js('getComputedStyle(document.querySelector("#layout-presentation .layout-preview")).borderColor'),'rgba(255, 255, 255, 0.45)','hover highlights a card without selecting it');
+  assert.equal(await js('document.getElementById("layout-grid").getAttribute("aria-checked")'),'true');
+  await js('document.getElementById("layout-presentation").click();document.getElementById("layout-presentation").click()');
+  let commands=(await messages()).filter(m=>m.type==='meeting-setting');assert.equal(commands.length,1,'pending click cannot duplicate a mutation');
+  assert.equal(commands[0].field,'layoutMode');assert.equal(commands[0].value,'presentation');
+  assert.equal(commands[0].expectedSettingsRevision,'9007199254740994','layout mutation retains the full uint64 fence');
+  assert.equal(await js('document.getElementById("layout-grid").getAttribute("aria-checked")'),'true','selection waits for committed state');
+  await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:commands[0].requestId,accepted:false})}})`);
+  assert.equal(await js('document.getElementById("layout-menu").hidden'),false,'rejected switch keeps retry controls available');
+  assert.equal(await js('!!document.getElementById("layout-result").textContent'),true,'failed switch is visible');
+  await js('document.getElementById("layout-presentation").click()');commands=(await messages()).filter(m=>m.type==='meeting-setting');
+  assert.equal(commands.length,1);frame.meeting.layoutMode='presentation';frame.meeting.view='focus';frame.meeting.primaryTarget=target;await send();
+  await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:commands[0].requestId,accepted:true})}})`);
+  assert.equal(await js('document.getElementById("layout-presentation").getAttribute("aria-checked")'),'true','Focus still belongs to Presentation Mode');
+  await messages();frame.internalDebug=true;frame.meeting.layoutMenuOpen=false;frame.meeting.menuOpen=true;await send();
+  assert.equal(await js('document.getElementById("meeting-toggle").hidden'),false,'explicit debug startup exposes the original panel');
+  assert.equal(await js('document.getElementById("meeting-menu").hidden'),false);
+  frame.internalDebug=false;frame.meeting.layoutMenuOpen=true;await send();
+  assert.equal(await js('document.getElementById("meeting-menu").hidden'),true,'stale open state cannot bypass the debug gate');
+  await js('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+  assert((await messages()).some(m=>m.type==='layout-menu'&&m.open===false),'Escape dismisses the layout menu');
+  await cdp('Emulation.setDeviceMetricsOverride',{width:300,height:240,deviceScaleFactor:1.5,mobile:false});
+  frame.window.bounds.width=300;frame.meeting.layoutMenuBounds={x:8,y:60,width:260,height:132};await send();
+  const geometry=await js('(()=>{const menu=document.getElementById("layout-menu").getBoundingClientRect();return {right:menu.right,bottom:menu.bottom,scroll:document.documentElement.scrollWidth}})()');
+  assert(geometry.right<=300&&geometry.bottom<=240&&geometry.scroll<=300,'compact viewport retains both modes without overflow');
+  await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
+  frame.window.bounds.width=1280;await send();
+  const screenshot=await cdp('Page.captureScreenshot',{format:'png'});
+  await writeFile(path.join(outputDirectory,'layout-selector-headless.png'),Buffer.from(screenshot.data,'base64'));
+  for(const [language,wanted] of [['zh-CN',['网格模式','演示模式']],['zh-TW',['網格模式','簡報模式']],['fr-FR',['Grid Mode','Presentation Mode']]]){
+    await cdp('Network.setUserAgentOverride',{userAgent,acceptLanguage:language});
+    await navigate();
+    for(let i=0;i<100&&!(await js('typeof __rxReceive===\"function\"&&!!document.getElementById("layout-toggle")'));++i)await sleep(30);
+    await send();
+    assert.deepEqual(await js('["layout-grid-label","layout-presentation-label"].map(id=>document.getElementById(id).textContent)'),wanted,'mode labels follow the user language and English fallback');
+  }
+  console.log('Headless layout selector: default/debug gates, fenced commands, confirmed selection, rejection, Escape, geometry, Figma glyph, hover and translations passed.');
+  await cdp('Browser.close').catch(()=>{});
+} finally {socket?.close();browser.kill();}

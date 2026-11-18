@@ -19,7 +19,7 @@ public:
     // Creates hidden windows. Media/pre-share activity may show the presentation;
     // auth alone uses a separate AirPlay-only prompt when allowDisplay is true.
     // Explicit control-plane raise remains available.
-    bool Start(bool allowDisplay=true);
+    bool Start(bool allowDisplay=true,bool internalDebug=false);
     PresentationWindowState WindowState() const;
     // Visual strip state is separate from its transparent drag input region.
     bool ControlsVisible() const;

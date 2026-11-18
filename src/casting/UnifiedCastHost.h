@@ -16,6 +16,7 @@ struct UnifiedCastHostOptions {
     std::string controlBindAddress="127.0.0.1";
     // visible permits automatic display on admission/auth; Start is hidden.
     bool controls=true,visible=true,syntheticOutput=false,mediaDiagnostics=false;
+    bool internalDebug=false; // Local diagnostic panel only; does not gate WS control.
     std::string gstreamerRoot;
     airplay::AirPlayProtocolService::Config airplay;
     airplay::ProtocolObserver* diagnostics=nullptr;

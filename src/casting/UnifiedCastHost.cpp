@@ -840,7 +840,7 @@ struct UnifiedCastHost::Impl {
         ui::ControlsFrame frame;
         frame.canvasWidth=state.presentationSurfaceWidth;
         frame.canvasHeight=state.presentationSurfaceHeight;
-        frame.supportsMeeting=true;frame.meeting=state.meeting;frame.meetingView=state.meetingView;frame.primary=state.primarySession;frame.meetingRevision=state.meetingRevision;
+        frame.supportsMeeting=true;frame.presentationSelected=state.presentationSelected;frame.meeting=state.meeting;frame.meetingView=state.meetingView;frame.primary=state.primarySession;frame.meetingRevision=state.meetingRevision;
         frame.preferredPrimary=state.preferredPrimarySession;frame.contentAdaptation=state.layoutMode;
         frame.sidebarPage=state.sidebarPage;frame.sidebarPageCount=state.sidebarPageCount;frame.canPersist=static_cast<bool>(store);frame.touchbackMasterEnabled=touchbackMasterEnabled;
         const auto settings=control->Call("cast.getStatus",{{"controlVersion",1},{"include",Json::array({"presentationSettings"})}});
@@ -949,7 +949,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         bootstrap.runtimeBinDirectory=(root/"bin").u8string();bootstrap.pluginPath=(root/"lib/gstreamer-1.0").u8string();
         bootstrap.pluginSystemPath=bootstrap.pluginPath;bootstrap.pluginScanner=(root/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();
         if(!media::gstreamer::ConfigureGStreamerRuntime(bootstrap))throw std::runtime_error("GStreamer bootstrap failed");
-        if(s.options.controls) {s.ui=std::make_unique<ui::PresentationControlsHost>();if(!s.ui->Start(s.options.visible))throw std::runtime_error(s.ui->Error());}
+        if(s.options.controls) {s.ui=std::make_unique<ui::PresentationControlsHost>();if(!s.ui->Start(s.options.visible,s.options.internalDebug))throw std::runtime_error(s.ui->Error());}
         s.runtime=std::make_shared<gst::HidConcurrentPresentationRuntime>();gst::HidUnifiedPresentationOptions output;
         output.outputMode=s.options.syntheticOutput?gst::PresentationOutputMode::SyntheticTest:gst::PresentationOutputMode::Product;
         output.mediaDiagnostics=s.options.mediaDiagnostics;

@@ -54,7 +54,7 @@ UnifiedCastHostOptions MakeUnifiedAppOptions(const AppOptions& options,int showC
     // Host::Start always creates a hidden window. WinMain SW_HIDE controls
     // initial visibility only; it must not disable later admissions/auth UI.
     // Engineering callers can still explicitly set HostOptions::visible=false.
-    (void)showCommand;result.visible=true;
+    (void)showCommand;result.visible=true;result.internalDebug=options.internalDebug;
     wchar_t handoff[2]{};
     if(GetEnvironmentVariableW(L"NEARCAST_STARTUP_WEBCAST_CODE_STDOUT",handoff,2)==1&&handoff[0]==L'1'){
         const HANDLE output=GetStdHandle(STD_OUTPUT_HANDLE);const auto type=GetFileType(output);

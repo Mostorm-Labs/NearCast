@@ -22,6 +22,8 @@ foreach($protocols in @('hid','airplay','webcast','airplay,webcast','hid,airplay
 }
 $entry=Invoke-Plan '-r --presentation-auto-enter false'
 if(($entry.forwardedArguments -join '|') -ne '--presentation-auto-enter|false'){throw 'Auto-entry flag forwarding failed'}
+$internalDebug=Invoke-Plan '-r --internal-debug'
+if(($internalDebug.forwardedArguments -join '|') -ne '--internal-debug' -or $internalDebug.notApplied.Count){throw 'Internal debug must be an explicit supported Unified switch'}
 foreach($capacity in @(1,2,4,9,16)) {
     $plan=Invoke-Plan "-r --capacity $capacity"
     if(($plan.forwardedArguments -join '|') -ne "--capacity|$capacity"){throw 'Capacity forwarding failed'}
@@ -131,6 +133,15 @@ if(!$child.WaitForExit(15000) -or !(Test-Path -LiteralPath (Join-Path $PSScriptR
     if($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($resolved).StartsWith('nearcast-launch-environment-') -and (Test-Path -LiteralPath $resolved)){Remove-Item -LiteralPath $resolved -Recurse -Force}
 }
 if($Executable) {
+    foreach($debugEnabled in @($false,$true)) {
+        $debugProbe=[Diagnostics.ProcessStartInfo]::new([IO.Path]::GetFullPath($Executable))
+        $debugProbe.UseShellExecute=$false;$debugProbe.CreateNoWindow=$true;$debugProbe.RedirectStandardOutput=$true;$debugProbe.RedirectStandardError=$true
+        $debugProbe.Arguments='--launch-check --protocols webcast --capacity 4'+$(if($debugEnabled){' --internal-debug'}else{''})
+        $debugProcess=[Diagnostics.Process]::Start($debugProbe);$debugJson=$debugProcess.StandardOutput.ReadToEnd();$debugErrors=$debugProcess.StandardError.ReadToEnd();$debugProcess.WaitForExit()
+        if($debugProcess.ExitCode){throw "Internal debug launch check failed: $debugErrors"}
+        $debugActual=$debugJson|ConvertFrom-Json
+        if($debugActual.internalDebug -ne $debugEnabled -or $debugActual.runtimeInitialized -or $debugActual.startup.capacity -ne 4 -or ($debugActual.startup.enabledProtocols -join ',') -ne 'webcast' -or $debugActual.ignoredOptions.Count){throw 'Internal debug flag must not alter protocols/capacity or initialize the receiver'}
+    }
     $start=[Diagnostics.ProcessStartInfo]::new([IO.Path]::GetFullPath($Executable));$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
     $start.Arguments='--launch-check'
     $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()

@@ -2,7 +2,7 @@ import { TouchbackPanel, parseGestureSettings } from "./touchback-view.mjs";
 import "./touchback-view.css";
 import { settingDefinitions, settingFacts, displayValue, decodeSettingDraft } from "./control-console-model";
 import type { CastCodes } from "./cast-codes";
-import { object, type JsonObject, type JsonValue, type UnifiedDebugState, type WebCastBackendDebugState } from "./unified-control";
+import { object, touchbackMethod, type JsonObject, type JsonValue, type UnifiedDebugState, type WebCastBackendDebugState } from "./unified-control";
 
 const escape = (v: unknown) => String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 type ConsoleState = { unified: UnifiedDebugState; backend: WebCastBackendDebugState; connected: boolean;
@@ -24,18 +24,19 @@ export class ControlConsole {
   private legacyMessage = "";
   private legacyMethod = "";
   private nameDirty = false;
-  private inputModes=new Map<string,{inputMode:string;revision:string;gestureSettings?:JsonObject;gestureControlSupported?:boolean;supported?:boolean;source?:JsonObject}>();
+  private inputModes=new Map<string,{inputMode:string;revision:string;gestureSettings?:JsonObject;gestureControlSupported?:boolean;supported?:boolean;source?:JsonObject;error?:string}>();
   private modeQueries=new Map<number,{key:string;revision:string}>();
   private nextModeQuery=0;
   private master?:JsonObject;
   private masterQuery?:number;
   private masterFailed=false;
+  private masterError="";
   private touchbackPanel: TouchbackPanel;
   constructor(private readonly root: HTMLElement) {
     root.innerHTML = `<div class="console-heading"><div><h2>Receiver controls</h2></div><button class="secondary-action" data-refresh>Refresh state</button></div>
       <div class="console-health" role="status"></div><div class="receiver-overview"></div>
       <div class="receiver-actions"><button class="secondary-action" data-global-action="raise">Show receiver</button><button class="secondary-action" data-global-action="mute">Mute all</button><button class="secondary-action danger-action" data-global-action="stop-all">Stop all…</button><span class="global-confirm" role="status"></span></div>
-      <div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Layout & view</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>State events <span class="presentation-event-count">0</span></summary><p>Only complete synchronized state is displayed. Inspect full frames in Advanced.</p><ol class="presentation-event-list"></ol></details></section><section class="touchback-workspace" aria-label="Touchback control"><h3>Remote control</h3><button class="secondary-action" data-touchback-master disabled>Receiver input: unknown</button><p class="touchback-state" role="status"></p><div class="touchback-controls"></div></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Audio selection and actual output readiness are shown separately. Check the screen and speakers for media quality.</p>
+      <div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Layout & view</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>State events <span class="presentation-event-count">0</span></summary><p>Only complete synchronized state is displayed. Inspect full frames in Advanced.</p><ol class="presentation-event-list"></ol></details></section><section class="touchback-workspace" aria-label="Touchback control"><h3>Remote control</h3><button class="secondary-action" data-touchback-master disabled>Receiver input: unknown</button><button class="secondary-action" data-touchback-refresh>重新读取反控设置</button><p class="touchback-master-status" role="status"></p><p class="touchback-state" role="status"></p><div class="touchback-controls"></div></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Audio selection and actual output readiness are shown separately. Check the screen and speakers for media quality.</p>
       <section class="airplay-workspace"><h3>AirPlay</h3><p class="airplay-state" role="status"></p><label class="airplay-name-label">Receiver name<div class="setting-edit"><input data-airplay-name maxlength="63" autocomplete="off"><button class="secondary-action" data-airplay-rename>Rename</button></div></label><p class="password-policy"></p><details><summary>Authentication activity</summary><ol class="authentication-events"></ol></details></section>
       <section class="codes-workspace"><h3>Current pairing codes</h3><button class="secondary-action" data-refresh-codes>Refresh codes</button><p>AirPlay <strong data-code="airplay"></strong></p><p>WebCast <strong data-code="webcast"></strong></p><small>Current authentication / selected backend only. Credentials are redacted in Traffic and exports.</small></section>
       <section class="backend-workspace"><h3>WebCast backend</h3><div class="backend-state"></div></section></section>
@@ -45,13 +46,13 @@ export class ControlConsole {
       <p class="console-error" role="alert" hidden></p><div class="console-operation" role="status" aria-live="polite">No command sent.</div>`;
     this.touchbackPanel=new TouchbackPanel(root.querySelector<HTMLElement>(".touchback-controls")!,{onGestureSettings:(entry,settings)=>{
       if(!this.state)return;
-      try{const params=this.state.unified.prepare("cast.setInputMode",{gestureSettings:{...settings}},entry.key);this.sendLegacy("cast.setInputMode",params);}
+      try{const params=this.state.unified.prepare(this.inputMethod("cast.setInputMode"),{gestureSettings:{...settings}},entry.key);this.sendLegacy(this.inputMethod("cast.setInputMode"),params);}
       catch(error){this.state.error("Gesture settings were not sent",error);}
     }});
     root.addEventListener("change", e => {
       const element = e.target as HTMLInputElement | HTMLSelectElement;
       if(element.matches("[data-touchback-input-mode]")&&this.state){
-        try{const params=this.state.unified.prepare("cast.setInputMode",{inputMode:element.value},element.dataset.target!);this.sendLegacy("cast.setInputMode",params);}
+        try{const params=this.state.unified.prepare(this.inputMethod("cast.setInputMode"),{inputMode:element.value},element.dataset.target!);this.sendLegacy(this.inputMethod("cast.setInputMode"),params);}
         catch(error){this.state.error("Input mode request was not sent",error);}return;
       }
       if(element.matches("[data-touchback-resolution]")&&this.state){
@@ -72,6 +73,7 @@ export class ControlConsole {
         root.querySelectorAll<HTMLElement>("[data-setting-group]").forEach(row => row.hidden = row.dataset.settingGroup !== button.dataset.group);
         root.querySelector(".setting-rows")!.scrollTop = 0; return;
       }
+      if(button.hasAttribute("data-touchback-refresh")){this.invalidateMaster();this.modeQueries.clear();this.inputModes.clear();this.state.refresh();return;}
       if (button.hasAttribute("data-refresh")) {this.invalidateMaster(); for(const [key,mode]of this.inputModes)if(mode.inputMode==="unknown")this.inputModes.delete(key);this.state.refresh(); return; }
       if (button.hasAttribute("data-refresh-codes")) { this.state.refreshCodes(); return; }
       if (button.hasAttribute("data-query")) { this.query(); return; }
@@ -80,7 +82,7 @@ export class ControlConsole {
       try {
         if(button.hasAttribute("data-touchback-master")){
           if(typeof this.master?.enabled!=="boolean")throw new Error("Refresh receiver master state first");
-          this.sendLegacy("cast.setTouchbackMaster",this.state.unified.prepare("cast.setTouchbackMaster",{enabled:!this.master.enabled}));return;
+          this.sendLegacy(this.inputMethod("cast.setTouchbackMaster"),this.state.unified.prepare(this.inputMethod("cast.setTouchbackMaster"),{enabled:!this.master.enabled}));return;
         }
         if(button.hasAttribute("data-touchback-toggle")){
           const params=this.state.unified.prepare("cast.setTouchbackEnabled",{enabled:button.dataset.enabled==="true"},button.dataset.target!);
@@ -128,22 +130,30 @@ export class ControlConsole {
     const alert = this.root.querySelector<HTMLElement>(".console-error")!;
     alert.textContent = message; alert.hidden = false;
   }
-  invalidateMaster(){this.master=undefined;this.masterQuery=undefined;this.masterFailed=false;}
+  private inputMethod(name:string):string {
+    const method=touchbackMethod(this.state?.unified.capabilities,name);
+    if(!method)throw new Error("接收端未宣告该反控设置接口，请更新 RX 或检查连接地址。");
+    return method;
+  }
+  private inputReadError(result?:JsonObject,statusCode?:number):string {
+    return `读取反控设置失败${result?.reason?`: ${String(result.reason)}`:Number.isFinite(statusCode)?`（status ${statusCode}）`:""}。点击“重新读取反控设置”重试。`;
+  }
+  invalidateMaster(){this.master=undefined;this.masterQuery=undefined;this.masterFailed=false;this.masterError="";}
   acceptLegacyResponse(id:number,ok:boolean,result?:JsonObject,statusCode?:number){
-    if(this.masterQuery===id){this.masterQuery=undefined;this.master=ok&&typeof result?.enabled==="boolean"&&result.runtimeInstanceId===this.epoch?result:undefined;this.masterFailed=!this.master;if(this.state)this.update(this.state);return;}
-    if(this.legacyPending===id&&this.legacyMethod==="cast.setTouchbackMaster")this.invalidateMaster();
+    if(this.masterQuery===id){this.masterQuery=undefined;const legacy=touchbackMethod(this.state?.unified.capabilities,"cast.getTouchbackMaster")?.startsWith("nearcast.");this.master=ok&&typeof result?.enabled==="boolean"&&(result.runtimeInstanceId===this.epoch||(legacy&&result.runtimeInstanceId===undefined))?result:undefined;this.masterFailed=!this.master;this.masterError=this.masterFailed?this.inputReadError(result,statusCode):"";if(this.state)this.update(this.state);return;}
+    if(this.legacyPending===id&&["cast.setTouchbackMaster","nearcast.setTouchbackMaster"].includes(this.legacyMethod))this.invalidateMaster();
     const query=this.modeQueries.get(id);
-    if(query){this.modeQueries.delete(id);const mode=ok&&(result?.inputMode==="native"||result?.inputMode==="touch-to-mouse")?String(result.inputMode):"unknown";this.inputModes.set(query.key,{inputMode:mode,revision:query.revision,gestureSettings:parseGestureSettings(result?.gestureSettings)?result?.gestureSettings as JsonObject:undefined,gestureControlSupported:result?.gestureControlSupported!==false,supported:result?.supported===true,source:object(result?.source)??undefined});if(this.state)this.update(this.state);return;}
+    if(query){this.modeQueries.delete(id);const mode=ok&&(result?.inputMode==="native"||result?.inputMode==="touch-to-mouse")?String(result.inputMode):"unknown";this.inputModes.set(query.key,{inputMode:mode,revision:query.revision,gestureSettings:parseGestureSettings(result?.gestureSettings)?result?.gestureSettings as JsonObject:undefined,gestureControlSupported:result?.gestureControlSupported!==false,supported:typeof result?.supported==="boolean"?result.supported:undefined,source:object(result?.source)??undefined,error:mode==="unknown"?this.inputReadError(result,statusCode):undefined});if(this.state)this.update(this.state);return;}
     if(this.legacyPending!==id)return;
-    if(this.legacyMethod==="cast.setInputMode")this.inputModes.clear();
+    if(["cast.setInputMode","nearcast.setInputMode"].includes(this.legacyMethod))this.inputModes.clear();
     if(result?.reason==="UNKNOWN_OUTCOME"||statusCode===0x0006||statusCode===0x003e){this.requestTimedOut(id);return;}
     this.legacyPending=undefined;
     if(ok&&this.state)this.state.unified.stale=true;
     this.legacyMessage=ok?`${this.legacyMethod}: request accepted${result?.publishState?` · Discovery: ${result.publishState}`:""}. Refreshing observed state; acceptance is not cleanup or publication proof.`:`${this.legacyMethod}: request failed${result?.reason?`: ${result.reason}`:""}. No retry was sent.`;
   }
   requestTimedOut(id:number){
-    if(this.masterQuery===id){this.masterQuery=undefined;this.master=undefined;this.masterFailed=true;return;}
-    const query=this.modeQueries.get(id);if(query){this.modeQueries.delete(id);this.inputModes.set(query.key,{inputMode:"unknown",revision:query.revision});if(this.state)this.update(this.state);return;}
+    if(this.masterQuery===id){this.masterQuery=undefined;this.master=undefined;this.masterFailed=true;this.masterError="读取反控总开关超时。点击“重新读取反控设置”重试。";return;}
+    const query=this.modeQueries.get(id);if(query){this.modeQueries.delete(id);this.inputModes.set(query.key,{inputMode:"unknown",revision:query.revision,error:"读取输入模式超时。点击“重新读取反控设置”重试。"});if(this.state)this.update(this.state);return;}
     if(this.legacyPending!==id)return;this.legacyPending=undefined;
     if(this.state)this.state.unified.stale=true;
     this.legacyMessage="Result unknown. Refresh state before another action. No request was replayed.";
@@ -219,14 +229,16 @@ export class ControlConsole {
       ["Audio",audio?.masterMuted===true?"Master muted":`${displayValue(audio?.mixMode)} · ${displayValue(audio?.controlMode)}`]
     ].map(([title,value])=>`<div><span>${escape(title)}</span><strong>${fresh?escape(value):"—"}</strong></div>`).join("");
     const supported=Array.isArray(caps?.methods)?caps.methods:[];
-    if(fresh&&supported.includes("cast.getTouchbackMaster")&&!this.master&&!this.masterQuery&&!this.masterFailed){
+    if(fresh&&touchbackMethod(caps,"cast.getTouchbackMaster")&&!this.master&&!this.masterQuery&&!this.masterFailed){
       this.masterQuery=-1;
-      this.masterQuery=state.send("cast.getTouchbackMaster",{});
+      this.masterQuery=state.send(this.inputMethod("cast.getTouchbackMaster"),{});
     }
     const masterButton=this.root.querySelector<HTMLButtonElement>("[data-touchback-master]")!;
-    masterButton.disabled=locked||!this.master||!supported.includes("cast.setTouchbackMaster");
+    masterButton.disabled=locked||!this.master||!touchbackMethod(caps,"cast.setTouchbackMaster");
     masterButton.textContent=`Receiver input: ${typeof this.master?.enabled==="boolean"?(this.master.enabled?"On":"Off"):"unknown"}`;
     masterButton.setAttribute("aria-pressed",String(this.master?.enabled===true));
+    this.root.querySelector<HTMLButtonElement>("[data-touchback-refresh]")!.disabled=!connected;
+    this.root.querySelector(".touchback-master-status")!.textContent=!connected?"连接接收端后读取反控设置。":!touchbackMethod(caps,"cast.getTouchbackMaster")?"接收端未宣告反控总开关接口，请确认 RX 版本和连接地址。":this.masterError||(!this.master?"正在读取反控总开关…":"");
     for(const [action,method] of [["raise","cast.setWindowState"],["mute","cast.setMuted"],["stop-all","cast.stopSession"]]){
       const button=this.root.querySelector<HTMLButtonElement>(`[data-global-action="${action}"]`)!;
       button.disabled=locked||!supported.includes(method);
@@ -300,22 +312,22 @@ export class ControlConsole {
         return target?.sessionId===session?.id&&target?.sessionGeneration===session?.generation&&target?.slotId===String(choice.target.slotId)&&target?.bindingGeneration===choice.target.bindingGeneration&&target?.lifecycleGeneration===choice.target.lifecycleGeneration;
       }):undefined;
       const revision=String(state?.revision??""),cached=this.inputModes.get(choice.key);
-      if(fresh&&state&&methods.includes("cast.getInputMode")&&cached?.revision!==revision&&![...this.modeQueries.values()].some(query=>query.key===choice.key)){
+      if(fresh&&state&&touchbackMethod(caps,"cast.getInputMode")&&cached?.revision!==revision&&![...this.modeQueries.values()].some(query=>query.key===choice.key)){
         // send() synchronously renders the console. Reserve this query first
         // so nested renders cannot enqueue the same read again.
         const marker=--this.nextModeQuery,query={key:choice.key,revision};this.modeQueries.set(marker,query);
-        try{const params=unified.prepare("cast.getInputMode",{},choice.key),id=this.state!.send("cast.getInputMode",params);
+        try{const params=unified.prepare(this.inputMethod("cast.getInputMode"),{},choice.key),id=this.state!.send(this.inputMethod("cast.getInputMode"),params);
           if(id!==undefined)this.modeQueries.set(id,query);
         }finally{this.modeQueries.delete(marker);}
       }
       const mode=cached?.revision===revision?cached.inputMode:undefined;
       const source=Array.isArray(snapshot?.sessions)?snapshot.sessions.map(object).find(s=>object(s?.session)?.id===session?.id&&object(s?.session)?.generation===session?.generation):undefined;
-      return {key:choice.key,title:`Slot ${Number(choice.target.slotId)+1} · ${source?.protocol==="hid"?"NearCast":"WebCast"}`,target:choice.target,state:state?{...state,inputMode:mode,gestureSettings:cached?.gestureSettings,gestureControlSupported:cached?.gestureControlSupported,supported:cached?.supported??false,source:cached?.source}:state,
-        context:{inputModeKnown:mode==="native"||mode==="touch-to-mouse"}};
+      return {key:choice.key,title:`Slot ${Number(choice.target.slotId)+1} · ${source?.protocol==="hid"?"NearCast":"WebCast"}`,target:choice.target,state:state?{...state,inputMode:mode,gestureSettings:cached?.gestureSettings,gestureControlSupported:cached?.gestureControlSupported,supported:cached?.supported,source:cached?.source}:state,
+        context:{inputModeKnown:mode==="native"||mode==="touch-to-mouse",feedback:cached?.error??(!touchbackMethod(caps,"cast.getInputMode")?"接收端未宣告输入模式／手势设置接口，请更新 RX 或检查连接地址。":!mode?"正在读取输入模式和手势设置…":"")}};
     }):[];
     this.touchbackPanel.update(entries,{surface:"controller",capability:touchCapability,synchronized:fresh,busy:!!this.busyCommand||!!this.legacyPending,
       canSetEnabled:methods.includes("cast.setTouchbackEnabled")&&touchCapability?.supportsControlPlane===true,
-      canSetInputMode:methods.includes("cast.setInputMode"),canSetResolution:methods.includes("cast.setTouchbackResolutionPreference")});
+      canSetInputMode:!!touchbackMethod(caps,"cast.setInputMode"),canSetResolution:methods.includes("cast.setTouchbackResolutionPreference")});
     this.root.querySelector(".source-count")!.textContent = String(choices.length);
     this.root.querySelector(".source-cards")!.innerHTML = choices.length ? choices.map(choice => {
       const session = object(choice.target.session), same = (value: JsonValue) => { const s = object(value); return !!s && !!session && s.id === session.id && s.generation === session.generation; };

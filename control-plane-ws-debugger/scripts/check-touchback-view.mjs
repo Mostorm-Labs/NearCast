@@ -75,3 +75,9 @@ assert.equal(parseGestureSettings(legacyGestures).scrollSpeed,1,'old settings ge
 for(const scrollSpeed of [0.5,1,2,2.5,4])assert.equal(parseGestureSettings({...legacyGestures,scrollSpeed}).scrollSpeed,scrollSpeed);
 for(const scrollSpeed of [0.49,4.01,NaN,Infinity,'2',true,null])assert.equal(parseGestureSettings({...legacyGestures,scrollSpeed}),null);
 assert.equal(parseGestureSettings({...legacyGestures,extra:true}),null,'unknown settings remain rejected');
+
+view=touchbackView({...idle,receiverOptIn:false},{...context,canSetInputMode:true,inputModeKnown:false});
+assert.equal(view.action.enabled,false);assert.equal(view.mode.visible,true);assert.equal(view.mode.enabled,false);
+assert.doesNotMatch(view.message,/仅支持.*原生客户端/,'unread policy must remain unknown');
+view=touchbackView({...idle,supported:false,inputMode:'touch-to-mouse'},{...context,canSetInputMode:true,inputModeKnown:true});
+assert.equal(view.mode.enabled,false);assert.equal(view.gestures.enabled,false,'confirmed unsupported source cannot edit policy');

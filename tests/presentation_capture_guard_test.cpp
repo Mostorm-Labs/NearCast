@@ -39,7 +39,7 @@ void selfCaptureGuard(bool guarded){
         // GPU/capture initialization can outlive the source-controls lease on
         // a cold profile. Keep this fixture's chrome revealed while sampling.
         unsigned revealPulse=0;
-        try {wait([&]{SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++revealPulse%11),client.bottom/2));refresh();const auto value=capture.Sample(parent,sample);if(!value)return false;captured=*value;const auto red=GetRValue(captured);return guarded?std::abs(int(red)-12)<=2:std::abs(int(red)-49)<=4;},
+        try {wait([&]{SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++revealPulse%11),client.bottom/2));refresh();const auto value=capture.Sample(parent,sample);if(!value)return false;captured=*value;const auto red=GetRValue(captured);return guarded?std::abs(int(red)-12)<=2:std::abs(int(red)-46)<=4;},
             guarded?"same-monitor capture excludes receiver chrome and reveals the fixture behind it":"ordinary mode keeps receiver chrome available to monitor capture",4000);}
         catch(...){std::cout<<"guard="<<guarded<<" captured="<<int(GetRValue(captured))<<','<<int(GetGValue(captured))<<','<<int(GetBValue(captured))<<std::endl;throw;}
         const auto initial=captured;
@@ -52,7 +52,7 @@ void selfCaptureGuard(bool guarded){
                 check(got,"same-screen feedback sample is available");Sleep(25);
             }
             std::cout<<"ordinary feedback initial="<<int(GetRValue(initial))<<" final="<<int(GetRValue(captured))<<std::endl;
-            check(std::abs(int(GetRValue(captured))-40)<=5,"contrast-safe source controls remain bounded during same-screen feedback");
+            check(std::abs(int(GetRValue(captured))-44)<=4,"matte source controls remain bounded during same-screen feedback");
         }else{
             sourceColor=captured;wait([&]{refresh();const auto next=capture.Sample(parent,sample);if(!next)return false;captured=*next;return std::abs(int(GetRValue(captured))-12)<=2;},"guarded feedback remains the source behind the receiver",2000);
         }
@@ -73,7 +73,7 @@ void selfCaptureGuard(bool guarded){
         else if(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_LAYERED)result.valid=false;
         return TRUE;},reinterpret_cast<LPARAM>(&affinity));
     std::cout<<"capture affinity guard="<<guarded<<" windows="<<affinity.tested<<" valid="<<affinity.valid<<std::endl;
-    check(affinity.valid&&affinity.tested>6,"capture policy covers native material bands and independent desktop popups");
+    check(affinity.valid&&affinity.tested>=6,"capture policy covers native chrome and independent desktop popups");
     fingerprintToast.Stop();webcastToast.Stop();desktopToast.Stop();
     host.Stop();DestroyWindow(backing);UnregisterClassW(backingClass.lpszClassName,backingClass.hInstance);DeleteObject(backingBrush);SetThreadDpiAwarenessContext(previousDpi);winrt::uninit_apartment();
 }

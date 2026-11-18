@@ -457,6 +457,7 @@ void pageBehavior(){
     check(script(L"(()=>{const n=document.querySelector('nav');return [n.style.left,n.style.top,getComputedStyle(n).flexDirection]})()")
         ==nlohmann::json::array({"474px","661px","row"}),"production page uses the source bottom-right horizontal row");
     check(script(L"document.querySelectorAll('.toolbar button').length")==3,"control, audio and disconnect belong to one per-source row");
+    check(script(L"(()=>{const r=document.documentElement,n=r.classList.contains('native-material');r.classList.remove('native-material');const ok=[...document.querySelectorAll('.toolbar button')].every(b=>getComputedStyle(b).backdropFilter==='none');r.classList.toggle('native-material',n);return ok})()")==true,"matte source actions never sample a live backdrop in either renderer");
     wait([&]{return script(L"document.querySelectorAll('.toolbar img').length===2&&[...document.querySelectorAll('.toolbar img')].every(i=>i.complete&&i.naturalWidth===48&&Math.abs(i.getBoundingClientRect().width-16)<.01)")==true;},"original 48px Figma icons are loaded locally and rendered at the shared 16 DIP scale");
     // Color transitions need a presented WebView, not its hidden setup phase.
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);controller->put_IsVisible(TRUE);UpdateWindow(hwnd);
@@ -1429,8 +1430,8 @@ void touchbackModeHost(){
     samples=host.TakeTouchSamples();
     check(std::none_of(samples.begin(),samples.end(),[](const auto& s){return s.inputType==axent::input::Type::Mouse&&s.mouse.kind==axent::input::MouseKind::Buttons;}),"promoted touch mouse copies are excluded");
     clicks[0].mi.dwExtraInfo=clicks[1].mi.dwExtraInfo=0;
-    check(SendInput(2,clicks,sizeof(INPUT))==2,"fixture injects real mouse path");Sleep(30);
-    samples=host.TakeTouchSamples();
+    check(SendInput(2,clicks,sizeof(INPUT))==2,"fixture injects real mouse path");
+    samples.clear();wait([&]{const auto next=host.TakeTouchSamples();samples.insert(samples.end(),next.begin(),next.end());return std::count_if(samples.begin(),samples.end(),[](const auto& s){return s.inputType==axent::input::Type::Mouse&&s.mouse.kind==axent::input::MouseKind::Buttons;})>=2;},"real mouse messages reach the fixture input queue");
     check(std::count_if(samples.begin(),samples.end(),[](const auto& s){return s.inputType==axent::input::Type::Mouse&&s.mouse.kind==axent::input::MouseKind::Buttons;})==2,"actual mouse path captures click exactly once");
 
     check(host.SetTouchbackEnabled(target,false),"retire real Mouse before conversion halo fixture");host.TakeTouchSamples();
@@ -1525,7 +1526,7 @@ void nativeChromeMaterial(){
     popup.Stop();DestroyWindow(backing);UnregisterClassW(wc.lpszClassName,wc.hInstance);DeleteObject(brush);SetThreadDpiAwarenessContext(previousDpi);
     std::cout<<"Native material: compact smooth edges, black 55 percent title, opaque text and compositor blur="<<nativeBlur<<" passed\n";
 }
-void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyContrast=false){
+void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyContrast=false,bool verifyPattern=false){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     PresentationControlsHost host;check(host.Start(false),host.Error().c_str());
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
@@ -1556,13 +1557,17 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         double peak=0;for(int y=0;y<size;++y)for(int x=0;x<size;++x)peak=std::max(peak,luminance(GetPixel(dc,x,y)));
         SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);return peak;
     };
+    bool patternedSource=false;unsigned materialRevealPulse=0;
     const auto paint=[&](COLORREF color){
+        // GStreamer can subclass its borrowed video HWND. Reveal through the
+        // product root so sink navigation cannot consume fixture activity.
+        SendMessageW(parent,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++materialRevealPulse%11),client.bottom/2));
         if(d3d){
             const auto now=clock.Snapshot();IngressSample sample;
             sample.target.presentationClockEpoch=now.presentationClockEpoch;sample.target.sessionGeneration=sample.target.trackGeneration=sample.target.mapperSegmentId=sample.target.mappingRevision=1;
             sample.target.targetClockTimeNs=now.nowClockTimeNs+100'000'000;sample.target.durationNs=33'333'333;
             if(encoded)sample.payload=encodedFrames.at(color);
-            else{sample.payload.resize(64*36*4);for(std::size_t i=0;i<sample.payload.size();i+=4){sample.payload[i]=GetBValue(color);sample.payload[i+1]=GetGValue(color);sample.payload[i+2]=GetRValue(color);sample.payload[i+3]=255;}}
+            else{sample.payload.resize(64*36*4);for(std::size_t i=0;i<sample.payload.size();i+=4){const auto value=patternedSource?((i/(64*4))%2?RGB(255,255,255):RGB(32,32,32)):color;sample.payload[i]=GetBValue(value);sample.payload[i+1]=GetGValue(value);sample.payload[i+2]=GetRValue(value);sample.payload[i+3]=255;}}
             const auto submitted=pipeline.Submit(*branch,std::move(sample));
             check(submitted.status==IngressSubmitStatus::Submitted||submitted.status==IngressSubmitStatus::WouldBlock,"source fixture raw-frame submission remains current");
         }else{const auto dc=GetDC(video);const auto brush=CreateSolidBrush(color);FillRect(dc,&client,brush);DeleteObject(brush);ReleaseDC(video,dc);}
@@ -1593,7 +1598,7 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     try {wait([&]{paint(RGB(32,48,64));return std::abs(int(GetRValue(pixel(100,200)))-32)<=2;},"native solid source is presented before chrome sampling",3000);}
     catch(...){const auto raw=pixel(100,200);std::cout<<"raw fixture d3d="<<d3d<<" rgb="<<int(GetRValue(raw))<<','<<int(GetGValue(raw))<<','<<int(GetBValue(raw))<<std::endl;saveOwnedPreview(parent,L"source-material-d3d-baseline-failure.png");throw;}
     const auto overlay=controlsWindow(parent);
-    for(int lifecycle=0;lifecycle<(d3d&&!verifyContrast?7:1);++lifecycle){
+    for(int lifecycle=0;lifecycle<(d3d&&!verifyContrast&&!verifyPattern?7:1);++lifecycle){
     if(lifecycle==1){SendMessageW(parent,WM_CLOSE,0,0);check(host.RaiseWindow(),"restore hidden source material fixture");}
     if(lifecycle==2)SetWindowPos(parent,nullptr,100,40,690,748,SWP_NOZORDER|SWP_NOACTIVATE);
     if(lifecycle==3)SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
@@ -1610,10 +1615,10 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         try {wait([&]{
             if(d3d)paint(background);
             reds.clear();for(unsigned i=0;i<3;++i){const auto button=SourceControlButtonRect(row,i);reds.push_back(GetRValue(pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5))));}
-            // Hand-derived composites: black 60% under white 10% highlight.
-            const int expected=GetRValue(background)==32?37:GetRValue(background)==224?106:117;
+            // Hand-derived matte midpoint: RGB(28,30,34) at 86%, then white 6%.
+            const int expected=GetRValue(background)==32?42:GetRValue(background)==224?67:71;
             return std::all_of(reds.begin(),reds.end(),[&](int red){return std::abs(red-expected)<=4;});
-        },"all three source buttons preserve the Figma translucent plate over native video",2000);}
+        },"all three source buttons keep matte faces over native video",2000);}
         catch(...){std::cout<<"source material d3d="<<d3d<<" lifecycle="<<lifecycle<<" background="<<int(GetRValue(background))<<" reds=";for(auto red:reds)std::cout<<red<<',';std::cout<<std::endl;saveOwnedPreview(parent,L"source-controls-native-material-failure.png");throw;}
     if(verifyContrast)for(unsigned i=0;i<3;++i){
         const auto button=SourceControlButtonRect(row,i);double ratio=0;
@@ -1626,7 +1631,22 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     if(lifecycle==6)Sleep(GetDoubleClickTime()+100);
     }
     }
-    saveOwnedPreview(parent,verifyContrast?L"source-controls-contrast-preview.png":L"source-controls-native-material-preview.png");
+    if(verifyPattern){
+        patternedSource=true;std::vector<std::vector<int>> lines;unsigned revealPulse=0;
+        try{wait([&]{
+            SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++revealPulse%11),client.bottom/2));paint(RGB(32,32,32));
+            lines.clear();std::vector<int> raw;
+            for(const int dy:{8,20,32}){
+                const int y=static_cast<int>(SourceControlButtonRect(row,0).y+dy);
+                raw.push_back(GetRValue(pixel(static_cast<int>(row.area.x+row.area.width/2),y)));
+                std::vector<int> values;for(unsigned i=0;i<3;++i){const auto button=SourceControlButtonRect(row,i);values.push_back(GetRValue(pixel(static_cast<int>(button.x+6),y)));}lines.push_back(values);
+            }
+            if(*std::max_element(raw.begin(),raw.end())-*std::min_element(raw.begin(),raw.end())<100)return false;
+            return std::all_of(lines.begin(),lines.end(),[](const auto& values){return *std::max_element(values.begin(),values.end())-*std::min_element(values.begin(),values.end())<=5;});
+        },"all source controls keep a consistent face across high-contrast video bands",2500);}
+        catch(...){for(const auto& values:lines){std::cout<<"source pattern face reds=";for(const auto value:values)std::cout<<value<<',';std::cout<<std::endl;}saveOwnedPreview(parent,L"source-controls-pattern-failure.png");throw;}
+    }
+    saveOwnedPreview(parent,verifyPattern?L"source-controls-pattern-preview.png":verifyContrast?L"source-controls-contrast-preview.png":L"source-controls-native-material-preview.png");
     pipeline.Stop();clock.Stop();host.Stop();SetThreadDpiAwarenessContext(previousDpi);
 }
 void nativeVideoChromeMaterial(){
@@ -1764,6 +1784,7 @@ int main(int argc,char** argv){try{
     if(mode=="--source-d3d-material-only"){nativeSourceControlsMaterial(true);return 0;}
     if(mode=="--source-h264-material-only"){nativeSourceControlsMaterial(true,true);return 0;}
     if(mode=="--source-contrast-only"){nativeSourceControlsMaterial(true,false,true);return 0;}
+    if(mode=="--source-pattern-only"){nativeSourceControlsMaterial(true,false,false,true);return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--auth-only"){authPromptHost();return 0;}

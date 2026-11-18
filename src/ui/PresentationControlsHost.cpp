@@ -121,8 +121,7 @@ struct PresentationControlsHost::Impl {
     AirPlayPasswordToast webcastCodeToast{true};
     AirPlayPasswordToast trustFingerprintToast{true,true};
     ChromeBackdropWindow titleBackdrop,menuBackdrop,noticeBackdrop;
-    std::map<std::string,std::unique_ptr<ChromeBackdropWindow>> sourceBackdrops;
-    void HideChromeMaterials(){titleBackdrop.Hide();menuBackdrop.Hide();noticeBackdrop.Hide();for(auto& entry:sourceBackdrops)entry.second->Hide();}
+    void HideChromeMaterials(){titleBackdrop.Hide();menuBackdrop.Hide();noticeBackdrop.Hide();}
     std::string trustFingerprint,pendingTrustFingerprint;
     std::string pendingCodeBackend,codeBackend,displayedBackendCode,displayedCodeLabel;
     std::uint64_t webcastCodeUntil=0;
@@ -548,14 +547,8 @@ struct PresentationControlsHost::Impl {
         SyncChrome();
         const auto materialRect=[](const ControlRect& r){return RECT{static_cast<LONG>(std::floor(r.x)),static_cast<LONG>(std::floor(r.y)),static_cast<LONG>(std::ceil(r.x+r.width)),static_cast<LONG>(std::ceil(r.y+r.height))};};
         const bool materialsVisible=IsWindowVisible(overlay)!=FALSE;
-        std::set<std::string> backdropKeys;
-        for(const auto& row:rows){
-            const auto key=targetJson(row.region.target).dump();backdropKeys.insert(key);
-            auto& backdrop=sourceBackdrops[key];if(!backdrop)backdrop=std::make_unique<ChromeBackdropWindow>();
-            const auto stop=SourceControlButtonRect(row,2);
-            backdrop->Update(window,overlay,materialRect(stop),materialsVisible&&row.visible,static_cast<int>(std::lround(stop.width/3)));
-        }
-        for(auto it=sourceBackdrops.begin();it!=sourceBackdrops.end();)if(!backdropKeys.count(it->first))it=sourceBackdrops.erase(it);else ++it;
+        // Source actions share the HTML contrast-safe material. A separate
+        // rounded native blur on Stop produced bands and resize remnants.
         titleBackdrop.Update(window,overlay,materialRect(top),materialsVisible&&!controlling&&(chromeVisible||(until&&now<until+180)));
         menuBackdrop.Update(window,overlay,materialRect(menuRect),materialsVisible&&meetingMenuOpen,MulDiv(16,dpi,96));
         noticeBackdrop.Update(window,overlay,materialRect(PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty()||!controlNotice.empty())),materialsVisible&&toastVisible,MulDiv(16,dpi,96));
@@ -1154,7 +1147,7 @@ struct PresentationControlsHost::Impl {
         if(!interactionClosed)SetTimer(main,1,50,nullptr);
         MSG m{};while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
         gestureHalo.Stop();passwordToast.Stop();webcastCodeToast.Stop();trustFingerprintToast.Stop();
-        sourceBackdrops.clear();titleBackdrop.Stop();menuBackdrop.Stop();noticeBackdrop.Stop();
+        titleBackdrop.Stop();menuBackdrop.Stop();noticeBackdrop.Stop();
         if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
         if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
         if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;toastSurface=nullptr;

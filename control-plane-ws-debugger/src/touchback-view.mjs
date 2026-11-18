@@ -75,16 +75,20 @@ export function touchbackView(state,context={}){
   else if(!permission&&!local&&!wanted&&!blocked){message=reasons.RECEIVER_OPT_IN_REQUIRED;}
   if(!exists){label='Waiting';tone='neutral';message='Waiting for current input state.';action.enabled=false;}
   if(state?.supported===false){message=reasons.DESKTOP_INPUT_ONLY;action={label:'反控不可用',enabled:false,enable:false};}
+  if(context.inputModeKnown===false&&state?.supported!==false&&!wanted){
+    message='输入策略尚未读到，暂不能启用反控。可点击“重新读取反控设置”。';
+    action={label:'等待反控设置',enabled:false,enable:false};
+  }
   if(!synced){label='Synchronizing';tone='neutral';message='Refreshing receiver state. No input request will be replayed.';action.enabled=false;}
   const qualityState=state?.resolutionState??'inherit',preference=state?.resolutionPreference??'inherit';
   const qualityLabels={inherit:'Follows the shared source',pending:'Pending sender confirmation',applied:'Applied by sender',degraded:'Sender applied a lower quality',unsupported:'Quality override unavailable',failed:'Quality request failed'};
   const qualityVisible=context.canSetResolution===true;
   return{phase,label,tone,message,permission:permission?'Allowed':'Off',request:requested?'Requested':'Off',
     input:validActive&&synced?typeLabels(state.acceptedInputTypes):'Not active',supported:typeLabels(cap?.inputTypes),
-    mode:{value:context.inputModeKnown===false?'unknown':state?.inputMode==='touch-to-mouse'?'touch-to-mouse':'native',visible:context.canSetInputMode===true,enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&!['opening','closing','cleanup_blocked'].includes(phase),
+    mode:{value:context.inputModeKnown===false?'unknown':state?.inputMode==='touch-to-mouse'?'touch-to-mouse':'native',visible:context.canSetInputMode===true,enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&state?.supported!==false&&!['opening','closing','cleanup_blocked'].includes(phase),
       gestureSupported:state?.gestureControlSupported!==false,
       description:context.inputModeKnown===false?'':state?.gestureControlSupported===false?'当前来源仅支持原生 Touch，请使用“原生输入”；手势操控需要 Mouse 能力。':state?.inputMode==='touch-to-mouse'?'Gesture Control · 触摸手势转换为点击、右键、滚动和拖拽，真实鼠标仍可使用。':'Native Input · 触摸和鼠标保持各自类型，按发送端支持的类型传输。'},
-    gestures:{visible:context.canSetInputMode===true&&state?.inputMode==='touch-to-mouse',enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&!['opening','closing','cleanup_blocked'].includes(phase),value:gestureSettings},
+    gestures:{visible:context.canSetInputMode===true&&state?.inputMode==='touch-to-mouse',enabled:synced&&!busy&&exists&&context.inputModeKnown!==false&&state?.supported!==false&&!['opening','closing','cleanup_blocked'].includes(phase),value:gestureSettings},
     action,quality:{visible:qualityVisible,enabled:synced&&!busy&&exists&&!['opening','closing','cleanup_blocked'].includes(phase)&&qualityState!=='unsupported',
       preference,label:qualityVisible?(qualityLabels[qualityState]??'Waiting for quality state'):'Follows the shared source'},
     feedback:context.feedback??''};

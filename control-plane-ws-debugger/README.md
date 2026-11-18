@@ -31,6 +31,15 @@ Workspace tabs support arrow keys and Home/End; Ctrl+1/Ctrl+2 switch workspaces.
 - Inspect AirPlay name/discovery/authentication and WebCast cloud/local state.
   AirPlay random-password protection is startup-only. Credentials remain in the
   receiver's local password prompt; no fixed-PIN success is fabricated.
+- In **Remote control**, read/change the receiver input master switch and each
+  target's input interpretation. Gesture mode exposes right-click gestures,
+  hold time, scroll direction/speed and feedback. Controls follow the connected
+  receiver's advertised methods; standard `cast.*` methods take precedence, with
+  the corresponding `nearcast.*` methods supported for historical receivers
+  only when explicitly advertised. Writes keep each contract's exact fields.
+  Read failures and missing capabilities are shown beside the controls, with
+  **重新读取反控设置** for an explicit retry. A failed source-policy query is not
+  treated as proof that the shared source is unsupported.
 - Configured/applied/startup/saved values, locks and pending/unsaved/unapplied
   facts remain distinct. Saving is explicit and available only if advertised.
   The shipping stateless host leaves startup memory to Launcher.

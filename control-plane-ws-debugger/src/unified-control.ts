@@ -18,6 +18,13 @@ const featureEvents = new Set(["cast.receiversChanged", "cast.sessionsChanged", 
   "cast.audioPolicyChanged", "cast.windowChanged", "cast.controlOperationChanged", "cast.airplayChanged"]);
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+export function touchbackMethod(capabilities: JsonObject | undefined, name: string): string | undefined {
+  const methods=capabilities?.methods;
+  if(!Array.isArray(methods))return undefined;
+  if(methods.includes(name))return name;
+  const legacy=name.replace(/^cast\./,"nearcast.");
+  return methods.includes(legacy)?legacy:undefined;
+}
 export function object(value: unknown): JsonObject | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : undefined;
 }
@@ -148,15 +155,17 @@ export class UnifiedDebugState {
     });
   }
   prepare(method: string, base: JsonObject, targetKey = ""): JsonObject {
-    if(method==="cast.getTouchbackMaster"||method==="cast.setTouchbackMaster"){
+    const privateTouchback=method.startsWith("nearcast.");
+    const touchbackName=privateTouchback?method.replace(/^nearcast\./,"cast."):method;
+    if(touchbackName==="cast.getTouchbackMaster"||touchbackName==="cast.setTouchbackMaster"){
       if(this.stale||!this.snapshot||!this.capabilities)throw new Error("Refresh a consistent Unified snapshot first");
       if(!Array.isArray(this.capabilities.methods)||!this.capabilities.methods.includes(method))throw new Error("Receiver master control is unavailable");
-      if(method==="cast.getTouchbackMaster")return {};
+      if(touchbackName==="cast.getTouchbackMaster")return {};
       if(typeof base.enabled!=="boolean")throw new Error("Touchback enabled must be boolean");
-      return {enabled:base.enabled,commandId:identity(this.newUuid()),controlVersion:1,runtimeInstanceId:this.capabilities.runtimeInstanceId};
+      return {enabled:base.enabled,commandId:identity(this.newUuid()),...(privateTouchback?{}:{controlVersion:1,runtimeInstanceId:this.capabilities.runtimeInstanceId})};
     }
     if(method==="cast.setTouchbackMode")throw new Error("Per-stream input modes are retired");
-    if(method==="cast.getInputMode"||method==="cast.setInputMode"||method==="cast.getTouchbackState"||method==="cast.setTouchbackEnabled"||method==="cast.setTouchbackResolutionPreference"){
+    if(touchbackName==="cast.getInputMode"||touchbackName==="cast.setInputMode"||method==="cast.getTouchbackState"||method==="cast.setTouchbackEnabled"||method==="cast.setTouchbackResolutionPreference"){
       if(this.stale||!this.snapshot||!this.capabilities)throw new Error("Refresh a consistent Unified snapshot first");
       if(!Array.isArray(this.capabilities.methods)||!this.capabilities.methods.includes(method))throw new Error("Touchback is unavailable");
       const choice=this.targets().find(t=>t.key===targetKey),session=object(choice?.target.session);
@@ -164,12 +173,12 @@ export class UnifiedDebugState {
       const source=(this.snapshot.sessions as JsonValue[]).map(object).find(s=>object(s?.session)?.id===session.id&&object(s?.session)?.generation===session.generation);
       if(source?.protocol!=="webcast"&&source?.protocol!=="hid")throw new Error("Touchback requires WebCast or NA20 / NT10");
       const target={sessionId:session.id,sessionGeneration:session.generation,slotId:String(choice.target.slotId),bindingGeneration:choice.target.bindingGeneration,lifecycleGeneration:choice.target.lifecycleGeneration};
-      if(method==="cast.getTouchbackState"||method==="cast.getInputMode")return {target};
-      if(method==="cast.setInputMode"){
+      if(method==="cast.getTouchbackState"||touchbackName==="cast.getInputMode")return {target};
+      if(touchbackName==="cast.setInputMode"){
         if(base.inputMode!==undefined&&base.inputMode!=="native"&&base.inputMode!=="touch-to-mouse")throw new Error("Invalid input mode");
         if(base.gestureSettings!==undefined&&!parseGestureSettings(base.gestureSettings))throw new Error("Invalid gesture settings");
         if(base.inputMode===undefined&&base.gestureSettings===undefined)throw new Error("Choose input mode or gesture settings");
-        return {target,controlVersion:1,runtimeInstanceId:this.capabilities.runtimeInstanceId,...(base.inputMode===undefined?{}:{inputMode:base.inputMode}),...(base.gestureSettings===undefined?{}:{gestureSettings:base.gestureSettings}),commandId:identity(this.newUuid())};
+        return {target,...(privateTouchback?{}:{controlVersion:1,runtimeInstanceId:this.capabilities.runtimeInstanceId}),...(base.inputMode===undefined?{}:{inputMode:base.inputMode}),...(base.gestureSettings===undefined?{}:{gestureSettings:base.gestureSettings}),commandId:identity(this.newUuid())};
       }
       if(method==="cast.setTouchbackEnabled") {
         if(typeof base.enabled!=="boolean")throw new Error("Touchback enabled must be boolean");

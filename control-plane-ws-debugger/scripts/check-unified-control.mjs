@@ -4,7 +4,7 @@ import ts from "typescript";
 
 const source = readFileSync(new URL("../src/unified-control.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText.replaceAll('"./touchback-view.mjs"',JSON.stringify(new URL("../src/touchback-view.mjs",import.meta.url).href));
-const { UnifiedDebugState, WebCastBackendDebugState, decimal, unifiedStatusParams } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { UnifiedDebugState, WebCastBackendDebugState, decimal, unifiedStatusParams, touchbackMethod } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 let uuid = 0;
 const id = () => `00000000-0000-4000-8000-${String(++uuid).padStart(12, "0")}`;
 const epoch = id(), nextEpoch = id();
@@ -174,3 +174,14 @@ const gestures={rightClick:'both',rightHoldMs:900,scrollDirection:'follow-finger
 assert.deepEqual(touchState.prepare('cast.setInputMode',{gestureSettings:gestures},tk).gestureSettings,gestures);
 assert.throws(()=>touchState.prepare('cast.setInputMode',{gestureSettings:{...gestures,rightHoldMs:500}},tk),/Invalid gesture/);
 assert.throws(()=>touchState.prepare('cast.setInputMode',{},tk),/Choose input mode/);
+
+const legacyCaps={...touchCaps,methods:touchCaps.methods.map(name=>/cast\.(getInputMode|setInputMode|getTouchbackMaster|setTouchbackMaster)$/.test(name)?name.replace('cast.','nearcast.'):name)};
+const legacyState=new UnifiedDebugState(id);legacyState.acceptCapabilities(legacyCaps);legacyState.acceptSnapshot(touchSnapshot);
+assert.equal(touchbackMethod(legacyCaps,'cast.getInputMode'),'nearcast.getInputMode');
+assert.equal(touchbackMethod({...legacyCaps,methods:[...legacyCaps.methods,'cast.getInputMode']},'cast.getInputMode'),'cast.getInputMode','standard takes precedence');
+assert.equal(touchbackMethod({methods:[]},'cast.getInputMode'),undefined);
+const legacyWrite=legacyState.prepare('nearcast.setInputMode',{inputMode:'native'},legacyState.targets()[0].key);
+assert.equal(legacyWrite.inputMode,'native');assert.equal('runtimeInstanceId' in legacyWrite,false);assert.equal('controlVersion' in legacyWrite,false);
+assert.throws(()=>legacyState.prepare('cast.setInputMode',{inputMode:'native'},legacyState.targets()[0].key),/unavailable/,'never guess an unadvertised route');
+assert.equal(legacyState.prepare('nearcast.setTouchbackMaster',{enabled:false}).enabled,false);
+assert.equal('runtimeInstanceId' in legacyState.prepare('nearcast.setTouchbackMaster',{enabled:false}),false);

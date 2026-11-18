@@ -27,14 +27,22 @@ try {
   );
   snapshot.presentation.appliedCapacity=2;
   snapshot.presentation.slots.push({occupied:false,slotId:1,bindingGeneration:'0'});
-  const writes=[];const touchWrites=[];let operation;let hold=false;let peer;let timeoutNext=false;let currentCode='TEST';let inputMode='native';let gestureSettings={rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true};const modeWrites=[];const masterWrites=[];let masterEnabled=true;let masterRevision='0';
+  const writes=[];const touchWrites=[];let operation;let hold=false;let peer;let timeoutNext=false;let currentCode='TEST';let inputMode='native';let gestureSettings={rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true};const modeWrites=[];const masterWrites=[];let legacyInput=false,failInputReads=false;let masterEnabled=true;let masterRevision='0';
   await page.routeWebSocket('ws://127.0.0.1:18720/', socket=>{
     peer=socket;
     socket.onMessage(raw=>{
       const request=JSON.parse(String(raw));
       if(request.op===2){socket.send(JSON.stringify({op:3,sid:'fixture-session',d:{}}));return;}
       if(request.op!==7)return;
-      const {id,method,params}=request.d;
+      const {id,params}=request.d;let method=request.d.method;
+      if(method.startsWith('nearcast.')){
+        assert.equal(legacyInput,true,'only advertised legacy methods may be used');
+        assert.equal('controlVersion' in params,false);assert.equal('runtimeInstanceId' in params,false);
+        method=method.replace('nearcast.','cast.');
+      }
+      if(failInputReads&&['cast.getInputMode','cast.getTouchbackMaster'].includes(method)){
+        socket.send(JSON.stringify({op:8,sid:'fixture-session',d:{id,status:{ok:false,code:10},result:{reason:'READ_FIXTURE_UNAVAILABLE'}}}));return;
+      }
       let result;
       if(method==='cast.setMuted'&&timeoutNext){timeoutNext=false;writes.push({method,params});socket.send(JSON.stringify({op:8,sid:'fixture-session',d:{id,status:{ok:false,code:6,msg:'TIMEOUT'}}}));return;}
 
@@ -42,7 +50,7 @@ try {
       else if(method==='cast.getControlCapabilities')result=caps;
       else if(method==='cast.getStatus'){if(hold)return;result=snapshot;}
       else if(method==='cast.getControlOperation')result=operation;
-      else if(method==='cast.getTouchbackMaster')result={enabled:masterEnabled,revision:masterRevision,runtimeInstanceId:epoch};
+      else if(method==='cast.getTouchbackMaster')result={enabled:masterEnabled,revision:masterRevision,...(legacyInput?{}:{runtimeInstanceId:epoch})};
       else if(method==='cast.setTouchbackMaster'){masterWrites.push(structuredClone(params));masterEnabled=params.enabled;masterRevision=String(BigInt(masterRevision)+1n);result={enabled:masterEnabled,revision:masterRevision,runtimeInstanceId:epoch};}
       else if(method==='cast.getInputMode')result={target:params.target,inputMode,gestureSettings,supported:true,gestureControlSupported:true,source:{platform:'windows',clientKind:'desktop',displaySurface:'monitor'},state:snapshot.touchback[0],switching:false};
       else if(method==='cast.setInputMode'){modeWrites.push(structuredClone(params));if(params.inputMode)inputMode=params.inputMode;if(params.gestureSettings)gestureSettings=params.gestureSettings;snapshot.touchback[0].revision=String(BigInt(snapshot.touchback[0].revision)+1n);result={target:params.target,inputMode,gestureSettings,state:snapshot.touchback[0],switching:false};}
@@ -181,7 +189,6 @@ try {
   await page.locator('[data-refresh]').click();
   await page.waitForFunction(()=>document.querySelector('[data-touchback-resolution]')?.closest('label')?.hidden===true);
   assert.match(await page.locator('[data-touchback-target]').innerText(),/Video quality: Follows the shared source/);
-  if(process.env.NEARCAST_UI_ARTIFACTS){
     await page.waitForFunction(()=>document.querySelector('[data-touchback-master]').disabled===false);
   await page.locator('[data-touchback-master]').click();
   await page.waitForFunction(()=>document.querySelector('[data-touchback-master]').textContent.includes('Off')&&!document.querySelector('[data-touchback-master]').disabled);
@@ -191,6 +198,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('[data-touchback-master]').textContent.includes('On')&&!document.querySelector('[data-touchback-master]').disabled);
   assert.equal(masterWrites.length,1,'master events and resnapshot cannot replay writes');
   assert.equal(modeWrites[0].controlVersion,1);assert.equal(modeWrites[0].runtimeInstanceId,epoch);
+  if(process.env.NEARCAST_UI_ARTIFACTS){
   const out=process.env.NEARCAST_UI_ARTIFACTS;await mkdir(out,{recursive:true});
     await page.locator('.touchback-workspace').screenshot({path:path.join(out,'touchback-console-desktop.png')});
     await page.setViewportSize({width:390,height:844});
@@ -282,6 +290,32 @@ try {
   hold=false;snapshot.controlSync.eventSequence=String(BigInt(nextSequence)+1n);snapshot.presentationSettings.appliedControlRevision=snapshot.controlSync.revision;
   await page.locator('[data-refresh]').click();
   await page.waitForFunction(count=>document.querySelectorAll('[data-apply]:enabled').length===count,Object.keys(values).length-1);
+  // Failed policy reads are visible and retryable, never recast as a web/unsupported source.
+  snapshot.touchback[0].controllerRequested=false;snapshot.touchback[0].receiverOptIn=false;snapshot.touchback[0].lifecycleState='inactive';
+  failInputReads=true;
+  await page.locator('[data-touchback-refresh]').click();
+  await page.waitForFunction(()=>document.querySelector('.touchback-master-status').textContent.includes('READ_FIXTURE_UNAVAILABLE'));
+  await page.waitForFunction(()=>document.querySelector('.touchback-feedback').textContent.includes('READ_FIXTURE_UNAVAILABLE'));
+  assert.equal(await page.locator('[data-touchback-input-mode]').isVisible(),true,'mode selector stays discoverable on read failure');
+  assert.equal(await page.locator('[data-touchback-input-mode]').isDisabled(),true);
+  assert.equal(await page.locator('[data-touchback-input-mode]').inputValue(),'unknown');
+  assert.doesNotMatch(await page.locator('[data-touchback-target]').innerText(),/仅支持.*原生客户端/,'failed read must not fabricate source classification');
+  failInputReads=false;legacyInput=true;
+  caps.methods=caps.methods.map(name=>/cast\.(getInputMode|setInputMode|getTouchbackMaster|setTouchbackMaster)$/.test(name)?name.replace('cast.','nearcast.'):name);
+  await page.locator('[data-touchback-refresh]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-master]').disabled===false&&document.querySelector('[data-touchback-input-mode]').disabled===false);
+  await page.locator('[data-touchback-input-mode]').selectOption('native');
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-input-mode]').value==='native'&&!document.querySelector('[data-touchback-input-mode]').disabled);
+  await page.locator('[data-touchback-master]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-touchback-master]').textContent.includes('Off')&&!document.querySelector('[data-touchback-master]').disabled);
+  assert.equal(masterWrites.length,2,'one explicit legacy master mutation');
+  assert.equal(modeWrites.length,3,'one explicit legacy policy mutation');
+  assert.equal('runtimeInstanceId' in modeWrites.at(-1),false,'legacy request preserves historical fields');
+  // A receiver without the policy methods shows the missing capability instead of silently hiding everything.
+  caps.methods=caps.methods.filter(name=>!name.startsWith('nearcast.'));
+  await page.locator('[data-touchback-refresh]').click();
+  await page.waitForFunction(()=>document.querySelector('.touchback-master-status').textContent.includes('未宣告'));
+  assert.match(await page.locator('.touchback-feedback').innerText(),/未宣告/);
   const out=process.env.NEARCAST_UI_ARTIFACTS;
   if(out){await mkdir(out,{recursive:true});await page.screenshot({path:path.join(out,'control-console.png'),fullPage:true});}
   await page.locator('#disconnectButton').click();

@@ -76,4 +76,43 @@ GDI/D3D11/H.264 材质生命周期、普通与受保护输入七项通过（33.2
 之前 `PresentationNativeBackdropTest` 的间歇失败仍为独立未解决事项，没有
 以本次三键测试通过宣称整个 RX UI 已验收。
 
-独立递归检出、应用构建与本机启动结果在执行后补记。
+## 独立验证与本机预览
+
+生产实现提交：`9447a80ee69045a471ea51faaca0488c85bb8008`。
+采集夹具还补充了初始化期间续期显示的条件，避免 GPU 初始化耗尽工具条
+可见租期；该改动只在测试中发送自建窗口消息，没有调整生产隐藏行为。
+
+复用临时目录中的增量构建最初得到 10/11 通过，普通采集对照失败。续期后
+仍读到旧版底板值 83。进一步检查可执行文件确认：检出的头文件已经包含新
+样式，但 `PresentationCaptureGuardTest.exe` 仍未包含它；较大的 WebView
+测试程序自身包含页面定义，掩盖了旧界面静态库未重编的问题。因此这些增量
+结果不能当作最终独立构建证据。原始失败日志保留于
+`build-inputs/source-contrast-clean-tests.log` 和
+`build-inputs/source-contrast-clean-capture-lease-tests.log`。
+
+最终验证改用全新的 `build-inputs/source-contrast-fresh-build`，避免复用旧
+构建缓存，并把中间/产物目录移出系统临时目录。源代码来自七个干净仓库组成
+的独立递归检出。日志确认 `PresentationControlsHost.cpp` 等原生界面文件
+实际重新编译，两个 UI 测试 EXE 均包含新样式。十一项相关测试一次全部通过
+（66.65 秒），构建后七个仓库保持干净。最终记录为
+`build-inputs/source-contrast-fresh-checkout-result.json`、
+`build-inputs/source-contrast-fresh-tests.log` 和
+`build-inputs/source-contrast-fresh-details.log`。
+
+本机 Release 已构建并启动为 **1.0.12.167**。预留一次构建号，测试目标不
+消耗编号，构建后已清空精确版本覆盖。生产 EXE 已另行确认包含新样式。
+
+- 产物：`build-inputs/ti1-rx-binaries/Release/nearcast.exe`。
+- SHA-256：`21cafd599246e77ba9abcc78c0ac1232a1d890a8a69d551360a8b076a9d873a9`。
+- 参数预检通过，真实启动返回 `controlReady`，接收窗口可见。
+- 保留 `nearcast-jc5k`、HID+AirPlay+WebCast、容量 1、localhost:7020 配置。
+  WebCast 云端连接与状态均已就绪，本地服务在 78 端口运行。
+- 明确设置 `NEARCAST_SELF_CAPTURE_GUARD=0`，本次不启用截图排除。
+- 构建/启动/后端日志分别为 `source-contrast-app-build.log`、
+  `source-contrast-launch-result.log`、`source-contrast-webcast-ready.log`，
+  均位于 `build-inputs`。启动元数据更新至 `figma-rx-active-launch.json`。
+- 合成白底预览保存于
+  `build-inputs/figma-material-visuals/rx-source-controls-bright.png`。
+
+用户真实投屏链路需要用 RX 当前显示的投屏码重新连接后复验；不把合成预览
+称为用户会话截图，也不以本次修正宣称顶栏原生模糊的独立暂态已解决。

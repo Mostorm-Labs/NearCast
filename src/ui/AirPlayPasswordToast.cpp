@@ -1,7 +1,6 @@
 #include "ui/AirPlayPasswordToast.h"
 #include "ui/ChromeMaterialSurface.h"
 #include "ui/NearHubGlass.h"
-#include "ui/NativeChromeBackdrop.h"
 #include "ui/SelfCaptureGuard.h"
 #include <windowsx.h>
 #include <algorithm>
@@ -19,20 +18,15 @@ bool same(const std::vector<PairingCodeEntry>& a,const std::vector<PairingCodeEn
     return true;
 }
 void CompactStripPath(Gdiplus::GraphicsPath& path,int width,int height,unsigned dpi){
-    // Retain the external bounds, with a subtle 4 DIP shoulder and 8 DIP foot.
-    // Keep floating-point curves through rasterization; no integer HRGN paint.
-    const float edge=.5f,right=width-edge,bottom=height-edge;
-    const float shoulder=std::min({4.f*dpi/96.f,width/4.f,height/3.f});
-    const float lower=std::min({8.f*dpi/96.f,(width-2*shoulder)/2.f,height-shoulder-1.f});
-    const float sk=shoulder*.55228475f,bk=lower*.55228475f;
-    path.StartFigure();path.AddLine(edge,edge,right,edge);
-    path.AddBezier(right,edge,right-sk,edge,right-shoulder,edge+shoulder-sk,right-shoulder,edge+shoulder);
-    path.AddLine(right-shoulder,edge+shoulder,right-shoulder,bottom-lower);
-    path.AddBezier(right-shoulder,bottom-lower,right-shoulder,bottom-lower+bk,right-shoulder-lower+bk,bottom,right-shoulder-lower,bottom);
-    path.AddLine(right-shoulder-lower,bottom,edge+shoulder+lower,bottom);
-    path.AddBezier(edge+shoulder+lower,bottom,edge+shoulder+lower-bk,bottom,edge+shoulder,bottom-lower+bk,edge+shoulder,bottom-lower);
-    path.AddLine(edge+shoulder,bottom-lower,edge+shoulder,edge+shoulder);
-    path.AddBezier(edge+shoulder,edge+shoulder,edge+shoulder,edge+shoulder-sk,edge+sk,edge,edge,edge);path.CloseFigure();
+    // Flat top extends beyond the raster boundary: no half-pixel empty strip.
+    // Straight sides replace the old inset shoulders; only lower corners curve.
+    const float right=static_cast<float>(width),bottom=static_cast<float>(height);
+    const float lower=std::min({8.f*dpi/96.f,right/2.f,bottom/2.f}),k=lower*.55228475f;
+    path.StartFigure();path.AddLine(0.f,-1.f,right,-1.f);path.AddLine(right,-1.f,right,bottom-lower);
+    path.AddBezier(right,bottom-lower,right,bottom-lower+k,right-lower+k,bottom,right-lower,bottom);
+    path.AddLine(right-lower,bottom,lower,bottom);
+    path.AddBezier(lower,bottom,lower-k,bottom,0.f,bottom-lower+k,0.f,bottom-lower);
+    path.AddLine(0.f,bottom-lower,0.f,-1.f);path.CloseFigure();
 }
 }
 AirPlayPasswordToast::~AirPlayPasswordToast(){Stop();}
@@ -87,9 +81,7 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
             fingerprint_?L"NearHub Cast device fingerprint":webcast_?L"NearHub Cast WebCast code":L"NearHub Cast AirPlay password",WS_POPUP,0,0,width,height,nullptr,nullptr,wc.hInstance,this);
         if(!window_)return;
         if(!InitializeSelfCaptureGuard(window_)){DestroyWindow(window_);window_=nullptr;return;}
-        TryEnableNativeChromeBackdrop(window_);
-        // Per-pixel title material: only the black plate is 55% opaque. Text remains
-        // fully legible; the window does not dim all of its content uniformly.
+        // One per-pixel matte surface. No native blur/shadow beneath its edges.
     }
     RECT old{};GetWindowRect(window_,&old);
     const bool moved=old.left!=x||old.top!=y||old.right-old.left!=width||old.bottom-old.top!=height;
@@ -109,8 +101,9 @@ bool AirPlayPasswordToast::Paint(){
     const auto output=GetDC(window_);ChromeMaterialSurface surface(output,client.right,client.bottom);
     if(output)ReleaseDC(window_,output);if(!surface.Valid())return false;
     Gdiplus::GraphicsPath island;CompactStripPath(island,client.right,client.bottom,dpi_);
-    surface.Path(island,RGB(0,0,0),ChromeTitleAlpha);
-    surface.Path(island,RGB(255,255,255),ChromeStrokeAlpha,std::max(1.f,dpi_/96.f));
+    surface.Path(island,RGB(28,30,34),ChromeMatteAlpha);
+    surface.GradientPath(island,RGB(255,255,255),ChromeMatteTintTop,ChromeMatteTintBottom);
+    surface.Path(island,RGB(255,255,255),ChromeMatteStrokeAlpha,std::max(1.f,dpi_/96.f));
     const auto px=[&](int value){return MulDiv(value,dpi_,96);};
     const auto text=[&](const std::wstring& value,RECT r,int size,COLORREF color,const wchar_t* face,int weight){
         surface.Text(value,r,px(size),color,face,weight);

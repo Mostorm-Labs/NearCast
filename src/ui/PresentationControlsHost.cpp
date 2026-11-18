@@ -120,8 +120,8 @@ struct PresentationControlsHost::Impl {
     AirPlayPasswordToast passwordToast;
     AirPlayPasswordToast webcastCodeToast{true};
     AirPlayPasswordToast trustFingerprintToast{true,true};
-    ChromeBackdropWindow titleBackdrop,menuBackdrop,noticeBackdrop;
-    void HideChromeMaterials(){titleBackdrop.Hide();menuBackdrop.Hide();noticeBackdrop.Hide();}
+    ChromeBackdropWindow menuBackdrop,noticeBackdrop;
+    void HideChromeMaterials(){menuBackdrop.Hide();noticeBackdrop.Hide();}
     std::string trustFingerprint,pendingTrustFingerprint;
     std::string pendingCodeBackend,codeBackend,displayedBackendCode,displayedCodeLabel;
     std::uint64_t webcastCodeUntil=0;
@@ -440,7 +440,7 @@ struct PresentationControlsHost::Impl {
         }
         for(const auto& row:rows){
             const auto& r=row.toolbar;
-            const auto control=SourceControlButtonRect(row,0);
+            const auto control=SourceControlButtonRect(row,1);
             const auto inputKey=targetJson(row.region.target).dump();const auto flash=inputFlashes.find(inputKey);
             const bool controlVisible=row.visible||row.region.touchbackRequested||row.region.touchbackOptIn||(flash!=inputFlashes.end()&&now<flash->second.second);
             const auto tone=flash!=inputFlashes.end()&&now<flash->second.second?flash->second.first:row.region.touchbackState=="active"&&row.region.touchbackOptIn&&row.region.touchbackRequested?"success":row.region.touchbackState=="opening"&&row.region.touchbackRequested?"warning":"neutral";
@@ -549,7 +549,6 @@ struct PresentationControlsHost::Impl {
         const bool materialsVisible=IsWindowVisible(overlay)!=FALSE;
         // Source actions share the HTML contrast-safe material. A separate
         // rounded native blur on Stop produced bands and resize remnants.
-        titleBackdrop.Update(window,overlay,materialRect(top),materialsVisible&&!controlling&&(chromeVisible||(until&&now<until+180)));
         menuBackdrop.Update(window,overlay,materialRect(menuRect),materialsVisible&&meetingMenuOpen,MulDiv(16,dpi,96));
         noticeBackdrop.Update(window,overlay,materialRect(PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty()||!controlNotice.empty())),materialsVisible&&toastVisible,MulDiv(16,dpi,96));
         const auto serialized=message.dump();if(serialized!=lastFrame&&webview){Post(message);lastFrame=serialized;}
@@ -1014,6 +1013,26 @@ struct PresentationControlsHost::Impl {
             if(j.value("section",nlohmann::json{})=="layout"||j.value("section",nlohmann::json{})=="input")settingsSection=j["section"].get<std::string>();
             meetingMenuOpen=j["open"].get<bool>();chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();Resize();return S_OK;
         }
+        if(j.value("type",nlohmann::json{})=="source-expand"){
+            // Use the same authoritative role transition as a source double tap.
+            // The page never decides whether a target is primary or in Focus.
+            auto request=j;request["type"]="control";request["action"]="primary";
+            const auto parsed=ParsePresentationControl(request.dump());bool accepted=false,windowExpand=false;
+            if(parsed){
+                std::lock_guard<std::mutex> lock(mutex);
+                if(!interactionClosed&&CurrentTarget(parsed->target)&&model.ControlAllowed(parsed->target,GetTickCount64())&&
+                    parsed->expectedMeetingRevision==frame.meetingRevision&&
+                    j.value("expectedSettingsRevision",nlohmann::json{})==frame.settingsRevision){
+                    if(frame.supportsMeeting&&frame.meeting.enabled){
+                        const auto action=PresentationDoubleClickAction(frame,parsed->target.session);
+                        if(action&&commands.size()<32){auto c=*parsed;c.action=*action;commands.push_back(std::move(c));accepted=true;}
+                    }else{windowExpand=true;accepted=true;}
+                }
+            }
+            if(windowExpand)Fullscreen();
+            if(!accepted||windowExpand)Post({{"type","ack"},{"requestId",j.value("requestId",nlohmann::json{})},{"accepted",accepted}});
+            lastTapTarget.reset();lastTapSide.reset();return S_OK;
+        }
         if(auto action=ParsePresentationWindowAction(bytes)){WindowAction(*action);return S_OK;}
         if(j.value("type",nlohmann::json{})=="hold"&&j.contains("held")&&j["held"].is_boolean()){
             const bool held=j["held"].get<bool>();j["type"]="control";j["action"]="stop";j["requestId"]="hold";
@@ -1147,7 +1166,7 @@ struct PresentationControlsHost::Impl {
         if(!interactionClosed)SetTimer(main,1,50,nullptr);
         MSG m{};while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
         gestureHalo.Stop();passwordToast.Stop();webcastCodeToast.Stop();trustFingerprintToast.Stop();
-        titleBackdrop.Stop();menuBackdrop.Stop();noticeBackdrop.Stop();
+        menuBackdrop.Stop();noticeBackdrop.Stop();
         if(controller)controller->Close();webview.Reset();controller.Reset();environment.Reset();
         if(appliedHitRegion)DeleteObject(appliedHitRegion);appliedHitRegion=nullptr;
         if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=nullptr;sourceSurface=nullptr;toastSurface=nullptr;

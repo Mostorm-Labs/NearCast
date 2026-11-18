@@ -30,6 +30,13 @@ public:
     ChromeMaterialSurface& operator=(const ChromeMaterialSurface&)=delete;
     bool Valid() const{return dc_&&maskDc_&&bitmap_&&maskBitmap_&&pixels_&&mask_&&width_>0&&height_>0;}
     void Path(Gdiplus::GraphicsPath& path,COLORREF color,BYTE alpha,float stroke=0){
+        MaskPath(path,stroke);Composite(color,alpha);
+    }
+    void GradientPath(Gdiplus::GraphicsPath& path,COLORREF color,BYTE top,BYTE bottom){
+        MaskPath(path,0);Composite(color,top,bottom);
+    }
+private:
+    void MaskPath(Gdiplus::GraphicsPath& path,float stroke){
         ClearMask();
         {
             Gdiplus::Bitmap mask(width_,height_,width_*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(mask_));
@@ -40,8 +47,8 @@ public:
             else {Gdiplus::SolidBrush white(Gdiplus::Color(255,255,255,255));graphics.FillPath(&white,&path);}
             graphics.Flush(Gdiplus::FlushIntentionSync);
         }
-        Composite(color,alpha);
     }
+public:
     void Text(const std::wstring& value,RECT rect,int size,COLORREF color,const wchar_t* face,int weight,int spacing=0){
         ClearMask();const auto font=CreateFontW(-size,0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,face);
@@ -74,10 +81,12 @@ public:
 private:
     std::size_t Count()const{return std::size_t(width_)*std::size_t(height_);}
     void ClearMask(){std::fill_n(mask_,Count(),DWORD(0));}
-    void Composite(COLORREF color,BYTE opacity){
+    void Composite(COLORREF color,BYTE opacity,int bottom=-1){
         GdiFlush(); // Finish GDI writes before reading the DIB coverage bytes.
         for(std::size_t i=0;i<Count();++i){
-            const unsigned alpha=((mask_[i]&255U)*opacity+127U)/255U;if(!alpha)continue;
+            const unsigned rowOpacity=bottom<0?opacity:static_cast<unsigned>(std::clamp(
+                int(opacity)+(bottom-int(opacity))*int(i/width_)/std::max(1,height_-1),0,255));
+            const unsigned alpha=((mask_[i]&255U)*rowOpacity+127U)/255U;if(!alpha)continue;
             const unsigned inverse=255U-alpha,destination=pixels_[i];
             const auto channel=[&](unsigned source,unsigned shift){return (source*alpha+((destination>>shift)&255U)*inverse+127U)/255U;};
             const unsigned outAlpha=alpha+(((destination>>24)*inverse+127U)/255U);

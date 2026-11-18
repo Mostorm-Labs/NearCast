@@ -1078,7 +1078,7 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-v
 configure_file(src/ui/TouchbackUiScript.h.in generated/TouchbackUiScript.h @ONLY)
 
 # Embed original Figma SVG bytes as data URLs; no runtime asset paths/network.
-foreach(_source_icon IN ITEMS touchback touchback-on audio-on audio-off)
+foreach(_source_icon IN ITEMS touchback touchback-on audio-on audio-off fullscreen)
     set(_source_icon_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/source-controls/${_source_icon}.svg")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source_icon_path}")
     file(READ "${_source_icon_path}" _source_icon_hex HEX)
@@ -1912,6 +1912,9 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME PresentationNativeBackdropTest COMMAND PresentationControlsWebViewTest --native-backdrop-only)
     add_test(NAME PresentationControlsPageTest COMMAND PresentationControlsWebViewTest --page-only)
     add_test(NAME PresentationSourceControlsTest COMMAND PresentationControlsWebViewTest --compact-only)
+    add_test(NAME PresentationSourceExpandTest COMMAND PresentationControlsWebViewTest --source-expand-only)
+    set_tests_properties(PresentationSourceExpandTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME PresentationSourceMaterialTest COMMAND PresentationControlsWebViewTest --source-material-only)
     add_test(NAME PresentationSourceD3DMaterialTest COMMAND PresentationControlsWebViewTest --source-d3d-material-only)
     add_test(NAME PresentationSourceH264MaterialTest COMMAND PresentationControlsWebViewTest --source-h264-material-only)

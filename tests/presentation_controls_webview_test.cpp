@@ -167,7 +167,7 @@ void pageBehavior(){
     using Create=HRESULT(STDAPICALLTYPE*)(PCWSTR,PCWSTR,ICoreWebView2EnvironmentOptions*,ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
     auto create=reinterpret_cast<Create>(GetProcAddress(loader,"CreateCoreWebView2EnvironmentWithOptions"));
     bool initialized=false,ready=false;HRESULT status=E_FAIL;
-    std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds,touchbackCommands,modeCommands,gestureCommands;
+    std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds,touchbackCommands,modeCommands,gestureCommands,expandCommands;
     std::vector<PresentationWindowAction> windowCommands;
     check(SUCCEEDED(create(nullptr,profile.c_str(),nullptr,Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [&](HRESULT hr,ICoreWebView2Environment* e)->HRESULT{
@@ -187,6 +187,7 @@ void pageBehavior(){
                                 if(j.is_object()&&j.value("type","")=="ready")ready=true;
                                 else if(auto command=ParsePresentationControl(bytes))commands.push_back(*command);
                                 else if(auto action=ParsePresentationWindowAction(bytes))windowCommands.push_back(*action);
+                                else if(j.is_object()&&j.value("type","")=="source-expand")expandCommands.push_back(j);
                                 else if(j.is_object()&&j.value("type","")=="hold")holds.push_back(j);
                                 else if(j.is_object()&&j.value("type","")=="touchback-input-mode")modeCommands.push_back(j);
                                 else if(j.is_object()&&j.value("type","")=="touchback-gesture-settings")gestureCommands.push_back(j);
@@ -210,7 +211,7 @@ void pageBehavior(){
     nlohmann::json target={{"sessionId","A"},{"sessionGeneration","9007199254740993"},{"slotId",0},{"bindingGeneration","12"},{"lifecycleGeneration","7"}};
     nlohmann::json row={{"target",target},{"enabled",false},{"effective",false},{"visible",true},
         {"inputControl",{{"visible",true},{"enabled",false},{"tone","neutral"},{"supported",true},{"masterEnabled",true}}},
-        {"toolbar",{{"x",474},{"y",661},{"width",440.0/3},{"height",40}}}};
+        {"toolbar",{{"x",584},{"y",260},{"width",40},{"height",200}}}};
     nlohmann::json frame={{"type","frame"},{"rows",nlohmann::json::array({row})}};
     frame["window"]={{"visible",true},{"maximized",false},{"fullscreen",false},
         {"bounds",{{"x",0},{"y",0},{"width",1280},{"height",56}}}};
@@ -295,14 +296,14 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",touchbackCommands[2]["requestId"]},{"accepted",false}}.dump()).c_str());
     wait([&]{return script(L"document.querySelector('[data-touchback-toggle]').disabled")==false;},"matching acknowledgement releases the new pending intent");
     wait([&]{return script(L"document.querySelector('#window-toolbar').classList.contains('visible')")==true;},"real transparent title controls are revealed by host state");
-    check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(0, 0, 0, 0.55)","title material matches Figma black 55 percent tint");
+    check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(28, 30, 34, 0.86)","title material shares the source-control slate matte");
     check(script(L"document.querySelector('#window-close')===null")==true,"window close is absent; route stop remains independent");
     check(script(L"(()=>{const s=getComputedStyle(document.querySelector('#window-toolbar'));return [s.borderBottomWidth,s.borderBottomColor,s.borderRadius,s.backdropFilter]})()")
-        ==nlohmann::json::array({"1px","rgba(255, 255, 255, 0.2)","0px","blur(50px)"}),"Figma chrome border and blur preserve the receiver title geometry");
+        ==nlohmann::json::array({"1px","rgba(255, 255, 255, 0.1)","0px","none"}),"matte chrome preserves title geometry without a blur pass");
     check(script(L"getComputedStyle(document.querySelector('#pairing')).backgroundColor")=="rgba(0, 0, 0, 0)","codes have no separate background tile");
     check(script(L"getComputedStyle(document.querySelector('#window-minimize')).backgroundColor")=="rgba(255, 255, 255, 0.05)","title buttons match Figma white 5 percent tint");
     check(script(L"(()=>{const s=getComputedStyle(document.querySelector('#window-minimize'));return [s.borderColor,s.boxShadow]})()")
-        ==nlohmann::json::array({"rgba(255, 255, 255, 0.1)","rgba(0, 0, 0, 0.1) 0px 2px 30px 0px"}),"title controls use the design stroke and soft shadow");
+        ==nlohmann::json::array({"rgba(255, 255, 255, 0.1)","rgba(0, 0, 0, 0.2) 0px 0px 0px 0.5px inset"}),"title controls use an inner contour without an external shadow");
     script(L"(()=>{const b=document.querySelector('#window-minimize');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
     check(windowCommands.empty()&&commands.empty(),"touch press/release cannot duplicate window or route actions");
     script(L"document.querySelector('#window-minimize').click();document.querySelector('#window-maximize').click()");
@@ -455,10 +456,17 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelectorAll('.toolbar .source-action').length")==2;},"first two real DOM controls");
     check(script(L"(()=>{const n=document.querySelector('nav');return [n.style.left,n.style.top,getComputedStyle(n).flexDirection]})()")
-        ==nlohmann::json::array({"474px","661px","row"}),"production page uses the source bottom-right horizontal row");
-    check(script(L"document.querySelectorAll('.toolbar button').length")==3,"control, audio and disconnect belong to one per-source row");
+        ==nlohmann::json::array({"584px","260px","column"}),"production page uses the source right-center vertical rail");
+    check(script(L"document.querySelectorAll('.toolbar button').length")==4,"expand, control, audio and disconnect belong to one per-source rail");
     check(script(L"(()=>{const r=document.documentElement,n=r.classList.contains('native-material');r.classList.remove('native-material');const ok=[...document.querySelectorAll('.toolbar button')].every(b=>getComputedStyle(b).backdropFilter==='none');r.classList.toggle('native-material',n);return ok})()")==true,"matte source actions never sample a live backdrop in either renderer");
-    wait([&]{return script(L"document.querySelectorAll('.toolbar img').length===2&&[...document.querySelectorAll('.toolbar img')].every(i=>i.complete&&i.naturalWidth===48&&Math.abs(i.getBoundingClientRect().width-16)<.01)")==true;},"original 48px Figma icons are loaded locally and rendered at the shared 16 DIP scale");
+    wait([&]{return script(L"document.querySelectorAll('.toolbar img').length===3&&[...document.querySelectorAll('.toolbar img')].every(i=>i.complete&&i.naturalWidth===48&&Math.abs(i.getBoundingClientRect().width-16)<.01)")==true;},"original 48px Figma icons are loaded locally and rendered at the shared 16 DIP scale");
+    check(script(L"[...document.querySelector('.toolbar').children].map(b=>b.classList.contains('source-expand')?'expand':b.classList.contains('source-input-toggle')?'input':b.classList.contains('source-audio')?'audio':'stop')")==nlohmann::json::array({"expand","input","audio","stop"}),"Figma rail order is expand, input, audio, disconnect");
+    script(L"document.querySelector('.source-expand').click()");wait([&]{return expandCommands.size()==1;},"expand click crosses the real page bridge once");
+    check(expandCommands[0]["target"]==target&&expandCommands[0]["expectedMeetingRevision"].is_string()&&expandCommands[0]["expectedSettingsRevision"].is_string(),"source expansion carries exact target and lossless role/settings revisions");
+    script(L"document.querySelector('.source-expand').click()");check(expandCommands.size()==1,"pending source expansion cannot repeat");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",expandCommands[0]["requestId"]},{"accepted",true}}.dump()).c_str());
+    wait([&]{return script(L"!document.querySelector('.source-expand').disabled")==true;},"expand acknowledgement releases all source actions");
+    check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backdropFilter")=="none"&&script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundImage.includes('linear-gradient')")==true,"title strip shares the matte gradient without a compositor blur");
     // Color transitions need a presented WebView, not its hidden setup phase.
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);controller->put_IsVisible(TRUE);UpdateWindow(hwnd);
     wait([&]{return script(L"document.querySelector('.source-input-toggle').dataset.tone")=="neutral";},"baseline source control is inactive");
@@ -566,14 +574,14 @@ void pageBehavior(){
     auto compactA=row;compactA["target"]["sessionId"]="compact-A";compactA["target"]["bindingGeneration"]="80";
     auto compactB=compactA;compactB["target"]["sessionId"]="compact-B";compactB["target"]["slotId"]=1;
     for(const double scale:{0.5,1.0,1.5}){
-        const double w=(440.0/3)*scale,h=40*scale;
+        const double w=40*scale,h=200*scale;
         compactA["toolbar"]={{"x",1000},{"y",220},{"width",w},{"height",h}};
-        compactB["toolbar"]={{"x",1000},{"y",220+h+16},{"width",w},{"height",h}};
+        compactB["toolbar"]={{"x",1100},{"y",220},{"width",w},{"height",h}};
         compact["rows"]=nlohmann::json::array({compactA,compactB});view->PostWebMessageAsJson(wide(compact.dump()).c_str());
         wait([&]{return script(L"document.querySelectorAll('.toolbar').length")==2&&std::abs(script(L"document.querySelector('.toolbar').getBoundingClientRect().width").get<double>()-w)<.1;},"compact toolbar bounds are applied within browser subpixel rounding");
         check(script(LR"js((()=>{const inside=(a,b)=>a.left>=b.left-.1&&a.top>=b.top-.1&&a.right<=b.right+.1&&a.bottom<=b.bottom+.1;return [...document.querySelectorAll('.toolbar')].every(n=>{const r=n.getBoundingClientRect();return [...n.querySelectorAll('button')].every(b=>{const q=b.getBoundingClientRect(),s=b.querySelector('.source-icon').getBoundingClientRect();return inside(q,r)&&inside(s,q)&&Math.abs((s.left+s.right-q.left-q.right)/2)<.1&&Math.abs((s.top+s.bottom-q.top-q.bottom)/2)<.1&&document.elementFromPoint((q.left+q.right)/2,(q.top+q.bottom)/2)?.closest('button')===b})})})())js")==true,
               "small and large real WebView buttons/icons fit their toolbar, stay centered and own their click points");
-        check(script(L"getComputedStyle(document.querySelector('.toolbar')).flexDirection")== "row","short cards use horizontal source controls");
+        check(script(L"getComputedStyle(document.querySelector('.toolbar')).flexDirection")== "column","short cards preserve vertical source controls");
     }
     const auto beforeCompact=commands.size();
     script(L"(()=>{const b=document.querySelector('.toolbar .source-action'),r=b.getBoundingClientRect();document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2).closest('button').click()})()");
@@ -584,7 +592,7 @@ void pageBehavior(){
     check(commands.back().target.session.id=="compact-B"&&commands.back().action==nearcast::presentation::PresentationControlAction::StopCasting,"compact stop retains the exact adjacent source fence");
     auto visualFrame=frame;visualFrame.erase("waitingShare");visualFrame.erase("meeting");visualFrame["window"]["visible"]=false;visualFrame["pairing"]["entries"]=nlohmann::json::array();
     auto visualA=row,visualB=row;visualA["target"]["sessionId"]="visual-A";visualB["target"]["sessionId"]="visual-B";
-    visualA["toolbar"]={{"x",474},{"y",661},{"width",440.0/3},{"height",40}};visualB["toolbar"]={{"x",1114},{"y",661},{"width",440.0/3},{"height",40}};
+    visualA["toolbar"]={{"x",584},{"y",260},{"width",40},{"height",200}};visualB["toolbar"]={{"x",1224},{"y",260},{"width",40},{"height",200}};
     visualA["enabled"]=true;visualA["effective"]=true;visualA["inputControl"]={{"visible",true},{"enabled",true},{"tone","success"},{"supported",true},{"masterEnabled",true}};
     visualB["enabled"]=false;visualB["effective"]=false;visualB["inputControl"]={{"visible",true},{"enabled",false},{"tone","neutral"},{"supported",true},{"masterEnabled",true}};
     visualFrame["rows"]=nlohmann::json::array({visualA,visualB});view->PostWebMessageAsJson(wide(visualFrame.dump()).c_str());
@@ -600,7 +608,7 @@ void pageBehavior(){
     };
     moveBrowserMouse(2,2);capture("source-controls-states-preview.png");
     const auto hoverCommands=commands.size(),hoverInput=touchbackCommands.size();
-    for(const auto* selector:{L".source-input-toggle",L".source-audio",L".source-stop"}){
+    for(const auto* selector:{L".source-expand",L".source-input-toggle",L".source-audio",L".source-stop"}){
         const auto expression=std::wstring(L"(()=>{const b=document.querySelector('")+selector+L"'),r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()";
         const auto point=script(expression.c_str());moveBrowserMouse(point[0].get<double>(),point[1].get<double>());
         wait([&]{return script(L"[...document.querySelectorAll('.source-button:hover')].some(b=>parseFloat(getComputedStyle(b,'::after').opacity)>.05)")==true;},"each source action has visible mouse-hover feedback");
@@ -934,11 +942,11 @@ void authPromptHost(){
             "AirPlay island is anchored to the screen work-area top center in every window state");
         check(height==MulDiv(PairingStripHeightDip,GetDpiForWindow(parent),96),"screen island retains the top-bar height at actual DPI");
         const auto shape=CreateRectRgn(0,0,0,0);const auto regionType=GetWindowRgn(prompt(),shape);
-        const bool notch=regionType!=ERROR&&!PtInRegion(shape,0,2)&&!PtInRegion(shape,width-1,2)&&
-            PtInRegion(shape,width/2,1)&&!PtInRegion(shape,1,height/2)&&
+        const bool notch=regionType!=ERROR&&PtInRegion(shape,0,0)&&PtInRegion(shape,width-1,0)&&
+            PtInRegion(shape,width/2,0)&&PtInRegion(shape,1,height/2)&&
             PtInRegion(shape,MulDiv(8,GetDpiForWindow(parent),96),height/2)&&
             !PtInRegion(shape,1,height-2)&&PtInRegion(shape,width/2,height-2);
-        DeleteObject(shape);check(notch,"screen strip has compact shoulders and smooth lower corners without a backing rectangle");
+        DeleteObject(shape);check(notch,"screen strip is flush at its entire top edge with straight sides and smooth lower corners");
     };
     checkIsland();
     check(!host.WindowState().visible&&GetForegroundWindow()!=toast,"auth prompt neither opens the media window nor takes keyboard focus");
@@ -1184,6 +1192,49 @@ void compactControlsHost(){
         check(host.TakeCommands().empty(),"revealing compact controls and crossing their gap cannot issue a media action");
     }
     host.Stop();
+}
+void sourceExpandHost(){
+    PresentationControlsHost host;check(host.Start(false),"source expansion fixture starts");
+    const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
+    const auto surface=FindWindowExW(parent,nullptr,L"NearCastPresentationGestureSurface",nullptr);
+    nearcast::presentation::PresentationControlTarget a{{"expand-a",1},0,8,3},b{{"expand-b",1},1,9,3};
+    ControlsFrame frame{1280,720,{{a,{0,0,0,640,720},false,false},{b,{1,640,0,640,720},false,false}}};
+    frame.supportsMeeting=true;frame.primary=a.session;frame.meetingRevision=7;frame.settingsRevision="9007199254740994";
+    host.Update(frame);check(host.RaiseWindow(),"raise owned expansion fixture");
+    SetWindowPos(parent,HWND_TOPMOST,100,100,1000,700,SWP_NOACTIVATE);SendMessageW(parent,WM_TIMER,1,0);
+    RECT client{};GetClientRect(parent,&client);const auto body=MAKELPARAM(client.right/4,client.bottom/2);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,body);SendMessageW(surface,WM_LBUTTONDBLCLK,0,body);
+    const auto gesture=host.TakeCommands();check(gesture.size()==1,"reference double tap emits one transition");
+    struct RestoreCursor{POINT p{};RestoreCursor(){GetCursorPos(&p);}~RestoreCursor(){SetCursorPos(p.x,p.y);}} cursor;
+    unsigned pulse=0;
+    const auto expand=[&](unsigned source){
+        GetClientRect(parent,&client);PresentationControls projection;projection.Update(frame,client.right,client.bottom,GetDpiForWindow(parent),0);
+        const auto row=projection.Rows(0).at(source);const auto button=SourceControlButtonRect(row,0);
+        SendMessageW(parent,WM_MOUSEMOVE,0,MAKELPARAM(static_cast<int>(row.area.x+row.area.width/2)+(++pulse%3),static_cast<int>(row.area.y+row.area.height/2)));
+        POINT hit{static_cast<LONG>(button.x+button.width/2),static_cast<LONG>(button.y+button.height/2)};ClientToScreen(parent,&hit);
+        wait([&]{const auto region=CreateRectRgn(0,0,0,0);GetWindowRgn(controlsWindow(parent),region);const bool included=PtInRegion(region,static_cast<int>(button.x+button.width/2),static_cast<int>(button.y+button.height/2));DeleteObject(region);return included;},"source expansion button owns a visible native input region");
+        check(GetAncestor(WindowFromPoint(hit),GA_ROOTOWNER)==parent,"only the owned expansion fixture receives input");
+        SetCursorPos(hit.x,hit.y);Sleep(120);
+        INPUT clicks[2]{};clicks[0].type=clicks[1].type=INPUT_MOUSE;clicks[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;clicks[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+        check(SendInput(2,clicks,sizeof(INPUT))==2,"click actual WebView expand button once");
+    };
+    const auto command=[&](unsigned source,nearcast::presentation::PresentationControlAction expected){
+        expand(source);std::vector<PresentationControlCommand> result;
+        wait([&]{auto next=host.TakeCommands();result.insert(result.end(),next.begin(),next.end());return !result.empty();},"expand reaches the product command owner");
+        check(result.size()==1&&result[0].target==(source?b:a)&&result[0].action==expected&&result[0].expectedMeetingRevision==frame.meetingRevision,
+            "expand retains exact source/revision and the same role transition as double tap");
+        host.Acknowledge(result[0].requestId,true);Sleep(120);
+    };
+    command(0,gesture[0].action);
+    frame.primary.reset();frame.meetingView=nearcast::presentation::MeetingView::Split;++frame.meetingRevision;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    command(1,nearcast::presentation::PresentationControlAction::SetPrimary);
+    frame.primary=a.session;frame.meetingView=nearcast::presentation::MeetingView::Focus;++frame.meetingRevision;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    command(0,nearcast::presentation::PresentationControlAction::SetPrimary);
+    frame.meeting.enabled=false;++frame.meetingRevision;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    expand(0);wait([&]{return host.WindowState().fullscreen;},"ordinary source expansion enters window fullscreen");
+    check(host.TakeCommands().empty(),"window fullscreen creates no presentation role mutation");Sleep(120);
+    expand(0);wait([&]{return !host.WindowState().fullscreen;},"second ordinary source expansion restores the window");
+    host.Stop();std::cout<<"Source expand: exact target, shared presentation transitions and window fullscreen passed\n";
 }
 void meetingHost(){
     PresentationControlsHost host;check(host.Start(false),"isolated meeting UI starts");
@@ -1483,7 +1534,7 @@ void nativeChromeMaterial(){
     RECT bounds{};GetWindowRect(toast,&bounds);const int width=bounds.right-bounds.left,height=bounds.bottom-bounds.top;
     POINT body{bounds.left+width*3/4,bounds.top+height*2/3};
     check(GetAncestor(WindowFromPoint(body),GA_ROOT)==toast,"capture body belongs to the owned popup");
-    check(GetAncestor(WindowFromPoint({bounds.left+1,bounds.top+height/2}),GA_ROOT)==backing,"capture shoulders contain only the synthetic backdrop");
+    check(GetAncestor(WindowFromPoint({bounds.left+1,bounds.top+height/2}),GA_ROOT)==toast,"straight sides do not leave shoulder gaps");
     const auto screen=GetDC(nullptr);DwmFlush();
     HDC edgeCapture=CreateCompatibleDC(screen);HBITMAP edgeBitmap=CreateCompatibleBitmap(screen,width,height);
     const auto edgeSelected=SelectObject(edgeCapture,edgeBitmap);
@@ -1494,21 +1545,22 @@ void nativeChromeMaterial(){
     SelectObject(edgeCapture,edgeSelected);DeleteObject(edgeBitmap);DeleteDC(edgeCapture);
     check(edgeColors.size()>=6,"curved popup edges have fractional coverage rather than binary GDI steps");
     check(GetAncestor(WindowFromPoint({bounds.left+MulDiv(8,GetDpiForWindow(toast),96),bounds.top+height/2}),GA_ROOT)==toast,
-        "compact shoulders retain the existing outer width without the old deep inset");
+        "matte strip retains its existing outer width");
     auto bodyColor=GetPixel(screen,body.x,body.y);
-    check(std::abs(int(GetRValue(bodyColor))-45)<=5&&std::abs(int(GetGValue(bodyColor))-68)<=5&&std::abs(int(GetBValue(bodyColor))-90)<=5,
-        "screen-top strip uses the Figma title tint, preserving 45 percent of the blurred background");
-    const bool nativeBlur=TryEnableNativeChromeBackdrop(toast);
+    check(std::abs(int(GetRValue(bodyColor))-48)<=5&&std::abs(int(GetGValue(bodyColor))-56)<=5&&std::abs(int(GetBValue(bodyColor))-66)<=5,
+        "screen-top strip composites the shared 86 percent slate matte with its subtle white gradient");
+    check(bounds.top==area.top,"popup is anchored with no empty strip above its material");
+    for(int x=2;x<width-2;++x)check(GetRValue(GetPixel(screen,bounds.left+x,bounds.top))<90,"every top-edge pixel is covered by matte, without a bright gap");
     const auto background=GetDC(backing);
     for(int x=0;x<area.right-area.left;x+=4){
         const auto stripe=CreateSolidBrush(x%8==0?RGB(240,240,240):RGB(20,80,200));
         RECT strip{x,0,x+4,220};FillRect(background,&strip,stripe);DeleteObject(stripe);
     }
     ReleaseDC(backing,background);DwmFlush();
-    if(nativeBlur){
-        wait([&]{int low=255,high=0;for(int x=bounds.left+width*2/3;x<bounds.left+width*5/6;++x){const int red=GetRValue(GetPixel(screen,x,body.y));low=std::min(low,red);high=std::max(high,red);}return high-low<=8;},
-            "native compositor actually blurs the owned high contrast stripes behind the plate");
-    }
+    wait([&]{int low=255,high=0;for(int x=bounds.left+width*2/3;x<bounds.left+width*5/6;++x){const int red=GetRValue(GetPixel(screen,x,body.y));low=std::min(low,red);high=std::max(high,red);}return high-low>=20&&high-low<=40;},
+        "matte retains bounded live translucency without native blur");
+    const auto fringe=GetPixel(screen,bounds.left-1,body.y);
+    check(GetRValue(fringe)==240||GetRValue(fringe)==20,"outside the popup there is no extra native shadow");
     HDC capture=CreateCompatibleDC(screen);HBITMAP bitmap=CreateCompatibleBitmap(screen,width,height);const auto selected=SelectObject(capture,bitmap);
     check(BitBlt(capture,0,0,width,height,screen,bounds.left,bounds.top,SRCCOPY|CAPTUREBLT),"capture only the owned material fixture");
     bool opaqueText=false;
@@ -1524,7 +1576,7 @@ void nativeChromeMaterial(){
     }
     Gdiplus::GdiplusShutdown(token);SelectObject(capture,selected);DeleteObject(bitmap);DeleteDC(capture);ReleaseDC(nullptr,screen);
     popup.Stop();DestroyWindow(backing);UnregisterClassW(wc.lpszClassName,wc.hInstance);DeleteObject(brush);SetThreadDpiAwarenessContext(previousDpi);
-    std::cout<<"Native material: compact smooth edges, black 55 percent title, opaque text and compositor blur="<<nativeBlur<<" passed\n";
+    std::cout<<"Native material: flush top, matte slate, opaque text and no external shadow passed\n";
 }
 void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyContrast=false,bool verifyPattern=false){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1614,13 +1666,13 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         std::vector<int> reds;
         try {wait([&]{
             if(d3d)paint(background);
-            reds.clear();for(unsigned i=0;i<3;++i){const auto button=SourceControlButtonRect(row,i);reds.push_back(GetRValue(pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5))));}
+            reds.clear();for(unsigned i=0;i<4;++i){const auto button=SourceControlButtonRect(row,i);reds.push_back(GetRValue(pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5))));}
             // Hand-derived matte midpoint: RGB(28,30,34) at 86%, then white 6%.
             const int expected=GetRValue(background)==32?42:GetRValue(background)==224?67:71;
             return std::all_of(reds.begin(),reds.end(),[&](int red){return std::abs(red-expected)<=4;});
-        },"all three source buttons keep matte faces over native video",2000);}
+        },"all four source buttons keep matte faces over native video",2000);}
         catch(...){std::cout<<"source material d3d="<<d3d<<" lifecycle="<<lifecycle<<" background="<<int(GetRValue(background))<<" reds=";for(auto red:reds)std::cout<<red<<',';std::cout<<std::endl;saveOwnedPreview(parent,L"source-controls-native-material-failure.png");throw;}
-    if(verifyContrast)for(unsigned i=0;i<3;++i){
+    if(verifyContrast)for(unsigned i=0;i<4;++i){
         const auto button=SourceControlButtonRect(row,i);double ratio=0;
         try{wait([&]{paint(background);const auto plate=pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5));ratio=(iconPeak(button)+.05)/(luminance(plate)+.05);return ratio>=3.;},"every source glyph remains distinguishable over the native picture",2000);}
         catch(...){std::cout<<"source contrast background="<<int(GetRValue(background))<<" button="<<i<<" ratio="<<ratio<<std::endl;saveOwnedPreview(parent,L"source-controls-contrast-failure.png");throw;}
@@ -1636,14 +1688,19 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         try{wait([&]{
             SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++revealPulse%11),client.bottom/2));paint(RGB(32,32,32));
             lines.clear();std::vector<int> raw;
-            for(const int dy:{8,20,32}){
-                const int y=static_cast<int>(SourceControlButtonRect(row,0).y+dy);
-                raw.push_back(GetRValue(pixel(static_cast<int>(row.area.x+row.area.width/2),y)));
-                std::vector<int> values;for(unsigned i=0;i<3;++i){const auto button=SourceControlButtonRect(row,i);values.push_back(GetRValue(pixel(static_cast<int>(button.x+6),y)));}lines.push_back(values);
+            for(unsigned i=0;i<4;++i){const auto button=SourceControlButtonRect(row,i);
+                std::vector<int> values;
+                for(const double fraction:{.2,.5,.8}){
+                    const int y=static_cast<int>(button.y+button.height*fraction);
+                    const int background=GetRValue(pixel(static_cast<int>(row.area.x+row.area.width/2),y));raw.push_back(background);
+                    const double tint=.1-.08*fraction;
+                    const int expected=static_cast<int>(std::round((28*.86+background*.14)*(1-tint)+255*tint));
+                    const int actual=GetRValue(pixel(static_cast<int>(button.x+button.width*.16),y));
+                    values.push_back(actual);if(std::abs(actual-expected)>5)return false;
+                }lines.push_back(values);
             }
-            if(*std::max_element(raw.begin(),raw.end())-*std::min_element(raw.begin(),raw.end())<100)return false;
-            return std::all_of(lines.begin(),lines.end(),[](const auto& values){return *std::max_element(values.begin(),values.end())-*std::min_element(values.begin(),values.end())<=5;});
-        },"all source controls keep a consistent face across high-contrast video bands",2500);}
+            return *std::max_element(raw.begin(),raw.end())-*std::min_element(raw.begin(),raw.end())>=100;
+        },"each vertical control composites the live source at its own row without blur bands",2500);}
         catch(...){for(const auto& values:lines){std::cout<<"source pattern face reds=";for(const auto value:values)std::cout<<value<<',';std::cout<<std::endl;}saveOwnedPreview(parent,L"source-controls-pattern-failure.png");throw;}
     }
     saveOwnedPreview(parent,verifyPattern?L"source-controls-pattern-preview.png":verifyContrast?L"source-controls-contrast-preview.png":L"source-controls-native-material-preview.png");
@@ -1687,25 +1744,15 @@ void nativeVideoChromeMaterial(){
     const auto chrome=controlsWindow(parent);const auto chromeRegion=CreateRectRgn(0,0,0,0);GetWindowRgn(chrome,chromeRegion);RECT chromeBox{};GetRgnBox(chromeRegion,&chromeBox);DeleteObject(chromeRegion);
     std::cout<<"native backdrop region="<<chromeBox.left<<','<<chromeBox.top<<','<<chromeBox.right<<','<<chromeBox.bottom<<std::endl;
     check(raw.high-raw.low>150,"raw native video retains its sharp high contrast pattern");
-    std::cout<<"native backdrop: measuring glass"<<std::endl;
+    std::cout<<"native title: measuring matte"<<std::endl;
     const int headerY=MulDiv(28,GetDpiForWindow(parent),96);
     Sample cool;
-    try {wait([&]{cool=sample(headerY);return cool.high-cool.low<=8&&cool.red>40&&cool.red<80;},
-        "title glass actually blurs the separate native video surface",3000);}
-    catch(...){
-        std::cout<<"native backdrop title: "<<cool.low<<','<<cool.high<<" mean="<<cool.red<<','<<cool.blue<<std::endl;
-        saveOwnedPreview(parent,L"source-controls-title-blur-failure.png");
-        EnumThreadWindows(GetWindowThreadProcessId(parent,nullptr),+[](HWND candidate,LPARAM value)->BOOL{
-            const auto owner=reinterpret_cast<HWND>(value);wchar_t name[96]{};GetClassNameW(candidate,name,96);RECT rect{};GetWindowRect(candidate,&rect);
-            if(GetWindow(candidate,GW_OWNER)==owner&&std::wstring(name)==L"NearCastChromeMaterialBackdrop"&&rect.bottom-rect.top<=56)
-                std::cout<<"reapply native blur="<<TryEnableNativeChromeBackdrop(candidate)<<std::endl;
-            return TRUE;},reinterpret_cast<LPARAM>(parent));
-        DwmFlush();Sleep(60);const auto rebound=sample(headerY);
-        std::cout<<"rebound title: "<<rebound.low<<','<<rebound.high<<" mean="<<rebound.red<<','<<rebound.blue<<std::endl;throw;
-    }
+    wait([&]{paint(false);cool=sample(headerY);return cool.high-cool.low>=20&&cool.high-cool.low<=40&&cool.red>48&&cool.red<64;},
+        "title matte composites sharp native video with bounded translucency",3000);
+    for(const int y:{0,1}){const auto edge=sample(y);check(edge.high-edge.low<=40&&edge.low>35&&edge.high<110,"title covers its first two pixel rows without an empty gap");}
     paint(true);Sample warm;
-    wait([&]{warm=sample(headerY);return warm.red>cool.red+30&&warm.blue<cool.blue-40;},
-        "title backdrop follows live native-video updates without capturing a stale image",2000);
+    wait([&]{paint(true);warm=sample(headerY);return warm.red>cool.red+12&&warm.blue<cool.blue-20;},
+        "title matte follows live native video without stale blur frames",2000);
     check(host.ControlsVisible(),"material sampling does not change the existing title lease");
     // Resize the real host and probe material on both sides of the new width.
     for(const auto command:{SC_MAXIMIZE,SC_RESTORE,VK_F11,VK_F11,SC_MAXIMIZE}){
@@ -1723,7 +1770,7 @@ void nativeVideoChromeMaterial(){
         // producer. A late resize erase can overwrite that one-shot pattern;
         // keep supplying the source while measuring the compositor result.
         try {wait([&]{paint(false);left=sample(headerY);right=sample(headerY,client.right-288);
-            return left.high-left.low<=8&&right.high-right.low<=8&&left.red>40&&left.red<80&&std::abs(left.red-right.red)<5;
+            return left.high-left.low>=20&&left.high-left.low<=40&&right.high-right.low>=20&&right.high-right.low<=40&&left.red>48&&left.red<64&&std::abs(left.red-right.red)<5;
         },"maximized/restored title material remains uniform across its full width",2000);}
         catch(...){std::cout<<"resized title width="<<client.right<<" left="<<left.red<<','<<left.blue<<" right="<<right.red<<','<<right.blue
                 <<" shown="<<host.ControlsVisible()<<" chromeVisible="<<IsWindowVisible(chrome)<<" foregroundOwner="<<(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent)<<std::endl;
@@ -1773,7 +1820,7 @@ void nativeVideoChromeMaterial(){
         if(GetWindow(candidate,GW_OWNER)==result.owner&&IsWindowVisible(candidate)&&std::wstring(name)==L"NearCastChromeMaterialBlurBand")++result.count;return TRUE;},reinterpret_cast<LPARAM>(&visibleBands));
     check(visibleBands.count==0,"minimizing leaves no visible rounded-blur fragments");
     host.Stop();SetThreadDpiAwarenessContext(previousDpi);
-    std::cout<<"Native video: sharp picture, live blurred title tint and minimized/closed chrome cleanup passed\n";
+    std::cout<<"Native video: sharp picture, live matte title and minimized/closed chrome cleanup passed\n";
 }
 int main(int argc,char** argv){try{
     const std::string mode=argc>1?argv[1]:"";
@@ -1790,6 +1837,7 @@ int main(int argc,char** argv){try{
     if(mode=="--auth-only"){authPromptHost();return 0;}
     if(mode=="--frame-only"){backgroundHost();return 0;}
     if(mode=="--drag-only"){captionDragHost();return 0;}
+    if(mode=="--source-expand-only"){sourceExpandHost();return 0;}
     if(mode=="--meeting-only"){meetingHost();return 0;}
     if(mode=="--compact-only"){compactControlsHost();return 0;}
     if(mode!="--host-only")pageBehavior();

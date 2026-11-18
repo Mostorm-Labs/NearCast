@@ -61,8 +61,11 @@ int main() {
         model.Update(frame,1280,1000,96,0);
         auto rows=model.Rows(0);
         check(rows.size()==2&&!rows[0].visible&&!rows[1].visible,"empty interaction does not expose toolbars");
-        check(std::abs(rows[0].toolbar.x-474.6666667)<.01&&std::abs(rows[0].toolbar.y-801.3333333)<.01&&std::abs(rows[0].toolbar.width-146.6666667)<.01&&rows[0].toolbar.height==40,
-            "three source controls share the Figma bottom-right row inside the letterboxed source");
+        check(std::abs(rows[0].toolbar.x-584)<.01&&std::abs(rows[0].toolbar.y-400)<.01&&rows[0].toolbar.width==40&&rows[0].toolbar.height==200,
+            "four source controls form the Figma right-center rail inside the letterboxed source");
+        for(unsigned i=0;i<4;++i){const auto button=SourceControlButtonRect(rows[0],i);
+            check(button.x==584&&std::abs(button.y-(400+i*160.0/3))<.01&&button.width==40&&button.height==40,
+                "expand, input, audio and stop own distinct vertical click rectangles");}
         check(!model.RevealAt(300,60,10),"letterbox touch reveals no unrelated presentation");
         check(model.RevealAt(900,400,10),"a touch or mouse point inside B reveals B");
         check(!model.Rows(10)[0].visible&&model.Rows(10)[1].visible,"reveal is per view and does not mutate audio");
@@ -72,7 +75,7 @@ int main() {
         model.Hold(b,true,10000);check(model.Rows(10001)[1].visible,"fresh focus/pointer activity renews a bounded lease");
         model.Hold(b,false,10002);check(!model.Rows(13000)[1].visible,"focus loss or pointer exit cannot reopen an expired toolbar");
         model.Update(frame,2560,2000,192,20);rows=model.Rows(20);
-        check(std::abs(rows[0].toolbar.x-949.3333333)<.01&&std::abs(rows[0].toolbar.y-1602.6666667)<.01&&std::abs(rows[0].toolbar.width-293.3333333)<.01&&rows[0].toolbar.height==80,"DPI changes preserve all three source buttons and their source-relative anchor");
+        check(std::abs(rows[0].toolbar.x-1168)<.01&&std::abs(rows[0].toolbar.y-800)<.01&&rows[0].toolbar.width==80&&rows[0].toolbar.height==400,"DPI changes preserve the four-button right-center rail");
         frame.regions[1].target.bindingGeneration++;
         model.Update(frame,1280,1000,96,30);
         check(!model.Rows(30)[1].visible,"new slot occupant/binding never inherits reveal or focus");
@@ -121,7 +124,7 @@ int main() {
             model.Update(compactCards,1280,720,dpi,0);const auto previews=model.Rows(0);
             for(const auto& preview:previews){const auto& r=preview.toolbar;const auto& area=preview.area;
                 check(r.x>=area.x&&r.y>=area.y&&r.x+r.width<=area.x+area.width&&r.y+r.height<=area.y+area.height,"compact source controls remain inside their own card");
-                if(dpi>=144)check(r.width>r.height,"short preview controls use a horizontal row instead of shrinking two stacked buttons");
+                check(std::abs(r.height/r.width-5)<.01,"compact cards preserve the whole four-button rail without overflow");
             }
         }
         ControlsFrame cycle;

@@ -11,7 +11,7 @@ inline const wchar_t* PresentationControlsPage() { static const auto page=std::w
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>)html")+NearHubGlassStyles()+LR"html(
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:'Segoe UI',sans-serif;touch-action:none}
-.toolbar{position:absolute;z-index:2;display:flex;flex-direction:row;align-items:center;justify-content:flex-start;width:calc(440px / 3);height:40px;gap:calc(40px / 3);padding:0;border:0;border-radius:0;background:none;backdrop-filter:none;transform-origin:0 0;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
+.toolbar{position:absolute;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;width:40px;height:200px;gap:calc(40px / 3);padding:0;border:0;border-radius:0;background:none;backdrop-filter:none;transform-origin:0 0;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
 .source-input-toggle[hidden]{display:grid;visibility:hidden;pointer-events:none}#input-master[aria-pressed="true"]{background:#184c36;border-color:#4ddc91;color:#91ffc3}#input-master{width:100%;height:44px;display:block;margin-bottom:12px}
 .toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
 button{width:44px;height:44px;flex:0 0 44px;display:grid;place-items:center;border:1.5px solid var(--ds-glass);border-radius:16px;background:var(--ds-surface-2);backdrop-filter:blur(20px);color:var(--ds-content-primary);cursor:pointer;touch-action:manipulation;padding:9px}
@@ -19,9 +19,9 @@ button:hover,button:focus-visible{background:#ffffff26;outline:2px solid var(--d
 button:disabled{opacity:.45;cursor:wait}button[aria-pressed="true"]{background:var(--ds-primary-glass);color:var(--ds-primary)}
 button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color:var(--ds-status-error)}svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 /* A translucent matte coating keeps texture and contrast without live blur. */
-.toolbar .source-button{position:relative;isolation:isolate;width:40px;height:40px;flex:0 0 40px;padding:0;border:1px solid rgba(255,255,255,.1);border-radius:12px;background:linear-gradient(rgba(255,255,255,.1),rgba(255,255,255,.02)),rgba(28,30,34,.86);color:#fff;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:0 0 calc(40px / 3) rgba(0,0,0,.25);outline:none;transition:background-color .12s,border-color .12s,box-shadow .12s;cursor:pointer}
+.toolbar .source-button{position:relative;isolation:isolate;width:40px;height:40px;flex:0 0 40px;padding:0;border:1px solid var(--rx-matte-stroke);border-radius:12px;background:var(--rx-matte-fill);color:#fff;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2);outline:none;transition:background-color .12s,border-color .12s,box-shadow .12s;cursor:pointer}
 .toolbar .source-button:after{content:"";position:absolute;inset:0;border-radius:inherit;background:#fff;opacity:0;pointer-events:none;z-index:0;transition:opacity .12s}
-.toolbar .source-button:disabled{cursor:wait;opacity:.45}.toolbar .source-action[hidden]{display:grid;visibility:hidden;pointer-events:none}
+.toolbar .source-button:disabled{cursor:wait;opacity:.45}.toolbar .source-action[hidden],.toolbar .source-expand[hidden]{display:grid;visibility:hidden;pointer-events:none}
 .toolbar .source-button:focus-visible{outline:2px solid var(--ds-primary);outline-offset:-2px;border-color:rgba(255,255,255,.65)}
 .toolbar .source-input-toggle[data-tone="success"]{background-image:radial-gradient(circle closest-side,rgba(67,155,252,.5),rgba(67,155,252,.2));border-color:#439bfc}
 .toolbar .source-input-toggle[data-tone="warning"]{background-image:linear-gradient(rgba(255,200,87,.2),rgba(255,200,87,.2));border-color:#ffc857}
@@ -39,7 +39,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 /* The overlapping native island paints this text once. Keep the current content
    ready for a manually revealed strip after the popup's private lease ends. */
 #pairing.popup-covered .code-entry{opacity:0;pointer-events:none}
-#window-toolbar{background:var(--rx-chrome-title);backdrop-filter:blur(var(--rx-chrome-blur));-webkit-backdrop-filter:blur(var(--rx-chrome-blur));position:absolute;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:4px 6px;border:0;border-bottom:1px solid var(--rx-chrome-stroke);border-radius:0;z-index:3;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .18s,visibility .18s;touch-action:none;user-select:none}
+#window-toolbar{background:var(--rx-matte-fill);backdrop-filter:none;-webkit-backdrop-filter:none;position:absolute;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:4px 6px;border:0;border-bottom:1px solid var(--rx-matte-stroke);border-radius:0;z-index:3;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .18s,visibility .18s;touch-action:none;user-select:none}
 #window-toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
 #window-toolbar button{border:1.5px solid var(--rx-chrome-button-stroke);border-radius:16px;background:var(--rx-chrome-button);box-shadow:var(--rx-chrome-button-shadow);backdrop-filter:none;-webkit-backdrop-filter:none;width:48px;flex-basis:48px}
 #window-toolbar button:hover,#window-toolbar button:focus-visible{background:rgba(255,255,255,.22)}
@@ -301,24 +301,26 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   document.addEventListener('pointermove',e=>{if(e.pointerType!=='mouse')return;if(lastMove&&lastMove.x===e.clientX&&lastMove.y===e.clientY)return;lastMove={x:e.clientX,y:e.clientY};send({type:'reveal',motion:true,...lastMove});});
   function action(v,kind){
     if(!live(v)||v.pending||!v.row.visible)return;
-    v.pending=String(++request);v.audio.disabled=v.stop.disabled=true;
-    send({type:'control',requestId:v.pending,action:kind,target:v.row.target,...(kind==='audio'?{enabled:!v.row.enabled}:{})});
+    v.pending=String(++request);v.expand.disabled=v.audio.disabled=v.stop.disabled=true;
+    if(kind==='expand')send({type:'source-expand',requestId:v.pending,target:v.row.target,expectedMeetingRevision:meeting?.revision??'0',expectedSettingsRevision:meeting?.settingsRevision??'0'});
+    else send({type:'control',requestId:v.pending,action:kind,target:v.row.target,...(kind==='audio'?{enabled:!v.row.enabled}:{})});
   }
   function hold(v,enabled){if(live(v))send({type:'hold',held:enabled,target:v.row.target});}
   function create(row){
     const node=document.createElement('nav');node.className='toolbar';node.setAttribute('aria-label','Source controls');
-    const audio=document.createElement('button'),stop=document.createElement('button');
+    const expand=document.createElement('button'),audio=document.createElement('button'),stop=document.createElement('button');
+    expand.type='button';expand.className='source-button source-expand';expand.title='Fullscreen / expand this source';expand.setAttribute('aria-label',expand.title);expand.innerHTML=icon(sourceFullscreenIcon);
     audio.type=stop.type='button';audio.className='source-button source-action source-audio';stop.className='source-button source-action source-stop stop';audio.innerHTML=icon(sourceAudioOffIcon);stop.innerHTML=close;
     stop.title='Stop this source';stop.setAttribute('aria-label','Stop this source');document.body.append(node);
-    const control=document.createElement('button');control.type='button';control.className='source-button source-input-toggle';control.setAttribute('aria-label','反控开关');control.title='反控开关';control.innerHTML=icon(sourceTouchIcon);node.append(control,audio,stop);
-    const v={node,audio,stop,control,row,pending:null};
+    const control=document.createElement('button');control.type='button';control.className='source-button source-input-toggle';control.setAttribute('aria-label','反控开关');control.title='反控开关';control.innerHTML=icon(sourceTouchIcon);node.append(expand,control,audio,stop);
+    const v={node,expand,audio,stop,control,row,pending:null};
     control.addEventListener('click',()=>{
       const state=v.row.inputControl;if(!state)return;
       if(!state.enabled&&(!state.supported||!state.masterEnabled)){send({type:'touchback-notice',target:v.row.target,message:!state.masterEnabled?'请先开启反控总开关':'反控仅支持客户端投屏与 NA20 的桌面采集'});return;}
       inputRequest({key:inputKey(v.row.target),target:v.row.target},{type:'touchback-opt-in',enabled:!state.enabled});
     });
     // Activation uses click only: pointerdown/up never issue duplicate touch commands.
-    audio.addEventListener('click',()=>action(v,'audio'));stop.addEventListener('click',()=>action(v,'stop'));
+    expand.addEventListener('click',()=>action(v,'expand'));audio.addEventListener('click',()=>action(v,'audio'));stop.addEventListener('click',()=>action(v,'stop'));
     node.addEventListener('pointerenter',()=>hold(v,true));node.addEventListener('pointerleave',()=>hold(v,false));
     node.addEventListener('pointerdown',()=>hold(v,true));node.addEventListener('pointerup',e=>{if(e.pointerType!=='mouse')hold(v,false);});
     node.addEventListener('pointercancel',()=>hold(v,false));
@@ -332,7 +334,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
       if(masterPending===m.requestId){masterPending=null;updateTouchback(inputState);}
       const pending=inputPending.get(m.requestId);if(pending){clearTimeout(pending.timer);inputPending.delete(m.requestId);inputFeedback.set(pending.key,m.accepted?'Request accepted. Status follows sender confirmation.':'Request was not applied. Check current state and try again.');if(!m.accepted)send({type:'touchback-notice',target:pending.target,message:'反控未能开启，请检查总开关、投屏来源及发送端状态'});updateTouchback(inputState);}
       if(meetingPending===m.requestId){meetingPending=null;meetingButton('result').textContent=m.accepted?(meeting?.canPersist?'Applied':'Applied for this run'):'Not applied. Check current state and try again.';updateMeeting(meeting);}
-      for(const v of views.values())if(v.pending===m.requestId){v.pending=null;v.audio.disabled=!!v.row.audioLocked||v.row.interactive===false;v.stop.disabled=v.row.interactive===false;
+      for(const v of views.values())if(v.pending===m.requestId){v.pending=null;v.audio.disabled=!!v.row.audioLocked||v.row.interactive===false;v.expand.disabled=v.stop.disabled=v.row.interactive===false;
         if(!m.accepted)v.node.title='Action was not applied. Try again.';}
       return;
     }
@@ -353,19 +355,19 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     for(const row of m.rows){
       const k=key(row.target);live.add(k);let v=views.get(k);if(!v){v=create(row);views.set(k,v);}v.row=row;
       const r=row.toolbar;
-      // Scale the complete row, including unchanged 48px Figma SVG roots.
-      Object.assign(v.node.style,{left:r.x+'px',top:r.y+'px',transform:'scale('+(r.width/(440/3))+')'});
-      updateSourceControl(v);v.audio.hidden=v.stop.hidden=!row.visible;
+      // Scale the complete rail, including unchanged 48px Figma SVG roots.
+      Object.assign(v.node.style,{left:r.x+'px',top:r.y+'px',transform:'scale('+(r.width/40)+')'});
+      updateSourceControl(v);v.expand.hidden=v.audio.hidden=v.stop.hidden=!row.visible;
       v.audio.setAttribute('aria-pressed',String(row.enabled));v.audio.classList.toggle('waiting',row.enabled&&!row.effective);
       v.audio.title=row.enabled?(row.effective?'Mute this source':'Audio enabled, waiting for audio. Click to mute.'):'Enable audio';
-      v.audio.disabled=!!v.pending||!!row.audioLocked||row.interactive===false;v.stop.disabled=!!v.pending||row.interactive===false;
+      v.audio.disabled=!!v.pending||!!row.audioLocked||row.interactive===false;v.expand.disabled=v.stop.disabled=!!v.pending||row.interactive===false;
       if(row.audioLocked)v.audio.title='Turn off Follow main audio to select another audio source';
       v.audio.setAttribute('aria-label',row.enabled?'Mute this source':'Enable audio');
       const audioIcon=row.enabled?sourceAudioOnIcon:sourceAudioOffIcon;
       const image=v.audio.querySelector('img');if(image.getAttribute('src')!==audioIcon)image.src=audioIcon;
     }
     for(const [k,v]of views)if(!live.has(k)){
-      views.delete(k);v.audio.disabled=v.stop.disabled=true;v.node.remove();v.control.remove();
+      views.delete(k);v.expand.disabled=v.audio.disabled=v.stop.disabled=true;v.node.remove();v.control.remove();
     }
   });
   send({type:'ready'});

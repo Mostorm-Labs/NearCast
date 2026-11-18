@@ -83,8 +83,35 @@ try {
   assert.deepEqual(await js('["layout-grid-label","layout-presentation-label"].map(id=>document.getElementById(id).textContent)'),['Grid Mode','Presentation Mode']);
   assert.deepEqual(await js('(()=>{const r=document.getElementById("layout-menu").getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()'),[8,60,260,132]);
   const icon=await js('(async()=>{const image=document.querySelector("#layout-toggle img");await image.decode();const r=image.getBoundingClientRect();return {w:image.naturalWidth,h:image.naturalHeight,rendered:r.width,local:image.src.startsWith("data:image/svg+xml,")}})()');
-  assert.equal(icon.local,true,'layout glyph has no temporary Figma dependency');assert.equal(icon.w,40);assert.equal(icon.h,40);
-  assert(Math.abs(icon.rendered-40/3)<.05,'original SVG is scaled with the entire 48px icon slot');
+  assert.equal(icon.local,true,'layout glyph has no temporary Figma dependency');assert.equal(icon.w,48);assert.equal(icon.h,48);
+  assert(Math.abs(icon.rendered-16)<.05,'complete SVG is scaled with the entire 48px icon slot');
+  // Compare the rendered glyph, including any CSS pieces, to the complete
+  // vector exported from the visible Figma node. Matching only naturalWidth
+  // cannot catch a malformed Boolean-group export or a misplaced CSS piece.
+  await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:3,mobile:false});
+  const glyphBounds=await js('(()=>{const r=document.querySelector("#layout-toggle .layout-symbol").getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,scale:1}})()');
+  const actualGlyph=await cdp('Page.captureScreenshot',{format:'png',clip:glyphBounds});
+  const canonicalSvg=await readFile(new URL('../resources/ui/layout-controls/mode-switch-complete.svg',import.meta.url));
+  const glyphComparison=await js(`(async()=>{
+    const load=src=>new Promise((resolve,reject)=>{const image=new Image();image.onload=()=>resolve(image);image.onerror=reject;image.src=src;});
+    const actual=await load('data:image/png;base64,${actualGlyph.data}');
+    const wanted=await load('data:image/svg+xml;base64,${canonicalSvg.toString('base64')}');
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=48;const ctx=canvas.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(actual,0,0,48,48);const a=ctx.getImageData(0,0,48,48).data;
+    ctx.clearRect(0,0,48,48);ctx.drawImage(wanted,0,0,48,48);const b=ctx.getImageData(0,0,48,48).data;
+    let different=0,foreground=0;
+    for(let y=0;y<48;++y){const bg=(a[y*48*4]+a[y*48*4+1]+a[y*48*4+2])/3;
+      for(let x=0;x<48;++x){const i=(y*48+x)*4,v=(a[i]+a[i+1]+a[i+2])/3;
+        const visible=v>bg+(255-bg)*.5,reference=b[i+3]>=128;if(reference)++foreground;if(visible!==reference)++different;}}
+    const slot=document.querySelector('#layout-toggle .layout-symbol').getBoundingClientRect(),art=document.querySelector('#layout-toggle .layout-symbol-art').getBoundingClientRect();
+    return {different,foreground,width:actual.naturalWidth,height:actual.naturalHeight,originX:art.x-slot.x,originY:art.y-slot.y};
+  })()`);
+  await writeFile(path.join(outputDirectory,'layout-glyph-actual.png'),Buffer.from(actualGlyph.data,'base64'));
+  assert.equal(glyphComparison.width,48);assert.equal(glyphComparison.height,48);
+  assert.equal(glyphComparison.originX,0);assert.equal(glyphComparison.originY,0);
+  assert(glyphComparison.different<=35,'layout glyph contour differs from the complete Figma export: '+JSON.stringify(glyphComparison));
+  console.log('Figma layout glyph comparison: '+JSON.stringify(glyphComparison));
+  await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
   const hover=await js('(()=>{const r=document.getElementById("layout-presentation").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+20}})()');
   await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',...hover});await sleep(150);
   assert.equal(await js('getComputedStyle(document.querySelector("#layout-presentation .layout-preview")).borderColor'),'rgba(255, 255, 255, 0.45)','hover highlights a card without selecting it');

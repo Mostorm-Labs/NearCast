@@ -1087,7 +1087,7 @@ foreach(_source_icon IN ITEMS touchback touchback-on audio-on audio-off fullscre
     set(NEARCAST_SOURCE_ICON_${_source_icon_name} "data:image/svg+xml,${_source_icon_url}")
 endforeach()
 configure_file(src/ui/SourceControlAssets.h.in generated/SourceControlAssets.h @ONLY)
-set(_layout_icon_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/layout-controls/mode-switch.svg")
+set(_layout_icon_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/layout-controls/mode-switch-complete.svg")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_layout_icon_path}")
 file(READ "${_layout_icon_path}" _layout_icon_hex HEX)
 string(REGEX REPLACE "(..)" "%\\1" _layout_icon_url "${_layout_icon_hex}")

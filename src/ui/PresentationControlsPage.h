@@ -46,10 +46,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #window-toolbar button:hover,#window-toolbar button:focus-visible{background:rgba(255,255,255,.22)}
 #window-toolbar svg{width:20px;height:20px;stroke-width:1.5}
 #layout-toggle{position:absolute;left:8px;top:8px;width:40px!important;height:40px;flex-basis:40px!important;padding:0;border-width:1px!important;border-radius:12px!important}
-#layout-toggle .layout-symbol{position:relative;width:16px;height:16px;pointer-events:none}
-#layout-toggle .layout-symbol-art{position:absolute;width:48px;height:48px;transform:scale(calc(1 / 3));transform-origin:0 0}
-#layout-toggle .layout-symbol-art:before{content:"";position:absolute;left:4px;top:25.34px;width:18.666px;height:18.666px;border:4px solid #fff;border-radius:4px}
-#layout-toggle .layout-symbol-art img{position:absolute;left:4px;top:4px}
+#layout-toggle .layout-symbol{display:block;position:relative;width:16px;height:16px;pointer-events:none}
+#layout-toggle .layout-symbol-art{display:block;position:absolute;left:0;top:0;width:48px;height:48px;transform:scale(calc(1 / 3));transform-origin:0 0}
+#layout-toggle .layout-symbol-art img{display:block;position:absolute;left:0;top:0}
 #meeting-toggle{position:absolute;left:60px;top:6px;width:44px!important;flex-basis:44px!important}
 #layout-menu{position:absolute;left:8px;top:60px;width:260px;height:132px;max-width:calc(100% - 16px);max-height:calc(100% - 68px);padding:calc(64px / 3);border:1px solid rgba(255,255,255,.2);border-radius:16px;background:var(--rx-matte-fill);color:#fff;z-index:6;overflow:auto;backdrop-filter:none;-webkit-backdrop-filter:none}
 #layout-menu[hidden],#layout-toggle[hidden]{display:none}

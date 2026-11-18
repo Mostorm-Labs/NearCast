@@ -89,6 +89,10 @@ connection/runtime change; stale target generations and revisions are rejected.
   Changing the configured value over WS does not start another receiver or
   resize the live capacity. Launching with `--capacity 4` applies four-slot
   support; enabling WebCast requires `--protocols` to include `webcast`.
+  The applied software capacity and occupied slots are separate from hardware
+  validation: when `validationAvailable:false`, `effectiveCapacity:0` means
+  there is no validated hardware capacity, not that the four configured and
+  applied software slots have disappeared.
 
 ## Request and completion flow
 
@@ -138,6 +142,9 @@ queued presentation operation.
   headless Edge: normal/debug visibility, exact settings fence, duplicate
   suppression, rejection, confirmed state, Focus classification, Escape and
   compact bounds. It never operates the user's desktop.
+  The rendered layout glyph is also compared at 3× device scale with the
+  complete visible Figma icon export; this catches displacement and contour
+  errors that asset dimensions alone cannot detect.
 - `UnifiedControlHostIntegrationTest --receiver-settings-ws-only` changes every
   layout preference through an actual WS socket with the debug panel disabled,
   reads state, checks the native runtime owner, and rejects Presentation with

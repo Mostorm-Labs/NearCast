@@ -3,6 +3,7 @@
 #include "TouchbackUiScript.h"
 #include "SourceControlAssets.h"
 #include "LayoutControlAssets.h"
+#include "ui/ReceiverLocalization.h"
 #include <string>
 namespace nearcast::ui {
 // Keep each wide literal below the VS 2022 limit; runtime concatenation
@@ -77,6 +78,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #meeting-result{display:block;font-size:12px;min-height:16px;color:var(--ds-content-secondary)}
 #view-toast{position:absolute;left:50%;transform:translateX(-50%);height:64px;max-width:100%;display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;color:#fff;font-size:18px;font-weight:600;letter-spacing:.2px;text-align:center;padding:0 20px;line-height:24px;border:1px solid var(--rx-matte-stroke);border-radius:var(--rx-chrome-radius);background:var(--rx-matte-fill);backdrop-filter:none;-webkit-backdrop-filter:none;pointer-events:none;user-select:none;z-index:8;bottom:28px;width:320px}
 #toast-layout{display:block;font-size:18px;line-height:23px;font-weight:650}#toast-view{display:block;font-size:13px;line-height:18px;font-weight:400;color:#ffffffb8}#toast-view[hidden]{display:none}
+#view-toast[data-notice="true"] #toast-layout{font-size:15px;line-height:19px;font-weight:600;max-width:100%;overflow-wrap:anywhere}
 #view-toast[hidden]{display:none}
 /* Only the settings menu retains a native backdrop. Title, toast and source
    actions use one matte surface without a second native blur pass. */
@@ -129,7 +131,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <button type="button" id="meeting-cycle-grid" aria-pressed="false">Double-click cycle includes Grid: Off</button>
 <div class="pages"><button type="button" id="meeting-prev">Previous</button><button type="button" id="meeting-next">Next</button></div>
 </div><span id="meeting-result" role="status" aria-live="polite"></span></div>
-<div id="input-control-options" role="tabpanel" aria-labelledby="settings-input" hidden><button type="button" id="input-master" aria-pressed="true">反控总开关：开</button><div id="input-control-targets"></div><small>仅支持客户端投屏与 NA20 的桌面采集。Esc stops control.</small></div>
+<div id="input-control-options" role="tabpanel" aria-labelledby="settings-input" hidden><button type="button" id="input-master" aria-pressed="true">Remote control master: On</button><div id="input-control-targets"></div><small>Remote control requires a native client or NA20 desktop source. Esc stops control.</small></div>
 </section>
 <section id="waiting-share" class="glass-panel" role="status" aria-live="polite" hidden>
 <!-- Launcher WaitingShare.vue artwork, exact source and hashes in resources/webcast/README.md. -->
@@ -147,7 +149,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 </linearGradient></defs></svg>
 <div class="waiting-copy"><div class="waiting-label">Waiting for sharing</div>
 <h1>Choose what to share on your device</h1><p>Select a screen or window, then share it here.</p></div>
-</section><script type="module">)html"+TouchbackUiScript()+LayoutControlAssetsScript()+LR"html(
+</section><script type="module">)html"+ReceiverLocalizationScript()+TouchbackUiScript()+LayoutControlAssetsScript()+LR"html(
 (()=>{
 )html"+LR"html(  'use strict';
   const views=new Map();let request=0;
@@ -164,14 +166,14 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   const meetingMenu=document.getElementById('meeting-menu'),meetingToggle=document.getElementById('meeting-toggle');
   const layoutMenu=document.getElementById('layout-menu'),layoutToggle=document.getElementById('layout-toggle'),layoutResult=document.getElementById('layout-result');
   const layoutButton=mode=>document.getElementById('layout-'+mode);
-  const language=(navigator.languages?.[0]||navigator.language||'en').toLowerCase();
-  const labels=language.startsWith('zh')?(language.includes('tw')||language.includes('hk')||language.includes('hant')?
-    {grid:'網格模式',presentation:'簡報模式',layout:'版面模式',failed:'未能套用，請重試',applying:'正在套用…',startSharing:'請先開始投屏以使用簡報模式'}:
-    {grid:'网格模式',presentation:'演示模式',layout:'布局模式',failed:'未能应用，请重试',applying:'正在应用…',startSharing:'请先开始投屏以使用演示模式'}):
-    {grid:'Grid Mode',presentation:'Presentation Mode',layout:'Layout mode',failed:'Not applied. Please try again.',applying:'Applying…',startSharing:'Start sharing to use Presentation Mode'};
-  for(const mode of ['grid','presentation'])document.getElementById('layout-'+mode+'-label').textContent=labels[mode];
-  layoutToggle.title=labels.layout;layoutToggle.setAttribute('aria-label',labels.layout);layoutMenu.setAttribute('aria-label',labels.layout);
-  document.getElementById('layout-choices').setAttribute('aria-label',labels.layout);
+  let labels;
+  const applyLocale=language=>{
+    rxLocale=rxLanguageFor(language);labels=receiverUiCatalog[rxLocale];document.documentElement.lang=rxLocale;
+    for(const mode of ['grid','presentation'])document.getElementById('layout-'+mode+'-label').textContent=labels[mode];
+    layoutToggle.title=labels.layout;layoutToggle.setAttribute('aria-label',labels.layout);layoutMenu.setAttribute('aria-label',labels.layout);
+    document.getElementById('layout-choices').setAttribute('aria-label',labels.layout);
+  };
+  applyLocale(rxLocale);
   layoutToggle.querySelector('img').src=layoutSwitchIcon;
   const layoutOpen=open=>{if(windowBar.classList.contains('visible')&&meeting?.supported)send({type:'layout-menu',open});};
   layoutToggle.addEventListener('click',()=>layoutOpen(layoutMenu.hidden));
@@ -295,12 +297,12 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   function inputRequest(entry,payload){
     if([...inputPending.values()].some(pending=>pending.key===entry.key))return;
     const requestId='local-input-'+String(++request),pending={key:entry.key,target:entry.target,timer:null};inputFeedback.delete(entry.key);
-    pending.timer=setTimeout(()=>{if(inputPending.get(requestId)!==pending)return;inputPending.delete(requestId);inputFeedback.set(entry.key,'No confirmation yet. Check current state before trying again.');send({type:'touchback-notice',target:pending.target,message:'反控未收到确认，请检查连接后重试'});updateTouchback(inputState);},10000);
+    pending.timer=setTimeout(()=>{if(inputPending.get(requestId)!==pending)return;inputPending.delete(requestId);inputFeedback.set(entry.key,rxText('controlUnconfirmed'));send({type:'touchback-notice',target:pending.target,message:rxText('controlUnconfirmed')});updateTouchback(inputState);},10000);
     inputPending.set(requestId,pending);updateTouchback(inputState);send({requestId,target:entry.target,...payload});
   }
   const inputPanel=new TouchbackPanel(document.getElementById('input-control-targets'),{
     onToggle:(entry,enabled)=>{
-      if(enabled&&(entry.state?.supported===false||inputState?.masterEnabled===false)){send({type:'touchback-notice',message:inputState?.masterEnabled===false?'请先开启反控总开关':'反控仅支持客户端投屏与 NA20 的桌面采集'});return;}
+      if(enabled&&(entry.state?.supported===false||inputState?.masterEnabled===false)){send({type:'touchback-notice',message:rxText(inputState?.masterEnabled===false?'noticeMasterOff':'noticeSourceUnsupported')});return;}
       inputRequest(entry,{type:'touchback-opt-in',enabled});
     },
     onInputMode:(entry,inputMode)=>inputRequest(entry,{type:'touchback-input-mode',inputMode}),
@@ -308,11 +310,11 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   });
   function updateTouchback(value){
     inputState=value||{};inputTargets=Array.isArray(value?.targets)?value.targets:[];
-    const master=document.getElementById('input-master');master.textContent='反控总开关：'+(value?.masterEnabled===false?'关':'开');master.setAttribute('aria-pressed',String(value?.masterEnabled!==false));master.disabled=!!masterPending;
+    const master=document.getElementById('input-master');master.textContent=rxText(value?.masterEnabled===false?'controlMasterOff':'controlMasterOn');master.setAttribute('aria-pressed',String(value?.masterEnabled!==false));master.disabled=!!masterPending;
     const keys=new Set(inputTargets.map(target=>inputKey(target.target)));
     for(const [id,pending]of inputPending)if(!keys.has(pending.key)){clearTimeout(pending.timer);inputPending.delete(id);}
     for(const key of inputFeedback.keys())if(!keys.has(key))inputFeedback.delete(key);
-    inputPanel.update(inputTargets.map(target=>({key:inputKey(target.target),title:'Slot '+(Number(target.target?.slotId)+1)+' · '+(target.protocol==='hid'?'NA20':target.protocol==='webcast'?'客户端投屏':target.protocol),state:target,target:target.target,
+    inputPanel.update(inputTargets.map(target=>({key:inputKey(target.target),title:'Slot '+(Number(target.target?.slotId)+1)+' · '+(target.protocol==='hid'?'NA20':target.protocol==='webcast'?rxText('clientSource'):target.protocol),state:target,target:target.target,
       context:{busy:[...inputPending.values()].some(pending=>pending.key===inputKey(target.target)),feedback:inputFeedback.get(inputKey(target.target))}})),
       {surface:'receiver',synchronized:true,canSetEnabled:true,canSetResolution:false,canSetInputMode:true,capability:value?.capability});
     for(const v of views.values())updateSourceControl(v);
@@ -348,7 +350,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     for(const entry of value.entries.slice(0,53)){
       if(!entry||typeof entry.label!=='string'||typeof entry.code!=='string'||typeof entry.status!=='string')continue;
       const node=document.createElement('div');node.className='code-entry';
-      const label=document.createElement('div');label.className='code-label';label.textContent=entry.label.slice(0,96);
+      const label=document.createElement('div');label.className='code-label';label.textContent=entry.label.startsWith('NearHub Cast device fingerprint')?rxText('fingerprint'):entry.label.slice(0,96);
       const content=document.createElement('div');content.className=entry.code?'code-value':'code-status';
       content.textContent=(entry.code||entry.status).slice(0,entry.code?64:128);node.append(label,content);pairing.append(node);
     }
@@ -364,7 +366,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const controlIcon=c?.tone==='success'?sourceTouchOnIcon:sourceTouchIcon;
     const image=v.control.querySelector('img');if(image.getAttribute('src')!==controlIcon)image.src=controlIcon;
     v.control.setAttribute('aria-busy',String(busy||c?.tone==='warning'));v.control.disabled=busy;
-    v.control.title=c?.tone==='success'?'反控已开启，点击关闭':c?.tone==='warning'?'反控正在等待确认':c?.enabled?'关闭反控':'开启反控';
+    v.control.title=rxText(c?.tone==='success'?'controlEnabled':c?.tone==='warning'?'controlWaiting':c?.enabled?'controlDisable':'controlEnable');
+    v.control.setAttribute('aria-label',rxText('controlToggle'));
     v.node.classList.toggle('visible',v.row.visible||!!c?.visible);
   }
   document.addEventListener('pointerdown',e=>{if(!e.target.closest('button'))send({type:'reveal',x:e.clientX,y:e.clientY});});
@@ -380,14 +383,14 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   function create(row){
     const node=document.createElement('nav');node.className='toolbar';node.setAttribute('aria-label','Source controls');
     const expand=document.createElement('button'),audio=document.createElement('button'),stop=document.createElement('button');
-    expand.type='button';expand.className='source-button source-expand';expand.title='Fullscreen / expand this source';expand.setAttribute('aria-label',expand.title);expand.innerHTML=icon(sourceFullscreenIcon);
+    expand.type='button';expand.className='source-button source-expand';expand.title=rxText('sourceExpand');expand.setAttribute('aria-label',expand.title);expand.innerHTML=icon(sourceFullscreenIcon);
     audio.type=stop.type='button';audio.className='source-button source-action source-audio';stop.className='source-button source-action source-stop stop';audio.innerHTML=icon(sourceAudioOffIcon);stop.innerHTML=close;
-    stop.title='Stop this source';stop.setAttribute('aria-label','Stop this source');document.body.append(node);
-    const control=document.createElement('button');control.type='button';control.className='source-button source-input-toggle';control.setAttribute('aria-label','反控开关');control.title='反控开关';control.innerHTML=icon(sourceTouchIcon);node.append(expand,control,audio,stop);
+    stop.title=rxText('sourceStop');stop.setAttribute('aria-label',stop.title);document.body.append(node);
+    const control=document.createElement('button');control.type='button';control.className='source-button source-input-toggle';control.setAttribute('aria-label',rxText('controlToggle'));control.title=rxText('controlToggle');control.innerHTML=icon(sourceTouchIcon);node.append(expand,control,audio,stop);
     const v={node,expand,audio,stop,control,row,pending:null};
     control.addEventListener('click',()=>{
       const state=v.row.inputControl;if(!state)return;
-      if(!state.enabled&&(!state.supported||!state.masterEnabled)){send({type:'touchback-notice',target:v.row.target,message:!state.masterEnabled?'请先开启反控总开关':'反控仅支持客户端投屏与 NA20 的桌面采集'});return;}
+      if(!state.enabled&&(!state.supported||!state.masterEnabled)){send({type:'touchback-notice',target:v.row.target,message:rxText(!state.masterEnabled?'noticeMasterOff':'noticeSourceUnsupported')});return;}
       inputRequest({key:inputKey(v.row.target),target:v.row.target},{type:'touchback-opt-in',enabled:!state.enabled});
     });
     // Activation uses click only: pointerdown/up never issue duplicate touch commands.
@@ -403,13 +406,14 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const m=e.data;if(!m||typeof m!=='object')return;
     if(m.type==='ack'){
       if(masterPending===m.requestId){masterPending=null;updateTouchback(inputState);}
-      const pending=inputPending.get(m.requestId);if(pending){clearTimeout(pending.timer);inputPending.delete(m.requestId);inputFeedback.set(pending.key,m.accepted?'Request accepted. Status follows sender confirmation.':'Request was not applied. Check current state and try again.');if(!m.accepted)send({type:'touchback-notice',target:pending.target,message:'反控未能开启，请检查总开关、投屏来源及发送端状态'});updateTouchback(inputState);}
+      const pending=inputPending.get(m.requestId);if(pending){clearTimeout(pending.timer);inputPending.delete(m.requestId);inputFeedback.set(pending.key,m.accepted?'Request accepted. Status follows sender confirmation.':labels.failed);if(!m.accepted)send({type:'touchback-notice',target:pending.target,message:rxText('noticeControlNotStarted')});updateTouchback(inputState);}
       if(meetingPending===m.requestId){const surface=meetingPendingSurface;meetingPending=null;meetingPendingSurface=null;meetingButton('result').textContent=m.accepted?(meeting?.canPersist?'Applied':'Applied for this run'):labels.failed;layoutResult.textContent=m.accepted?'':labels.failed;layoutResult.title=layoutResult.textContent;updateMeeting(meeting);if(surface==='layout'&&m.accepted)layoutOpen(false);}
       for(const v of views.values())if(v.pending===m.requestId){v.pending=null;v.audio.disabled=!!v.row.audioLocked||v.row.interactive===false;v.expand.disabled=v.stop.disabled=v.row.interactive===false;
         if(!m.accepted)v.node.title='Action was not applied. Try again.';}
       return;
     }
     if(m.type!=='frame'||!Array.isArray(m.rows))return;
+    if(Object.hasOwn(m,'locale'))applyLocale(m.locale);
     document.documentElement.classList.toggle('native-material',m.nativeMaterial===true);
     internalDebug=m.internalDebug===true;
     const toast=document.getElementById('view-toast');toast.hidden=!m.viewToast?.visible;
@@ -418,7 +422,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
       Object.assign(toast.style,{left:tr.x+'px',top:tr.y+'px',width:tr.width+'px',height:tr.height+'px',bottom:'auto',transform:'none'});
     const notice=m.viewToast?.text||'',title=document.getElementById('toast-layout'),detail=document.getElementById('toast-view');
     const modeLabel=m.viewToast?.layout==='Grid layout'?labels.grid:m.viewToast?.layout==='Presentation layout'?labels.presentation:m.viewToast?.layout;
-    title.textContent=notice||modeLabel||'';detail.textContent=notice?'':m.viewToast?.view||'';detail.hidden=!detail.textContent;
+    toast.dataset.notice=String(!!notice);
+    title.textContent=notice||modeLabel||'';detail.textContent=notice?'':m.viewToast?.view==='Focus view'?rxText('focusView'):m.viewToast?.view==='Sidebar view'?rxText('sidebarView'):m.viewToast?.view||'';detail.hidden=!detail.textContent;
     updateWindow(m.window);
     updateMeeting(m.meeting);
     updateTouchback(m.touchback);
@@ -433,13 +438,14 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
       updateSourceControl(v);v.expand.hidden=v.audio.hidden=v.stop.hidden=!row.visible;
       const expanded=row.expanded===true,expandImage=v.expand.querySelector('img'),expandAsset=expanded?sourceFullscreenExitIcon:sourceFullscreenIcon;
       v.expand.setAttribute('aria-pressed',String(expanded));v.expand.setAttribute('aria-expanded',String(expanded));
-      v.expand.title=expanded?'Restore this source':'Fullscreen / expand this source';v.expand.setAttribute('aria-label',v.expand.title);
+      v.expand.title=rxText(expanded?'sourceCollapse':'sourceExpand');v.expand.setAttribute('aria-label',v.expand.title);
       if(expandImage.getAttribute('src')!==expandAsset)expandImage.src=expandAsset;
       v.audio.setAttribute('aria-pressed',String(row.enabled));v.audio.classList.toggle('waiting',row.enabled&&!row.effective);
-      v.audio.title=row.enabled?(row.effective?'Mute this source':'Audio enabled, waiting for audio. Click to mute.'):'Enable audio';
+      v.audio.title=rxText(row.enabled?(row.effective?'audioMute':'audioWaiting'):'audioEnable');
       v.audio.disabled=!!v.pending||!!row.audioLocked||row.interactive===false;v.expand.disabled=v.stop.disabled=!!v.pending||row.interactive===false;
-      if(row.audioLocked)v.audio.title='Turn off Follow main audio to select another audio source';
-      v.audio.setAttribute('aria-label',row.enabled?'Mute this source':'Enable audio');
+      if(row.audioLocked)v.audio.title=rxText('audioLocked');
+      v.audio.setAttribute('aria-label',rxText(row.enabled?'audioMute':'audioEnable'));
+      v.stop.title=rxText('sourceStop');v.stop.setAttribute('aria-label',v.stop.title);
       const audioIcon=row.enabled?sourceAudioOnIcon:sourceAudioOffIcon;
       const image=v.audio.querySelector('img');if(image.getAttribute('src')!==audioIcon)image.src=audioIcon;
     }

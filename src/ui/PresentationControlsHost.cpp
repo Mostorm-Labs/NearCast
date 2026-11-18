@@ -362,7 +362,8 @@ struct PresentationControlsHost::Impl {
         model.Update(latest,client.right,client.bottom,dpi,GetTickCount64());
         auto rows=model.Rows(GetTickCount64());
         if(touchbackEnabled)for(auto& row:rows){row.visible=false;row.until=0;row.held=false;}
-        nlohmann::json message={{"type","frame"},{"nativeMaterial",true},{"internalDebug",internalDebug},{"rows",nlohmann::json::array()}};
+        const auto language=SystemUiLanguage();
+        nlohmann::json message={{"type","frame"},{"locale",UiLanguageTag(language)},{"nativeMaterial",true},{"internalDebug",internalDebug},{"rows",nlohmann::json::array()}};
         HRGN region=CreateRectRgn(0,0,0,0);const double d=std::max(1U,dpi)/96.0;
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
         const unsigned buttons=(latest.supportsMeeting?1U:0U)+(internalDebug?1U:0U);
@@ -428,13 +429,13 @@ struct PresentationControlsHost::Impl {
             const auto previous=inputNotices.find(key);
             if(previous!=inputNotices.end()&&(wanted||previous->second.wanted||previous->second.active)&&previous->second.signature!=signature&&
                 ((row.touchbackState=="faulted"||row.touchbackState=="cleanup_blocked")||(previous->second.active&&!active&&!row.touchbackReason.empty()&&row.touchbackReason!="DISABLED"&&wanted))){
-                inputNotice=row.touchbackReason=="INPUT_PERMISSION_TIMEOUT"?"发送端 8 秒未响应，反控请求已拒绝":row.touchbackReason=="INPUT_PERMISSION_DENIED"?"发送端已拒绝反控":row.touchbackReason=="LOCAL_INPUT_DISABLED"?"发送端已关闭允许反控":row.touchbackReason=="INPUT_CONNECTION_LOST"?"反控连接已断开，请重新开启":"反控未能开启或已中断，请检查发送端及连接";
+                inputNotice=InputControlNoticeText(row.touchbackReason,language);
                 inputNoticeUntil=now+4000;inputFlashes[key]={row.touchbackState=="cleanup_blocked"?"warning":"danger",now+4000};
             }
             inputNotices[key]={signature,wanted,active};
         }
         for(auto it=inputNotices.begin();it!=inputNotices.end();)if(!inputKeys.count(it->first)){
-            if(it->second.active||it->second.wanted){inputNotice="投屏连接已断开，反控已停止";inputNoticeUntil=now+4000;}
+            if(it->second.active||it->second.wanted){inputNotice=ReceiverText(language,"noticeSourceDisconnected");inputNoticeUntil=now+4000;}
             inputFlashes.erase(it->first);it=inputNotices.erase(it);
         }else ++it;
         if(inputDisconnectHeld&&(now>=inputNoticeUntil||!activity.empty())){
@@ -481,7 +482,7 @@ struct PresentationControlsHost::Impl {
             HRGN part=CreateRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)));
             CombineRgn(into,into,part,RGN_OR);DeleteObject(part);
         };
-        admissionNotice.Update(latest,now);const auto notice=admissionNotice.Text(now);
+        admissionNotice.Update(latest,now);const auto notice=admissionNotice.Text(now,language);
         const auto controlNotice=now<inputNoticeUntil?inputNotice:std::string{};
         const bool toastVisible=!controlNotice.empty()||!notice.empty()||now<viewToastUntil;
         message["viewToast"]={{"visible",toastVisible},{"text",!controlNotice.empty()?controlNotice:notice},
@@ -1022,7 +1023,7 @@ struct PresentationControlsHost::Impl {
                     accepted=touchbackRequests.size()<32&&CurrentTarget(parsed->target)&&std::any_of(frame.regions.begin(),frame.regions.end(),[&](const auto& region){return region.target==parsed->target&&region.geometry.visible&&(SupportsTouchbackSource(region)||(!modeRequest&&!gestureRequest&&!j["enabled"].get<bool>()));});
                     if(accepted)touchbackRequests.push_back({parsed->target,(modeRequest||gestureRequest)?false:j["enabled"].get<bool>(),parsed->requestId,modeRequest?ParseTouchbackInputMode(j["inputMode"].get<std::string>()):std::nullopt,gestureRequest});
                 }
-                if(!accepted){inputNotice="反控仅支持客户端投屏与 NA20 的桌面采集";inputNoticeUntil=GetTickCount64()+4000;Refresh();Post({{"type","ack"},{"requestId",parsed->requestId},{"accepted",false}});}
+                if(!accepted){inputNotice=ReceiverText(SystemUiLanguage(),"noticeSourceUnsupported");inputNoticeUntil=GetTickCount64()+4000;Refresh();Post({{"type","ack"},{"requestId",parsed->requestId},{"accepted",false}});}
             }return S_OK;
         }
         if(j.value("type",nlohmann::json{})=="reveal"&&j.contains("x")&&j.contains("y")&&j["x"].is_number()&&j["y"].is_number()){

@@ -1,0 +1,4 @@
+#pragma once
+namespace nearcast::ui {
+inline const char ReceiverUiCatalogJson[] = R"NCUI(@NEARCAST_RECEIVER_UI_CATALOG@)NCUI";
+}

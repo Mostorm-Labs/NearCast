@@ -540,10 +540,10 @@ void FocusAdmissionNotice::Update(const ControlsFrame& frame,std::uint64_t now){
     }
     admissionFloor_=floor;lifecycle_=lifecycle;initialized_=true;wasFocus_=focus;
 }
-std::string FocusAdmissionNotice::Text(std::uint64_t now)const{
+std::string FocusAdmissionNotice::Text(std::uint64_t now,UiLanguage language)const{
     if(now>=until_||protocols_.empty())return {};
     std::string text;for(const auto& protocol:protocols_){if(!text.empty())text+=" / ";text+=protocol;}
-    return text+" joined. Double-click to show all.";
+    return ReceiverText(language,"noticeNewSourceJoined",text);
 }
 std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& text){
     if(text.size()>4096)return {};

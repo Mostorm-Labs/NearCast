@@ -1069,7 +1069,11 @@ add_executable(PresentationAudioPolicyTest tests/presentation_audio_policy_test.
 target_link_libraries(PresentationAudioPolicyTest PRIVATE nearcast_presentation_semantics)
 add_test(NAME PresentationAudioPolicyTest COMMAND PresentationAudioPolicyTest)
 
-add_library(nearcast_presentation_controls STATIC src/ui/PresentationControls.cpp)
+add_library(nearcast_presentation_controls STATIC src/ui/PresentationControls.cpp src/ui/ReceiverLocalization.cpp)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/receiver-text.json")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/receiver-text.json" NEARCAST_RECEIVER_UI_CATALOG)
+configure_file(src/ui/ReceiverUiCatalog.h.in generated/ReceiverUiCatalog.h @ONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.mjs"
     "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.css")
@@ -1120,6 +1124,11 @@ if(MSVC)
     target_compile_options(PresentationControlsTest PRIVATE /utf-8)
 endif()
 add_test(NAME PresentationControlsTest COMMAND PresentationControlsTest)
+add_executable(ReceiverLocalizationTest tests/receiver_localization_test.cpp)
+target_link_libraries(ReceiverLocalizationTest PRIVATE nearcast_presentation_controls)
+target_compile_options(ReceiverLocalizationTest PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+add_test(NAME ReceiverLocalizationTest COMMAND ReceiverLocalizationTest
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/receiver-text.json")
 add_executable(ProbeRunPolicyTest tests/probe_run_policy_test.cpp)
 target_compile_features(ProbeRunPolicyTest PRIVATE cxx_std_17)
 add_test(NAME ProbeRunPolicyTest COMMAND ProbeRunPolicyTest)
@@ -1941,6 +1950,11 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/presentation_layout_selector_test.mjs"
             --page-exe "$<TARGET_FILE:PresentationControlsWebViewTest>" "${CMAKE_CURRENT_BINARY_DIR}/layout-selector-test")
         set_tests_properties(PresentationLayoutSelectorTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
+            ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+        add_test(NAME PresentationToastLocaleTest COMMAND "${NEARCAST_TEST_NODE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/presentation_toast_locale_test.mjs"
+            "$<TARGET_FILE:PresentationControlsWebViewTest>" "${CMAKE_CURRENT_BINARY_DIR}/toast-locale-test")
+        set_tests_properties(PresentationToastLocaleTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
             ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     endif()
     add_test(NAME PresentationSourceControlsTest COMMAND PresentationControlsWebViewTest --compact-only)

@@ -112,7 +112,7 @@ bool AirPlayPasswordToast::Paint(){
         const auto& entry=passwords_[offset_+column];
         const int left=column*client.right/visibleEntries_+px(8),right=(column+1)*client.right/visibleEntries_-px(8);
         if(fingerprint_){
-            text(wide(entry.label),{left,px(7),right,px(25)},12,RGB(148,163,184),L"Segoe UI",FW_NORMAL);
+            text(wide(ReceiverText(SystemUiLanguage(),"fingerprint")),{left,px(7),right,px(25)},12,RGB(148,163,184),L"Segoe UI",FW_NORMAL);
             for(unsigned row=0;row<4;++row){
                 auto value=entry.code.substr(row*16,16);value.insert(12," ");value.insert(8," ");value.insert(4," ");
                 text(wide(value),{left,px(29+row*23),right,px(52+row*23)},17,RGB(255,255,255),L"Consolas",FW_SEMIBOLD);

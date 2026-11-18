@@ -1,4 +1,5 @@
 #pragma once
+#include "ui/ReceiverLocalization.h"
 #include "presentation/PresentationControl.h"
 #include "presentation/GridLayoutEngine.h"
 #include "presentation/MeetingPresentationPolicy.h"
@@ -214,7 +215,7 @@ ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi);
 class FocusAdmissionNotice {
 public:
     void Update(const ControlsFrame&,std::uint64_t now);
-    std::string Text(std::uint64_t now) const;
+    std::string Text(std::uint64_t now,UiLanguage language=UiLanguage::English) const;
 private:
     bool initialized_=false,wasFocus_=false;
     std::uint64_t lifecycle_=0,admissionFloor_=0,until_=0;

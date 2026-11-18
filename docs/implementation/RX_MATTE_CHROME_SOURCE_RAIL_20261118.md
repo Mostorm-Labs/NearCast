@@ -55,6 +55,32 @@ AXTP 字段或远端业务协议。角色动作继续进入现有命令队列并
 
 ## 验证
 
-代码已加入布局、DOM 桥接、四键 hover、真实原生展开动作、顶部像素覆盖、
-亚光混合及四键各自行位置的视频条纹验证。最终构建、原生桌面回归和独立
-递归检出结果在本轮验证完成后补齐。
+本地应用 `1.0.12.169` 构建成功，SHA256
+`3b88b6cddd3fe54c1ac7193a49b1f8d6ecfd81ce7f8e707a2bfeab74fc2a5b9a`。
+已重启并确认 WebCast `ready`，cloud 已连接、本地信令就绪；防回采仍关闭。
+
+独立递归检出 `6359511` 的完整根仓库和六个固定子模块，在新建 binary 目录
+重新编译三个 Windows 测试目标。确认实际编译了 `PresentationControlsHost.cpp`
+和 `AirPlayPasswordToast.cpp`，没有复用旧 UI 静态库。
+
+18 项检查最终全部通过：模型、完整窗口生命周期、原生顶部弹窗、原生视频上的
+顶栏 / 最大化 / 还原、DOM、紧凑卡片、真实展开点击、GDI / D3D / H.264 视频、
+浅色对比度、高反差条纹、默认 / 开启防回采、拖动、Touchback、受防回采保护的
+输入及 WebCast 提示。首轮 185.29 秒通过 15 项；剩余三项在 `0d1de0a` 修正
+测试前提后复测，9.39 秒全部通过，生产实现与首轮相同：
+
+- 真实展开测试先通过已有 `activateOwnedFixture` 完成前台激活，避免后台
+  测试进程的首次点击只完成激活。之后依次验证 A 主画面进入 Focus、B 成为主
+  画面、Focus 回到 Sidebar，以及普通窗口全屏 / 还原；均命中实际 WebView。
+- 捕获策略不再要求被移除的第六个顶栏 blur HWND，而是明确断言两个宿主表面
+  和 AirPlay / WebCast / 指纹三类独立弹窗均存在且策略正确。
+- 顶部弹窗的第零像素行全宽有材质覆盖，两侧没有额外投影；白色文字保持不透明。
+  四键在黑 / 灰 / 白背景均达到至少 3:1 图标对比度；每键对自己的视频条纹采样
+  行验证亚光合成，防止旧横排测试漏过竖排中的分层问题。
+
+根仓库与独立检出均通过 AXTP 边界检查、`git diff --check`，六个子模块保持固定
+版本且无未提交文件。测试输出位于 `build-inputs/source-rail-fresh-tests.log` 和
+`source-rail-fresh-retests.log`；复核记录为 `source-rail-fresh-checkout-result.json`。
+合成视觉证据保存在 `build-inputs/figma-material-visuals/rx-source-rail-matte-states.png`、
+`rx-top-code-matte.png`、`rx-title-matte-maximized.png`。这些结果是本机测试证据；
+用户真实投屏画面的最终主观材质效果仍由实际连接确认。

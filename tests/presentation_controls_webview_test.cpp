@@ -461,15 +461,15 @@ void pageBehavior(){
     // Color transitions need a presented WebView, not its hidden setup phase.
     ShowWindow(hwnd,SW_SHOWNOACTIVATE);controller->put_IsVisible(TRUE);UpdateWindow(hwnd);
     wait([&]{return script(L"document.querySelector('.source-input-toggle').dataset.tone")=="neutral";},"baseline source control is inactive");
-    const auto neutralControl=script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundColor");
+    const auto neutralControl=script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundImage");
     auto activeRowFrame=frame;activeRowFrame["rows"][0]["inputControl"]["enabled"]=true;activeRowFrame["rows"][0]["inputControl"]["tone"]="success";
     view->PostWebMessageAsJson(wide(activeRowFrame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('.source-input-toggle').getAttribute('aria-pressed')")=="true";},"control-on state follows the authoritative row");
-    wait([&]{return script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundColor")!=neutralControl;},"control-on material becomes visible");
-    const auto activeControl=script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundColor");
+    wait([&]{return script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundImage")!=neutralControl;},"control-on material becomes visible");
+    const auto activeControl=script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundImage");
     check(activeControl!=neutralControl,"confirmed control-on has a distinct material");
     activeRowFrame["rows"][0]["inputControl"]["tone"]="warning";view->PostWebMessageAsJson(wide(activeRowFrame.dump()).c_str());
-    wait([&]{return script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundColor")!=activeControl;},"pending control is visually distinct from confirmed control-on");
+    wait([&]{return script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundImage")!=activeControl;},"pending control is visually distinct from confirmed control-on");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('.source-input-toggle').getAttribute('aria-pressed')")=="false";},"backend disable removes the control-on indication");
     script(L"(()=>{const b=document.querySelector('.toolbar .source-action');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
@@ -1525,7 +1525,7 @@ void nativeChromeMaterial(){
     popup.Stop();DestroyWindow(backing);UnregisterClassW(wc.lpszClassName,wc.hInstance);DeleteObject(brush);SetThreadDpiAwarenessContext(previousDpi);
     std::cout<<"Native material: compact smooth edges, black 55 percent title, opaque text and compositor blur="<<nativeBlur<<" passed\n";
 }
-void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false){
+void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyContrast=false){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     PresentationControlsHost host;check(host.Start(false),host.Error().c_str());
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
@@ -1542,6 +1542,19 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false){
         POINT point{x,y};ClientToScreen(parent,&point);
         check(GetAncestor(WindowFromPoint(point),GA_ROOTOWNER)==parent,"material pixel belongs to the owned source fixture");
         const auto screen=GetDC(nullptr);const auto value=GetPixel(screen,point.x,point.y);ReleaseDC(nullptr,screen);return value;
+    };
+    const auto luminance=[](COLORREF color){
+        const auto linear=[](BYTE value){const auto c=value/255.;return c<=.04045?c/12.92:std::pow((c+.055)/1.055,2.4);};
+        return .2126*linear(GetRValue(color))+.7152*linear(GetGValue(color))+.0722*linear(GetBValue(color));
+    };
+    const auto iconPeak=[&](const ControlRect& button){
+        POINT origin{static_cast<LONG>(button.x+button.width*.3),static_cast<LONG>(button.y+button.height*.3)};ClientToScreen(parent,&origin);
+        check(GetAncestor(WindowFromPoint(origin),GA_ROOTOWNER)==parent,"contrast probe stays inside its synthetic fixture");
+        const int size=static_cast<int>(std::ceil(button.width*.4));const auto screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);
+        const auto bitmap=CreateCompatibleBitmap(screen,size,size);const auto old=SelectObject(dc,bitmap);
+        check(BitBlt(dc,0,0,size,size,screen,origin.x,origin.y,SRCCOPY|CAPTUREBLT),"copy only the owned icon ROI");
+        double peak=0;for(int y=0;y<size;++y)for(int x=0;x<size;++x)peak=std::max(peak,luminance(GetPixel(dc,x,y)));
+        SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);return peak;
     };
     const auto paint=[&](COLORREF color){
         if(d3d){
@@ -1580,7 +1593,7 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false){
     try {wait([&]{paint(RGB(32,48,64));return std::abs(int(GetRValue(pixel(100,200)))-32)<=2;},"native solid source is presented before chrome sampling",3000);}
     catch(...){const auto raw=pixel(100,200);std::cout<<"raw fixture d3d="<<d3d<<" rgb="<<int(GetRValue(raw))<<','<<int(GetGValue(raw))<<','<<int(GetBValue(raw))<<std::endl;saveOwnedPreview(parent,L"source-material-d3d-baseline-failure.png");throw;}
     const auto overlay=controlsWindow(parent);
-    for(int lifecycle=0;lifecycle<(d3d?7:1);++lifecycle){
+    for(int lifecycle=0;lifecycle<(d3d&&!verifyContrast?7:1);++lifecycle){
     if(lifecycle==1){SendMessageW(parent,WM_CLOSE,0,0);check(host.RaiseWindow(),"restore hidden source material fixture");}
     if(lifecycle==2)SetWindowPos(parent,nullptr,100,40,690,748,SWP_NOZORDER|SWP_NOACTIVATE);
     if(lifecycle==3)SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
@@ -1590,20 +1603,30 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false){
     if(lifecycle==6){const auto button=SourceControlButtonRect(row,1);const auto hit=MAKELPARAM(static_cast<int>(button.x+button.width/2),static_cast<int>(button.y+button.height/2));SendMessageW(video,WM_LBUTTONDOWN,MK_LBUTTON,hit);SendMessageW(video,WM_LBUTTONUP,0,hit);}
     else SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+lifecycle,client.bottom/2));
     wait([&]{const auto region=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,region);const bool visible=PtInRegion(region,static_cast<int>(row.toolbar.x+10),static_cast<int>(row.toolbar.y+10));DeleteObject(region);return visible;},"actual source buttons are revealed over the native picture");
-    for(const auto background:{RGB(32,48,64),RGB(224,224,224)}){
+    const auto backgrounds=verifyContrast?std::vector<COLORREF>{RGB(32,48,64),RGB(224,224,224),RGB(255,255,255)}:std::vector<COLORREF>{RGB(32,48,64),RGB(224,224,224)};
+    for(const auto background:backgrounds){
         wait([&]{paint(background);const auto raw=pixel(static_cast<int>(row.area.x+row.area.width/2),static_cast<int>(row.area.y+row.area.height/2));return std::abs(int(GetRValue(raw))-int(GetRValue(background)))<=2;},"source color is current before sampling the corresponding plate",3000);
         std::vector<int> reds;
         try {wait([&]{
             if(d3d)paint(background);
             reds.clear();for(unsigned i=0;i<3;++i){const auto button=SourceControlButtonRect(row,i);reds.push_back(GetRValue(pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5))));}
-            const bool dark=GetRValue(background)<100;
-            return std::all_of(reds.begin(),reds.end(),[&](int red){return dark?red>35&&red<100:red>210&&red<240;});
+            // Hand-derived composites: black 60% under white 10% highlight.
+            const int expected=GetRValue(background)==32?37:GetRValue(background)==224?106:117;
+            return std::all_of(reds.begin(),reds.end(),[&](int red){return std::abs(red-expected)<=4;});
         },"all three source buttons preserve the Figma translucent plate over native video",2000);}
         catch(...){std::cout<<"source material d3d="<<d3d<<" lifecycle="<<lifecycle<<" background="<<int(GetRValue(background))<<" reds=";for(auto red:reds)std::cout<<red<<',';std::cout<<std::endl;saveOwnedPreview(parent,L"source-controls-native-material-failure.png");throw;}
+    if(verifyContrast)for(unsigned i=0;i<3;++i){
+        const auto button=SourceControlButtonRect(row,i);double ratio=0;
+        try{wait([&]{paint(background);const auto plate=pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5));ratio=(iconPeak(button)+.05)/(luminance(plate)+.05);return ratio>=3.;},"every source glyph remains distinguishable over the native picture",2000);}
+        catch(...){std::cout<<"source contrast background="<<int(GetRValue(background))<<" button="<<i<<" ratio="<<ratio<<std::endl;saveOwnedPreview(parent,L"source-controls-contrast-failure.png");throw;}
+        std::cout<<"source contrast background="<<int(GetRValue(background))<<" button="<<i<<" ratio="<<ratio<<std::endl;
+        const auto corner=pixel(static_cast<int>(button.x+1),static_cast<int>(button.y+1));
+        check(std::abs(int(GetRValue(corner))-int(GetRValue(background)))<=3,"rounded source corners expose the picture without a clipped shadow rectangle");
+    }
     if(lifecycle==6)Sleep(GetDoubleClickTime()+100);
     }
     }
-    saveOwnedPreview(parent,L"source-controls-native-material-preview.png");
+    saveOwnedPreview(parent,verifyContrast?L"source-controls-contrast-preview.png":L"source-controls-native-material-preview.png");
     pipeline.Stop();clock.Stop();host.Stop();SetThreadDpiAwarenessContext(previousDpi);
 }
 void nativeVideoChromeMaterial(){
@@ -1740,6 +1763,7 @@ int main(int argc,char** argv){try{
     if(mode=="--source-material-only"){nativeSourceControlsMaterial();return 0;}
     if(mode=="--source-d3d-material-only"){nativeSourceControlsMaterial(true);return 0;}
     if(mode=="--source-h264-material-only"){nativeSourceControlsMaterial(true,true);return 0;}
+    if(mode=="--source-contrast-only"){nativeSourceControlsMaterial(true,false,true);return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--auth-only"){authPromptHost();return 0;}

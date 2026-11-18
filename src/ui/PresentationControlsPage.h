@@ -18,13 +18,14 @@ button{width:44px;height:44px;flex:0 0 44px;display:grid;place-items:center;bord
 button:hover,button:focus-visible{background:#ffffff26;outline:2px solid var(--ds-primary);outline-offset:-2px}
 button:disabled{opacity:.45;cursor:wait}button[aria-pressed="true"]{background:var(--ds-primary-glass);color:var(--ds-primary)}
 button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color:var(--ds-status-error)}svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.toolbar .source-button{position:relative;isolation:isolate;width:40px;height:40px;flex:0 0 40px;padding:0;border:1px solid rgba(255,255,255,.1);border-radius:12px;background:rgba(255,255,255,.1);color:#fff;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:0 0 calc(40px / 3) rgba(0,0,0,.25);outline:none;transition:background-color .12s,border-color .12s,box-shadow .12s;cursor:pointer}
+/* White Figma highlights need a dark underlay over arbitrary desktop content. */
+.toolbar .source-button{position:relative;isolation:isolate;width:40px;height:40px;flex:0 0 40px;padding:0;border:1px solid rgba(255,255,255,.1);border-radius:12px;background:linear-gradient(rgba(255,255,255,.1),rgba(255,255,255,.1)),rgba(0,0,0,.6);color:#fff;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:0 0 calc(40px / 3) rgba(0,0,0,.25);outline:none;transition:background-color .12s,border-color .12s,box-shadow .12s;cursor:pointer}
 .toolbar .source-button:after{content:"";position:absolute;inset:0;border-radius:inherit;background:#fff;opacity:0;pointer-events:none;z-index:0;transition:opacity .12s}
 .toolbar .source-button:disabled{cursor:wait;opacity:.45}.toolbar .source-action[hidden]{display:grid;visibility:hidden;pointer-events:none}
 .toolbar .source-button:focus-visible{outline:2px solid var(--ds-primary);outline-offset:-2px;border-color:rgba(255,255,255,.65)}
-.toolbar .source-input-toggle[data-tone="success"]{background:radial-gradient(circle closest-side,rgba(67,155,252,.5),rgba(67,155,252,.2));border-color:#439bfc}
-.toolbar .source-input-toggle[data-tone="warning"]{background:rgba(255,200,87,.2);border-color:#ffc857}
-.toolbar .source-input-toggle[data-tone="danger"]{background:rgba(244,67,54,.2);border-color:#ff6868}
+.toolbar .source-input-toggle[data-tone="success"]{background-image:radial-gradient(circle closest-side,rgba(67,155,252,.5),rgba(67,155,252,.2));border-color:#439bfc}
+.toolbar .source-input-toggle[data-tone="warning"]{background-image:linear-gradient(rgba(255,200,87,.2),rgba(255,200,87,.2));border-color:#ffc857}
+.toolbar .source-input-toggle[data-tone="danger"]{background-image:linear-gradient(rgba(244,67,54,.2),rgba(244,67,54,.2));border-color:#ff6868}
 .toolbar .source-button.waiting{border-style:dashed}.toolbar .source-stop{border-radius:calc(40px / 3);backdrop-filter:blur(var(--rx-chrome-blur));-webkit-backdrop-filter:blur(var(--rx-chrome-blur))}
 .source-icon{display:block;position:relative;z-index:1;pointer-events:none;width:16px;height:16px}.source-icon-art{display:block;width:48px;height:48px;transform:scale(calc(1 / 3));transform-origin:0 0}.source-icon-art img{display:block}
 .source-close{position:relative}.source-close:before,.source-close:after{content:"";position:absolute;left:6px;top:22px;width:36px;height:4px;border-radius:4px;background:#fff;transform:rotate(45deg)}.source-close:after{transform:rotate(-45deg)}
@@ -57,6 +58,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 /* Native video is blurred by the bounded compositor windows. Avoid stacking
    another blur pass over it; keep CSS blur in standalone HTML previews. */
 .native-material #window-toolbar,.native-material #meeting-menu,.native-material #view-toast,.native-material #meeting-menu button,.native-material .toolbar .source-stop{backdrop-filter:none;-webkit-backdrop-filter:none}
+/* Native paint/input bounds intentionally exclude external button shadows.
+   Use an inner contour here so a clipped glow cannot form a rectangular strip. */
+.native-material .toolbar .source-button{box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2)}
 #waiting-share{position:absolute;display:grid;place-content:center;overflow:hidden;container-type:size;padding:20px;border-radius:0;color:var(--ds-content-primary);pointer-events:none}
 #waiting-share[hidden]{display:none}
 #waiting-share .waiting-copy{position:relative;z-index:1;max-width:1080px;text-align:center;font-family:'Segoe UI',sans-serif}

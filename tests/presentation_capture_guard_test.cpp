@@ -36,7 +36,7 @@ void selfCaptureGuard(bool guarded){
     refresh();POINT sample{static_cast<LONG>(button.x+6),static_cast<LONG>(button.y+20)};ClientToScreen(parent,&sample);
     {
         nearcast::test::NativeMonitorPixelProbe capture(parent);COLORREF captured=CLR_INVALID;
-        try {wait([&]{refresh();const auto value=capture.Sample(parent,sample);if(!value)return false;captured=*value;const auto red=GetRValue(captured);return guarded?std::abs(int(red)-12)<=2:red>76&&red<130;},
+        try {wait([&]{refresh();const auto value=capture.Sample(parent,sample);if(!value)return false;captured=*value;const auto red=GetRValue(captured);return guarded?std::abs(int(red)-12)<=2:std::abs(int(red)-49)<=4;},
             guarded?"same-monitor capture excludes receiver chrome and reveals the fixture behind it":"ordinary mode keeps receiver chrome available to monitor capture",4000);}
         catch(...){std::cout<<"guard="<<guarded<<" captured="<<int(GetRValue(captured))<<','<<int(GetGValue(captured))<<','<<int(GetBValue(captured))<<std::endl;throw;}
         const auto initial=captured;
@@ -49,7 +49,7 @@ void selfCaptureGuard(bool guarded){
                 check(got,"same-screen feedback sample is available");Sleep(25);
             }
             std::cout<<"ordinary feedback initial="<<int(GetRValue(initial))<<" final="<<int(GetRValue(captured))<<std::endl;
-            check(GetRValue(captured)>235,"recapturing a translucent white control repeatedly reproduces the washed-out plate");
+            check(std::abs(int(GetRValue(captured))-40)<=5,"contrast-safe source controls remain bounded during same-screen feedback");
         }else{
             sourceColor=captured;wait([&]{refresh();const auto next=capture.Sample(parent,sample);if(!next)return false;captured=*next;return std::abs(int(GetRValue(captured))-12)<=2;},"guarded feedback remains the source behind the receiver",2000);
         }

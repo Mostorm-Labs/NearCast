@@ -125,7 +125,9 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     sender.AddMedia();if(hardware)sender.SetVideoSize(videoWidth,videoHeight);sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
     share("1",true);
     wait([&]{return !runtime->Snapshot().presentedSessions.empty()&&host.Snapshot().audioBuffers>10;},"actual cloud owner routes DC renegotiation into shared media");
-    check(host.WaitingForSharePeers().empty(),"first actual video removes pre-share guidance");
+    // PollPresentation above can make the renderer visible after this pump's
+    // host.Poll. Let the serial host consume that presentation on its next tick.
+    wait([&]{return host.WaitingForSharePeers().empty();},"first actual video removes pre-share guidance");
     wait([&]{return wire->refreshes==1;},"new source reaching actual presentation requests a fresh authoritative code");
     const auto codeRefreshVideo=host.Snapshot().videoBuffers;
     wait([&]{return host.Snapshot().videoBuffers>codeRefreshVideo+5;},"continue media after fresh-code request");

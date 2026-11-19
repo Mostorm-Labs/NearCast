@@ -8,7 +8,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     struct DesktopOwner {DPI_AWARENESS_CONTEXT dpi;bool com;POINT cursor{};DesktopOwner(DPI_AWARENESS_CONTEXT d,bool c):dpi(d),com(c){GetCursorPos(&cursor);}~DesktopOwner(){SetCursorPos(cursor.x,cursor.y);SetThreadDpiAwarenessContext(dpi);if(com)CoUninitialize();}} desktop(previousDpi,SUCCEEDED(com));
     const auto dir=std::filesystem::temp_directory_path()/("nearcast-window-pause-"+control::NewControlUuid());
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
-    options.syntheticOutput=true;options.visible=false;options.controlPort=0;options.installationEndpoint="window-pause-fixture";
+    options.syntheticOutput=true;options.visible=false;options.internalDebug=true;options.controlPort=0;options.installationEndpoint="window-pause-fixture";
     options.startupOverrides={{"enabledProtocols",Json::array({"webcast"})}};
     options.webcast.localFallback=false;options.webcast.stunServer="";options.webcast.local.bindAddress="127.0.0.1";options.webcast.local.port=0;options.webcast.local.dataDirectory=dir;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
@@ -46,20 +46,21 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
         return rpc.Success("cast.setTouchbackEnabled",{{"target",target},{"enabled",value},{"commandId",control::NewControlUuid()}});
     };
     const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
-    SetWindowPos(parent,HWND_TOP,30,30,1440,900,SWP_NOACTIVATE);
-    auto click=[&](POINT point){require(GetAncestor(WindowFromPoint(point),GA_ROOT)==parent,"input point belongs only to the fixture");require(SetCursorPos(point.x,point.y)!=FALSE,"owned pointer position");INPUT input[2]{};input[0].type=input[1].type=INPUT_MOUSE;input[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;input[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;require(SendInput(2,input,sizeof(INPUT))==2,"owned UI click");};
+    const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1440,900);
+    SetWindowPos(parent,HWND_TOP,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);
+    auto click=[&](POINT point){require(GetAncestor(WindowFromPoint(point),GA_ROOTOWNER)==parent,"input point belongs only to the fixture");require(SetCursorPos(point.x,point.y)!=FALSE,"owned pointer position");INPUT input[2]{};input[0].type=input[1].type=INPUT_MOUSE;input[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;input[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;require(SendInput(2,input,sizeof(INPUT))==2,"owned UI click");};
     auto activate=[&]{require(host.Controls()->RaiseWindow(),"raise owned input window");if(GetAncestor(GetForegroundWindow(),GA_ROOT)!=parent){const auto d=GetDpiForWindow(parent)/96.0;POINT p{LONG(400*d),LONG(28*d)};ClientToScreen(parent,&p);click(p);}wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"owned window is actually foreground");SendMessageW(parent,WM_TIMER,1,0);Sleep(100);SendMessageW(parent,WM_TIMER,1,0);};
     activate();
     Microsoft::WRL::ComPtr<IUIAutomation> automation;require(SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&automation))),"real UI Automation client");
     auto clickNamed=[&](const wchar_t* name){
-        Microsoft::WRL::ComPtr<IUIAutomationElement> root;automation->ElementFromHandle(parent,&root);if(!root)return false;
+        Microsoft::WRL::ComPtr<IUIAutomationElement> root;automation->ElementFromHandle(nearcast::test::PresentationControlsWindow(parent),&root);if(!root)return false;
         VARIANT value{};value.vt=VT_BSTR;value.bstrVal=SysAllocString(name);Microsoft::WRL::ComPtr<IUIAutomationCondition> condition;
         const auto hr=automation->CreatePropertyCondition(UIA_NamePropertyId,value,&condition);VariantClear(&value);if(FAILED(hr))return false;
         Microsoft::WRL::ComPtr<IUIAutomationElementArray> elements;if(FAILED(root->FindAll(TreeScope_Descendants,condition.Get(),&elements)))return false;
         int count=0;elements->get_Length(&count);
         for(int i=0;i<count;++i){Microsoft::WRL::ComPtr<IUIAutomationElement> element;elements->GetElement(i,&element);CONTROLTYPEID type=0;element->get_CurrentControlType(&type);if(type!=UIA_ButtonControlTypeId&&type!=UIA_TabItemControlTypeId)continue;
             BOOL available=FALSE;element->get_CurrentIsEnabled(&available);POINT point{};BOOL clickable=FALSE;if(available&&SUCCEEDED(element->GetClickablePoint(&point,&clickable))&&clickable){
-                require(GetAncestor(WindowFromPoint(point),GA_ROOT)==parent,"accessible action belongs only to the fixture");
+                require(GetAncestor(WindowFromPoint(point),GA_ROOTOWNER)==parent,"accessible action belongs only to the fixture");
                 Microsoft::WRL::ComPtr<IUIAutomationInvokePattern> invoke;
                 if(SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(&invoke)))&&invoke)return SUCCEEDED(invoke->Invoke());
                 click(point);return true;}}
@@ -67,7 +68,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     };
     wait([&]{return clickNamed(L"Receiver settings");},"open real receiver settings");
     wait([&]{return clickNamed(L"Remote control");},"select real Remote control tab");
-    wait([&]{return clickNamed(L"Enable control");},"local user consent reaches the product owner");
+    wait([&]{return state().at("controllerRequested").get<bool>()||clickNamed(L"Enable control");},"local user consent reaches the product owner");
     try{wait([&]{const auto s=state();return s.at("controllerRequested").get<bool>()&&s.at("lifecycleState")=="active";},"actual R2 input context opens after local consent");}
     catch(...){std::cerr<<"consent state="<<state().dump()<<'\n';throw;}
     activate();
@@ -211,7 +212,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     SetWindowPos(parent,nullptr,30,30,1000,700,SWP_NOZORDER|SWP_NOACTIVATE);
     wait([&]{return state().at("effectiveEnabled").get<bool>();},"ordinary smaller window preserves control");
     require(endpoint.activeStream==stream&&endpoint.nextStream==opened,"ordinary resize retains the input context");
-    SetWindowPos(parent,nullptr,30,30,1440,900,SWP_NOZORDER|SWP_NOACTIVATE);
+    SetWindowPos(parent,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOZORDER|SWP_NOACTIVATE);
     wait([&]{return state().at("effectiveEnabled").get<bool>();},"restoring ordinary window size needs no enable");gesture(6);
     // A legitimate source change is not a malformed AXTP session. Cleanup and
     // explicit Enable must work on the same DC/media peer using the latest source.

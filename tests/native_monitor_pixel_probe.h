@@ -21,6 +21,7 @@ public:
         MONITORINFO info{sizeof(info)};
         if(!GetMonitorInfoW(monitor,&info))throw std::runtime_error("fixture monitor geometry");
         origin_={info.rcMonitor.left,info.rcMonitor.top};
+        extent_={info.rcMonitor.right-info.rcMonitor.left,info.rcMonitor.bottom-info.rcMonitor.top};
         winrt::check_hresult(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             nullptr,0,D3D11_SDK_VERSION,device_.put(),nullptr,context_.put()));
         auto dxgi=device_.as<IDXGIDevice>();
@@ -37,10 +38,12 @@ public:
     std::optional<COLORREF> Sample(HWND fixture,POINT screen){
         if(GetAncestor(WindowFromPoint(screen),GA_ROOTOWNER)!=fixture)throw std::runtime_error("capture pixel left owned fixture");
         auto frame=pool_.TryGetNextFrame();if(!frame)return {};
-        const int x=screen.x-origin_.x,y=screen.y-origin_.y;
+        const int nativeX=screen.x-origin_.x,nativeY=screen.y-origin_.y;
+        if(nativeX<0||nativeY<0||nativeX>=extent_.cx||nativeY>=extent_.cy)throw std::runtime_error("fixture pixel outside selected monitor");
         auto access=frame.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         winrt::com_ptr<ID3D11Texture2D> texture;winrt::check_hresult(access->GetInterface(__uuidof(ID3D11Texture2D),texture.put_void()));
         D3D11_TEXTURE2D_DESC source{};texture->GetDesc(&source);
+        const int x=MulDiv(nativeX,source.Width,extent_.cx),y=MulDiv(nativeY,source.Height,extent_.cy);
         if(x<0||y<0||x>=static_cast<int>(source.Width)||y>=static_cast<int>(source.Height))throw std::runtime_error("fixture pixel outside capture monitor");
         D3D11_TEXTURE2D_DESC single{};single.Width=single.Height=single.MipLevels=single.ArraySize=1;single.Format=source.Format;
         single.SampleDesc.Count=1;single.Usage=D3D11_USAGE_STAGING;single.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -53,6 +56,7 @@ public:
     }
 private:
     POINT origin_{};
+    SIZE extent_{};
     winrt::com_ptr<ID3D11Device> device_;
     winrt::com_ptr<ID3D11DeviceContext> context_;
     winrt::Windows::Graphics::Capture::Direct3D11CaptureFramePool pool_{nullptr};

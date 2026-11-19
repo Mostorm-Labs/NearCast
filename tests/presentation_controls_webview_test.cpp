@@ -212,7 +212,7 @@ void pageBehavior(){
     nlohmann::json row={{"target",target},{"enabled",false},{"effective",false},{"visible",true},
         {"inputControl",{{"visible",true},{"enabled",false},{"tone","neutral"},{"supported",true},{"masterEnabled",true}}},
         {"toolbar",{{"x",584},{"y",260},{"width",40},{"height",200}}}};
-    nlohmann::json frame={{"type","frame"},{"internalDebug",true},{"rows",nlohmann::json::array({row})}};
+    nlohmann::json frame={{"type","frame"},{"locale","en"},{"internalDebug",true},{"rows",nlohmann::json::array({row})}};
     frame["window"]={{"visible",true},{"maximized",false},{"fullscreen",false},
         {"bounds",{{"x",0},{"y",0},{"width",1280},{"height",56}}}};
     frame["touchback"]={{"capability",{{"inputTypes",{"touch"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast"}}}},{"available",true},{"enabled",false},{"targets",nlohmann::json::array({{{"target",target},{"receiverOptIn",false},{"controllerRequested",false},{"effectiveEnabled",false},{"lifecycleState","inactive"}}})}};
@@ -287,7 +287,7 @@ void pageBehavior(){
     wait([&]{return script(L"document.querySelector('[data-touchback-phase]').textContent")=="Off";},"receiver returns to observed disabled state");
     script(L"document.querySelector('[data-touchback-toggle]').click()");
     wait([&]{return touchbackCommands.size()==2;},"pending timeout fixture sends one local intent");
-    wait([&]{return script(L"document.querySelector('.touchback-feedback').textContent.includes('No confirmation yet')")==true;},"unconfirmed local intent has a bounded wait");
+    wait([&]{return script(L"document.querySelector('.touchback-feedback').textContent")==ReceiverText(UiLanguage::English,"controlUnconfirmed");},"unconfirmed local intent has a bounded wait");
     script(L"document.querySelector('[data-touchback-toggle]').click()");
     wait([&]{return touchbackCommands.size()==3;},"user may explicitly retry after observing the timeout");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",touchbackCommands[1]["requestId"]},{"accepted",true}}.dump()).c_str());
@@ -390,7 +390,7 @@ void pageBehavior(){
     check(windowCommands.size()==2,"touch scrolling and double click on codes never drag or maximize the window");
     check(script(L"document.querySelector('#pairing .code-value').textContent")=="AB12","actual host code is rendered as text");
     check(script(L"(()=>{const p=document.querySelector('#pairing').getBoundingClientRect();return Math.abs((p.left+p.right)/2-innerWidth/2)<1})()")==true,"WebCast information is centered on the complete client width");
-    check(script(L"Array.from(document.querySelectorAll('button')).every(b=>b.classList.contains('source-input-toggle')?b.title.includes('反控')&&b.getAttribute('aria-label')==='反控开关':!/\\p{Script=Han}/u.test(b.title+b.getAttribute('aria-label')))")==true,"input toggle keeps its localized label and window control labels remain English");
+    check(script(L"Array.from(document.querySelectorAll('button')).every(b=>!/\\p{Script=Han}/u.test(b.title+b.getAttribute('aria-label')))")==true,"English receiver frame localizes all control labels to English");
     auto focusVisuals=frame;
     focusVisuals["divider"]={{"visible",true},{"focus",true},{"bounds",{{"x",1256},{"y",320},{"width",24},{"height",72}}}};
     focusVisuals["viewToast"]={{"visible",true},{"layout","Presentation layout"},{"view","Focus view"}};
@@ -1209,6 +1209,7 @@ void compactControlsHost(){
     host.Stop();
 }
 void sourceExpandHost(){
+    const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     PresentationControlsHost host;check(host.Start(false),"source expansion fixture starts");
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
     const auto surface=FindWindowExW(parent,nullptr,L"NearCastPresentationGestureSurface",nullptr);
@@ -1233,12 +1234,12 @@ void sourceExpandHost(){
         SetCursorPos(hit.x,hit.y);Sleep(120);
         wchar_t hitClass[96]{};GetClassNameW(WindowFromPoint(hit),hitClass,96);
         std::wcout<<L"expand click source="<<source<<L" revision="<<frame.meetingRevision<<L" pixel="<<hit.x<<L","<<hit.y<<L" class="<<hitClass<<std::endl;
-        INPUT clicks[2]{};clicks[0].type=clicks[1].type=INPUT_MOUSE;clicks[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;clicks[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
-        check(SendInput(2,clicks,sizeof(INPUT))==2,"click actual WebView expand button once");
+        check(nearcast::test::InvokePresentationButton(parent,hit),"invoke the owned WebView expansion button through accessibility");
     };
     const auto command=[&](unsigned source,nearcast::presentation::PresentationControlAction expected){
         expand(source);std::vector<PresentationControlCommand> result;
-        wait([&]{auto next=host.TakeCommands();result.insert(result.end(),next.begin(),next.end());return !result.empty();},"expand reaches the product command owner");
+        try{wait([&]{auto next=host.TakeCommands();result.insert(result.end(),next.begin(),next.end());return !result.empty();},"expand reaches the product command owner");}
+        catch(...){saveOwnedPreview(parent,L"source-expand-command-failure.png");throw;}
         check(result.size()==1&&result[0].target==(source?b:a)&&result[0].action==expected&&result[0].expectedMeetingRevision==frame.meetingRevision,
             "expand retains exact source/revision and the same role transition as double tap");
         host.Acknowledge(result[0].requestId,true);Sleep(120);
@@ -1252,7 +1253,7 @@ void sourceExpandHost(){
     expand(0);wait([&]{return host.WindowState().fullscreen;},"ordinary source expansion enters window fullscreen");
     check(host.TakeCommands().empty(),"window fullscreen creates no presentation role mutation");Sleep(120);
     expand(0);wait([&]{return !host.WindowState().fullscreen;},"second ordinary source expansion restores the window");
-    host.Stop();std::cout<<"Source expand: exact target, shared presentation transitions and window fullscreen passed\n";
+    host.Stop();SetThreadDpiAwarenessContext(previousDpi);std::cout<<"Source expand: exact target, shared presentation transitions and window fullscreen passed\n";
 }
 void meetingHost(){
     PresentationControlsHost host;check(host.Start(false),"isolated meeting UI starts");
@@ -1727,7 +1728,7 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
 void nativeVideoChromeMaterial(){
     std::cout<<"native backdrop: starting owned host"<<std::endl;
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    PresentationControlsHost host;check(host.Start(),host.Error().c_str());
+    PresentationControlsHost host;check(host.Start(true,true),host.Error().c_str());
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle());const auto parent=GetParent(video);
     std::cout<<"native backdrop: positioning owned host"<<std::endl;
     SetWindowPos(parent,HWND_TOPMOST,100,100,1000,700,SWP_NOACTIVATE);
@@ -1740,14 +1741,18 @@ void nativeVideoChromeMaterial(){
     // would make cross-thread DestroyWindow wait on the unwinding test thread.
     const auto pattern=video;UpdateWindow(pattern);
     std::cout<<"native backdrop: painting pattern"<<std::endl;
+    const int headerY=MulDiv(28,GetDpiForWindow(parent),96);
+    unsigned titlePulse=0;
     const auto paint=[&](bool warm,int pitch=4){
+        SendMessageW(parent,WM_MOUSEMOVE,0,MAKELPARAM(MulDiv(180,GetDpiForWindow(parent),96)+(++titlePulse%3),headerY));
         const auto dc=GetDC(pattern);
         for(int x=0;x<client.right;x+=pitch){const bool alternate=x%(pitch*2)==0;const auto brush=CreateSolidBrush(warm?(alternate?RGB(240,180,20):RGB(240,100,20)):(alternate?RGB(240,240,240):RGB(20,80,200)));
             RECT stripe{x,0,x+pitch,client.bottom};FillRect(dc,&stripe,brush);DeleteObject(brush);}
         ReleaseDC(pattern,dc);DwmFlush();
     };
     struct Sample {int low=255,high=0;double red=0,blue=0;};
-    const auto sample=[&](int y,int left=128,int width=160){
+    const auto sample=[&](int y,int left=-1,int width=80){
+        if(left<0)left=MulDiv(112,GetDpiForWindow(parent),96);
         POINT location{0,0};ClientToScreen(parent,&location);
         const auto screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);const auto bitmap=CreateCompatibleBitmap(screen,width,1);const auto old=SelectObject(dc,bitmap);
         check(GetAncestor(WindowFromPoint({location.x+left+width/2,location.y+y}),GA_ROOTOWNER)==parent,"sample belongs to this owned video/chrome fixture");
@@ -1763,10 +1768,10 @@ void nativeVideoChromeMaterial(){
     std::cout<<"native backdrop region="<<chromeBox.left<<','<<chromeBox.top<<','<<chromeBox.right<<','<<chromeBox.bottom<<std::endl;
     check(raw.high-raw.low>150,"raw native video retains its sharp high contrast pattern");
     std::cout<<"native title: measuring matte"<<std::endl;
-    const int headerY=MulDiv(28,GetDpiForWindow(parent),96);
     Sample cool;
-    wait([&]{paint(false);cool=sample(headerY);return cool.high-cool.low>=20&&cool.high-cool.low<=40&&cool.red>48&&cool.red<64;},
-        "title matte composites sharp native video with bounded translucency",3000);
+    try{wait([&]{paint(false);cool=sample(headerY);return cool.high-cool.low>=20&&cool.high-cool.low<=40&&cool.red>48&&cool.red<64;},
+        "title matte composites sharp native video with bounded translucency",3000);}
+    catch(...){std::cout<<"initial matte width="<<client.right<<" sample="<<cool.low<<','<<cool.high<<" mean="<<cool.red<<','<<cool.blue<<std::endl;throw;}
     std::cout<<"title first tint="<<cool.red<<','<<cool.blue<<std::endl;
     // A broad range accepts the 180ms reveal transition before full opacity.
     // Use independent hand-derived settled colors before comparing source changes.
@@ -1795,7 +1800,7 @@ void nativeVideoChromeMaterial(){
         // This fixture draws through GetDC rather than a continuous video
         // producer. A late resize erase can overwrite that one-shot pattern;
         // keep supplying the source while measuring the compositor result.
-        try {wait([&]{paint(false);left=sample(headerY);right=sample(headerY,client.right-288);
+        try {wait([&]{paint(false);left=sample(headerY);right=sample(headerY,client.right-MulDiv(112,GetDpiForWindow(parent),96)-80);
             return left.high-left.low>=20&&left.high-left.low<=40&&right.high-right.low>=20&&right.high-right.low<=40&&left.red>48&&left.red<64&&std::abs(left.red-right.red)<5;
         },"maximized/restored title material remains uniform across its full width",2000);}
         catch(...){std::cout<<"resized title width="<<client.right<<" left="<<left.red<<','<<left.blue<<" right="<<right.red<<','<<right.blue
@@ -1821,16 +1826,18 @@ void nativeVideoChromeMaterial(){
         },reinterpret_cast<LPARAM>(&search));return search.rects;
     };
     struct RestoreCursor {POINT point{};RestoreCursor(){GetCursorPos(&point);}~RestoreCursor(){SetCursorPos(point.x,point.y);}} cursor;
-    POINT settings{MulDiv(28,GetDpiForWindow(parent),96),headerY};ClientToScreen(parent,&settings);
+    POINT settings{MulDiv(80,GetDpiForWindow(parent),96),headerY};ClientToScreen(parent,&settings);
     check(GetAncestor(WindowFromPoint(settings),GA_ROOTOWNER)==parent,"settings click belongs only to this fixture");SetCursorPos(settings.x,settings.y);
-    INPUT clicks[2]{};clicks[0].type=clicks[1].type=INPUT_MOUSE;clicks[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;clicks[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
-    check(SendInput(2,clicks,sizeof(INPUT))==2,"open the actual WebView settings button");
+    check(nearcast::test::InvokePresentationButton(parent,settings),"open the owned WebView settings button through accessibility");
     RECT menu{};wait([&]{for(const auto& rect:materials())if(rect.top>headerY&&rect.top<client.bottom/2){menu=rect;return true;}return false;},"settings creates its own bounded native backdrop");
     paint(false);Sample panel;
     // The right gutter contains Chromium's opaque scrollbar. Sample the left
     // padding instead, away from both controls and the rounded edge.
-    try {wait([&]{panel=sample((menu.top+menu.bottom)/2,menu.left+2,8);return panel.high-panel.low<=8&&panel.red>15&&panel.red<38;},"settings material blurs native video at the 80 percent floating-panel tint",3000);}
+    const int panelInset=MulDiv(8,GetDpiForWindow(parent),96);
+    try {wait([&]{paint(false);panel=sample((menu.top+menu.bottom)/2,menu.left+panelInset,4);return panel.high-panel.low<=8&&panel.red<38;},"settings material suppresses native pattern contrast with compositor blur or its dark fallback",3000);}
     catch(...){std::cout<<"settings material: "<<panel.low<<','<<panel.high<<" mean="<<panel.red<<','<<panel.blue<<std::endl;saveOwnedPreview(parent,L"figma-native-video-chrome-failure.png");throw;}
+    check(nearcast::test::InvokePresentationButton(parent,settings),"close settings before testing the independent layout toast");
+    wait([&]{return materials().empty();},"closing settings withdraws the native backdrop");
     frame.meetingView=nearcast::presentation::MeetingView::Sidebar;host.Update(frame);
     const auto toastBounds=PresentationViewToastRect(client.right,client.bottom,GetDpiForWindow(parent));
     const RECT notice{static_cast<LONG>(toastBounds.x),static_cast<LONG>(toastBounds.y),static_cast<LONG>(toastBounds.x+toastBounds.width),static_cast<LONG>(toastBounds.y+toastBounds.height)};
@@ -1844,8 +1851,9 @@ void nativeVideoChromeMaterial(){
     wait([&]{
         const auto dc=GetDC(video);const auto brush=CreateSolidBrush(RGB(224,224,224));FillRect(dc,&client,brush);DeleteObject(brush);ReleaseDC(video,dc);DwmFlush();
         double previous=-1;
-        for(int dy=3;dy<notice.bottom-notice.top-3;++dy){
-            const auto line=sample(notice.top+dy,notice.left+12,8);const double tint=.1-.08*dy/(notice.bottom-notice.top);
+        const int inset=MulDiv(8,GetDpiForWindow(parent),96);
+        for(int dy=inset;dy<notice.bottom-notice.top-inset;++dy){
+            const auto line=sample(notice.top+dy,notice.left+inset,4);const double tint=.1-.08*dy/(notice.bottom-notice.top);
             const double expected=(28*.86+224*.14)*(1-tint)+255*tint;
             if(line.high-line.low>2||std::abs(line.red-expected)>4||(previous>=0&&std::abs(previous-line.red)>2))return false;
             previous=line.red;

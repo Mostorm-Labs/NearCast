@@ -298,7 +298,7 @@ void verifyUntilClosed(const std::filesystem::path& exe,const std::filesystem::p
     require(started,"actual until-closed startup publishes no timer deadline");
     struct WindowSearch {DWORD process;HWND window=nullptr;} search{GetProcessId(child.process)};
     EnumWindows(+[](HWND hwnd,LPARAM value)->BOOL{auto& found=*reinterpret_cast<WindowSearch*>(value);DWORD process{};GetWindowThreadProcessId(hwnd,&process);
-        wchar_t cls[128]{};GetClassNameW(hwnd,cls,128);if(process==found.process&&wcscmp(cls,L"NearCastUnifiedPresentationHost")==0){found.window=hwnd;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&search));
+        wchar_t cls[128]{};GetClassNameW(hwnd,cls,128);if(process==found.process&&!GetWindow(hwnd,GW_OWNER)&&wcscmp(cls,L"NearCastUnifiedPresentationHost")==0){found.window=hwnd;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&search));
     require(search.window!=nullptr&&child.alive(),"unbounded entry owns its normal closeable presentation window");
     // This is the exact fixture-owned window, not a user's application.
     SendMessageW(search.window,WM_COMMAND,0xC002,0); // PresentationExitCommand: explicit exit, not hide.

@@ -2,6 +2,7 @@
 #include "ui/PresentationControlsHost.h"
 #include "ui/AirPlayPasswordToast.h"
 #include "native_monitor_pixel_probe.h"
+#include "presentation_controls_native_fixture.h"
 #include <dwmapi.h>
 #include <filesystem>
 #include <iostream>
@@ -24,7 +25,9 @@ void selfCaptureGuard(bool guarded){
     UpdateWindow(backing);
     PresentationControlsHost host;const auto started=host.Start(false);if(!started)throw std::runtime_error("capture fixture host: "+host.Error());
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
-    SetWindowPos(parent,HWND_TOPMOST,100,100,1000,700,SWP_NOACTIVATE);
+    const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
+    SetWindowPos(backing,HWND_TOPMOST,bounds.left-8,bounds.top-8,bounds.right-bounds.left+16,bounds.bottom-bounds.top+16,SWP_NOACTIVATE);
+    SetWindowPos(parent,HWND_TOPMOST,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);
     ControlsFrame frame;frame.regions={{{{"capture-guard",1},0,1,1},{0,0,0,1280,720},false,false}};host.Update(frame);check(host.RaiseWindow(),"capture guard fixture raised");
     SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     RECT client{};GetClientRect(parent,&client);PresentationControls projection;projection.Update(frame,client.right,client.bottom,GetDpiForWindow(parent),0);
@@ -33,7 +36,7 @@ void selfCaptureGuard(bool guarded){
     const auto fill=[](HWND window,COLORREF color){RECT rect{};GetClientRect(window,&rect);const auto dc=GetDC(window);const auto brush=CreateSolidBrush(color);FillRect(dc,&rect,brush);DeleteObject(brush);ReleaseDC(window,dc);};
     COLORREF sourceColor=RGB(64,96,128);
     const auto refresh=[&]{fill(backing,RGB(12,48,80));fill(video,sourceColor);DwmFlush();};
-    refresh();POINT sample{static_cast<LONG>(button.x+6),static_cast<LONG>(button.y+20)};ClientToScreen(parent,&sample);
+    refresh();POINT sample{static_cast<LONG>(button.x+button.width*.16),static_cast<LONG>(button.y+button.height*.5)};ClientToScreen(parent,&sample);
     {
         nearcast::test::NativeMonitorPixelProbe capture(parent);COLORREF captured=CLR_INVALID;
         // GPU/capture initialization can outlive the source-controls lease on

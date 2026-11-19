@@ -1688,7 +1688,14 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     GetClientRect(video,&client);projection.Update(frame,client.right,client.bottom,dpi,0);row=projection.Rows(0).at(0);
     if(lifecycle==6){const auto button=SourceControlButtonRect(row,1);const auto hit=MAKELPARAM(static_cast<int>(button.x+button.width/2),static_cast<int>(button.y+button.height/2));SendMessageW(video,WM_LBUTTONDOWN,MK_LBUTTON,hit);SendMessageW(video,WM_LBUTTONUP,0,hit);}
     else SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+lifecycle,client.bottom/2));
-    wait([&]{const auto region=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,region);const bool visible=PtInRegion(region,static_cast<int>(row.toolbar.x+10),static_cast<int>(row.toolbar.y+10));DeleteObject(region);return visible;},"actual source buttons are revealed over the native picture");
+    wait([&]{
+        // The video sink can consume native mouse messages after a branch
+        // replacement. Keep the fixture's reveal on the product root lane.
+        SendMessageW(parent,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++materialRevealPulse%11),client.bottom/2));
+        const auto region=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,region);
+        const bool visible=PtInRegion(region,static_cast<int>(row.toolbar.x+10),static_cast<int>(row.toolbar.y+10));
+        DeleteObject(region);return visible;
+    },"actual source buttons are revealed over the native picture");
     const auto backgrounds=verifyContrast?std::vector<COLORREF>{RGB(32,48,64),RGB(224,224,224),RGB(255,255,255)}:std::vector<COLORREF>{RGB(32,48,64),RGB(224,224,224)};
     for(const auto background:backgrounds){
         COLORREF currentColor=CLR_INVALID;

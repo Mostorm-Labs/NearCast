@@ -209,7 +209,8 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
         require(endpoint.activeStream==stream&&endpoint.nextStream==opened,"pause never closes or reopens the stream");
         activate();wait([&]{return state().at("effectiveEnabled").get<bool>();},"window restoration automatically resumes");gesture(hidden?4:3);
     }
-    SetWindowPos(parent,nullptr,30,30,1000,700,SWP_NOZORDER|SWP_NOACTIVATE);
+    const auto smaller=nearcast::test::PresentationFixtureBounds(parent,1000,700);
+    SetWindowPos(parent,nullptr,smaller.left,smaller.top,smaller.right-smaller.left,smaller.bottom-smaller.top,SWP_NOZORDER|SWP_NOACTIVATE);
     wait([&]{return state().at("effectiveEnabled").get<bool>();},"ordinary smaller window preserves control");
     require(endpoint.activeStream==stream&&endpoint.nextStream==opened,"ordinary resize retains the input context");
     SetWindowPos(parent,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOZORDER|SWP_NOACTIVATE);

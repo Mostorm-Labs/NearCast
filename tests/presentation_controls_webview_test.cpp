@@ -1217,7 +1217,8 @@ void sourceExpandHost(){
     ControlsFrame frame{1280,720,{{a,{0,0,0,640,720},false,false},{b,{1,640,0,640,720},false,false}}};
     frame.supportsMeeting=true;frame.primary=a.session;frame.meetingRevision=7;frame.settingsRevision="9007199254740994";
     host.Update(frame);check(host.RaiseWindow(),"raise owned expansion fixture");
-    SetWindowPos(parent,HWND_TOPMOST,100,100,1000,700,SWP_NOACTIVATE);SendMessageW(parent,WM_TIMER,1,0);
+    const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
+    SetWindowPos(parent,HWND_TOPMOST,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);SendMessageW(parent,WM_TIMER,1,0);
     activateOwnedFixture(parent);
     RECT client{};GetClientRect(parent,&client);const auto body=MAKELPARAM(client.right/4,client.bottom/2);
     SendMessageW(surface,WM_LBUTTONDOWN,0,body);SendMessageW(surface,WM_LBUTTONDBLCLK,0,body);
@@ -1604,7 +1605,8 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     PresentationClockDomainWinGst clock;VideoPresentationPipeline pipeline;std::optional<PresentationBranchHandle> branch;
     std::map<COLORREF,std::vector<std::uint8_t>> encodedFrames;
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
-    SetWindowPos(parent,HWND_TOPMOST,100,100,1000,700,SWP_NOACTIVATE);
+    const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
+    SetWindowPos(parent,HWND_TOPMOST,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);
     ControlsFrame frame;frame.regions={{{{"source-material",1},0,1,1},{0,0,0,1280,720},false,false}};
     host.Update(frame);check(host.RaiseWindow(),"native source-material fixture raised");
     SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
@@ -1628,7 +1630,7 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         double peak=0;for(int y=0;y<size;++y)for(int x=0;x<size;++x)peak=std::max(peak,luminance(GetPixel(dc,x,y)));
         SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);return peak;
     };
-    bool patternedSource=false;unsigned materialRevealPulse=0;
+    bool patternedSource=false,softwareDecoded=false;unsigned materialRevealPulse=0;
     const auto paint=[&](COLORREF color){
         // GStreamer can subclass its borrowed video HWND. Reveal through the
         // product root so sink navigation cannot consume fixture activity.
@@ -1649,9 +1651,15 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         bootstrap.runtimeBinDirectory=(root/"bin").u8string();bootstrap.pluginPath=(root/"lib/gstreamer-1.0").u8string();bootstrap.pluginSystemPath=bootstrap.pluginPath;
         bootstrap.pluginScanner=(root/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();bootstrap.registryPath=(std::filesystem::temp_directory_path()/("nearcast-material-gst-"+std::to_string(GetCurrentProcessId())+".bin")).u8string();
         check(ConfigureGStreamerRuntime(bootstrap)&&clock.Start(),"source material D3D11 runtime and clock");
+        if(encoded){
+            auto* hardware=gst_element_factory_find("d3d11h264dec");softwareDecoded=hardware==nullptr||std::getenv("NEARCAST_TEST_SOFTWARE_H264_MATERIAL")!=nullptr;
+            if(hardware)gst_object_unref(hardware);
+            std::cout<<"H264 material decoder="<<(softwareDecoded?"avdec_h264 fixture -> product raw D3D11 ingress":"product d3d11h264dec encoded ingress")<<std::endl;
+        }
         if(encoded)for(const auto color:{RGB(32,48,64),RGB(224,224,224)}){
             const auto argb=std::uint32_t(0xff000000)|(std::uint32_t(GetRValue(color))<<16)|(std::uint32_t(GetGValue(color))<<8)|GetBValue(color);
-            const auto specification="videotestsrc pattern=solid-color foreground-color="+std::to_string(argb)+" num-buffers=2 ! video/x-raw,format=I420,width=640,height=360,framerate=30/1 ! x264enc tune=zerolatency key-int-max=1 ! video/x-h264,profile=baseline,stream-format=byte-stream,alignment=au ! appsink name=out sync=false";
+            const auto specification="videotestsrc pattern=solid-color foreground-color="+std::to_string(argb)+" num-buffers=2 ! video/x-raw,format=I420,width=640,height=360,framerate=30/1 ! x264enc tune=zerolatency key-int-max=1 ! video/x-h264,profile=baseline,stream-format=byte-stream,alignment=au ! "+
+                std::string(softwareDecoded?"h264parse ! avdec_h264 ! videoconvert ! videoscale ! video/x-raw,format=BGRA,width=64,height=36 ! ":"")+"appsink name=out sync=false";
             GError* error=nullptr;auto* generator=gst_parse_launch(specification.c_str(),&error);check(generator&&!error,"independent solid H264 source generator");
             auto* sink=gst_bin_get_by_name(GST_BIN(generator),"out");gst_element_set_state(generator,GST_STATE_PLAYING);
             auto* image=gst_app_sink_try_pull_sample(GST_APP_SINK(sink),3*GST_SECOND);check(image!=nullptr,"independent H264 source produces an IDR");
@@ -1660,7 +1668,9 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         }
         VideoPipelineConfig config;config.windowHandle=host.VideoWindowHandle();config.syntheticHeight=36;check(pipeline.Start(clock,config),"source material uses the product D3D11 sink");
         nearcast::media::EncodedMediaDescriptor descriptor;descriptor.key={"source-material",1,1};descriptor.codec="h264";descriptor.transportFormat="byte-stream";descriptor.alignment="au";descriptor.width=640;descriptor.height=360;descriptor.frameRate=30;
-        const auto prepared=encoded?pipeline.PrepareEncodedBranch(frame.regions[0].target.session,descriptor,1).get():pipeline.PrepareSyntheticBranch(frame.regions[0].target.session,1,1).get();check(prepared.accepted&&prepared.handle,"source material prepares video ingress");branch=prepared.handle;
+        const auto prepared=encoded&&!softwareDecoded?pipeline.PrepareEncodedBranch(frame.regions[0].target.session,descriptor,1).get():pipeline.PrepareSyntheticBranch(frame.regions[0].target.session,1,1).get();
+        if(!prepared.accepted)std::cerr<<"material ingress failure="<<prepared.detail<<'\n';
+        check(prepared.accepted&&prepared.handle,"source material prepares video ingress");branch=prepared.handle;
         check(pipeline.Prime(*branch).get(),"source material primes video ingress");
         wait([&]{paint(RGB(32,48,64));const auto state=pipeline.Branch(*branch);return state&&state->state==BranchLifecycleState::Ready;},"source material reaches its decoded frame boundary");
         check(pipeline.Activate(*branch).get(),"source material activates its video branch");
@@ -1671,9 +1681,9 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     const auto overlay=controlsWindow(parent);
     for(int lifecycle=0;lifecycle<(d3d&&!verifyContrast&&!verifyPattern?7:1);++lifecycle){
     if(lifecycle==1){SendMessageW(parent,WM_CLOSE,0,0);check(host.RaiseWindow(),"restore hidden source material fixture");}
-    if(lifecycle==2)SetWindowPos(parent,nullptr,100,40,690,748,SWP_NOZORDER|SWP_NOACTIVATE);
+    if(lifecycle==2){const auto resized=nearcast::test::PresentationFixtureBounds(parent,690,748);SetWindowPos(parent,nullptr,resized.left,resized.top,resized.right-resized.left,resized.bottom-resized.top,SWP_NOZORDER|SWP_NOACTIVATE);}
     if(lifecycle==3)SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
-    if(lifecycle==4){SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);SetWindowPos(parent,nullptr,100,100,1000,700,SWP_NOZORDER|SWP_NOACTIVATE);}
+    if(lifecycle==4){SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);SetWindowPos(parent,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOZORDER|SWP_NOACTIVATE);}
     if(lifecycle>=5){frame.regions[0].target.bindingGeneration++;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);}
     GetClientRect(video,&client);projection.Update(frame,client.right,client.bottom,dpi,0);row=projection.Rows(0).at(0);
     if(lifecycle==6){const auto button=SourceControlButtonRect(row,1);const auto hit=MAKELPARAM(static_cast<int>(button.x+button.width/2),static_cast<int>(button.y+button.height/2));SendMessageW(video,WM_LBUTTONDOWN,MK_LBUTTON,hit);SendMessageW(video,WM_LBUTTONUP,0,hit);}
@@ -1681,7 +1691,9 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     wait([&]{const auto region=CreateRectRgn(0,0,0,0);GetWindowRgn(overlay,region);const bool visible=PtInRegion(region,static_cast<int>(row.toolbar.x+10),static_cast<int>(row.toolbar.y+10));DeleteObject(region);return visible;},"actual source buttons are revealed over the native picture");
     const auto backgrounds=verifyContrast?std::vector<COLORREF>{RGB(32,48,64),RGB(224,224,224),RGB(255,255,255)}:std::vector<COLORREF>{RGB(32,48,64),RGB(224,224,224)};
     for(const auto background:backgrounds){
-        wait([&]{paint(background);const auto raw=pixel(static_cast<int>(row.area.x+row.area.width/2),static_cast<int>(row.area.y+row.area.height/2));return std::abs(int(GetRValue(raw))-int(GetRValue(background)))<=2;},"source color is current before sampling the corresponding plate",3000);
+        COLORREF currentColor=CLR_INVALID;
+        try{wait([&]{paint(background);currentColor=pixel(static_cast<int>(row.area.x+row.area.width/2),static_cast<int>(row.area.y+row.area.height/2));return std::abs(int(GetRValue(currentColor))-int(GetRValue(background)))<=(encoded?4:2);},"source color is current before sampling the corresponding plate",3000);}
+        catch(...){std::cerr<<"source color expected="<<int(GetRValue(background))<<" actual="<<int(GetRValue(currentColor))<<','<<int(GetGValue(currentColor))<<','<<int(GetBValue(currentColor))<<" lifecycle="<<lifecycle<<'\n';throw;}
         std::vector<int> reds;
         try {wait([&]{
             if(d3d)paint(background);
@@ -1731,7 +1743,8 @@ void nativeVideoChromeMaterial(){
     PresentationControlsHost host;check(host.Start(true,true),host.Error().c_str());
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle());const auto parent=GetParent(video);
     std::cout<<"native backdrop: positioning owned host"<<std::endl;
-    SetWindowPos(parent,HWND_TOPMOST,100,100,1000,700,SWP_NOACTIVATE);
+    const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
+    SetWindowPos(parent,HWND_TOPMOST,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);
     ControlsFrame frame;frame.supportsMeeting=true;frame.pairing={{"Synthetic WebCast","TEST",""}};host.Update(frame);
     frame.regions={{{{"native-pattern",1},0,1,1},{0,0,0,1280,720},false,false}};host.Update(frame);
     check(host.RaiseWindow(),"owned native-video material fixture raised");

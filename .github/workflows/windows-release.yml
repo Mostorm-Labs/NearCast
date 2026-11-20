@@ -576,11 +576,12 @@ jobs:
           $ErrorActionPreference = "Stop"
           git diff --check
 
-      - name: Stage release notes
+      - name: Stage release notes and installer icon
         env:
           NOTES_PATH: ${{ steps.release_identity.outputs.notes-path }}
         run: |
           Copy-Item -LiteralPath $env:NOTES_PATH -Destination dist/release-notes.md
+          Copy-Item -LiteralPath resources/nearcast-app.ico -Destination dist/nearcast-app.ico
 
       - name: Transfer validated packages to the signer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -594,6 +595,7 @@ jobs:
             dist/NearCast-${{ steps.release_identity.outputs.tag }}-script-tools.zip
             dist/NearCast-${{ steps.release_identity.outputs.tag }}-script-tools.zip.sha256
             dist/release-notes.md
+            dist/nearcast-app.ico
           retention-days: 1
           if-no-files-found: error
           compression-level: 0

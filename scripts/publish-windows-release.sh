@@ -17,6 +17,15 @@ for package in "${packages[@]}"; do
   assets+=("dist/$package" "dist/$package.sha256")
 done
 
+declare -A expected_digests
+tag_digests=()
+for asset in "${assets[@]}"; do
+  name=${asset##*/}
+  digest=$(sha256sum "$asset" | cut -d ' ' -f 1)
+  expected_digests[$name]="sha256:$digest"
+  tag_digests+=("Asset SHA256: $digest  $name")
+done
+
 remote_source=$(git ls-remote --refs origin "refs/heads/$SOURCE_BRANCH")
 if [[ "$remote_source" != "$SOURCE_COMMIT"$'\t'"refs/heads/$SOURCE_BRANCH" ]]; then
   echo 'The release source branch advanced or disappeared during the build.' >&2
@@ -24,8 +33,8 @@ if [[ "$remote_source" != "$SOURCE_COMMIT"$'\t'"refs/heads/$SOURCE_BRANCH" ]]; t
 fi
 
 tag_ref="refs/tags/$RELEASE_TAG"
-tag_message=$(printf 'NearCast %s\n\nWindows Release run: %s\nTooling: %s' \
-  "$RELEASE_TAG" "$GITHUB_RUN_ID" "$GITHUB_SHA")
+tag_message=$(printf 'NearCast %s\n\nWindows Release run: %s\nTooling: %s\n\n' \
+  "$RELEASE_TAG" "$GITHUB_RUN_ID" "$GITHUB_SHA"; printf '%s\n' "${tag_digests[@]}")
 remote_tag=$(git ls-remote --refs origin "$tag_ref")
 if [[ -z "$remote_tag" ]]; then
   git fetch --no-tags origin "$SOURCE_COMMIT"
@@ -57,8 +66,9 @@ release_id=$(gh release view "$RELEASE_TAG" --json databaseId --jq .databaseId)
 remote_assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100")
 [[ "$(jq length <<< "$remote_assets")" -eq "${#assets[@]}" ]]
 for asset in "${assets[@]}"; do
-  expected="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
-  remote_digest=$(jq -r --arg name "${asset##*/}" '.[] | select(.name == $name and .state == "uploaded") | .digest' <<< "$remote_assets")
+  name=${asset##*/}
+  expected=${expected_digests[$name]}
+  remote_digest=$(jq -r --arg name "$name" '.[] | select(.name == $name and .state == "uploaded") | .digest' <<< "$remote_assets")
   [[ "$remote_digest" == "$expected" ]] || { echo "Release asset differs: $asset" >&2; exit 1; }
 done
 

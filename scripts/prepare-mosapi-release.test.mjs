@@ -42,6 +42,8 @@ test('hash and checksum filename must both bind the downloaded bytes', async t =
   }
   const assets = releaseAssets(tag, release);
   await verifyAssetHashes(directory, assets);
+  const attestedDigests = new Map(assets.map(name => [name, '1'.repeat(64)]));
+  await assert.rejects(verifyAssetHashes(directory, assets, attestedDigests), /published digest/);
   await writeFile(join(directory, names[0]), 'tampered');
   await assert.rejects(verifyAssetHashes(directory, assets), /SHA256 mismatch/);
   await writeFile(join(directory, names[0] + '.sha256'), 'a'.repeat(64) + '  other.msi');

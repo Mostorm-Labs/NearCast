@@ -64,15 +64,30 @@ export function releaseAssets(tag, release) {
   return names.flatMap(name => [name, name + '.sha256']);
 }
 
-export async function verifyAssetHashes(directory, names) {
+export async function verifyAssetHashes(directory, names, publishedDigests) {
   for (const name of names.filter(name => !name.endsWith('.sha256'))) {
     if (basename(name) !== name || /[\\/]/.test(name)) throw Error('Invalid asset name');
-    const checksum = (await readFile(join(directory, name + '.sha256'), 'utf8')).trim();
-    const match = checksum.match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
+    const checksum = await readFile(join(directory, name + '.sha256'));
+    const match = checksum.toString('utf8').trim().match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
     if (!match || match[2] !== name) throw Error('Checksum filename differs: ' + name);
     const actual = createHash('sha256').update(await readFile(join(directory, name))).digest('hex');
     if (actual !== match[1].toLowerCase()) throw Error('SHA256 mismatch: ' + name);
+    if (publishedDigests && (actual !== publishedDigests.get(name) ||
+        createHash('sha256').update(checksum).digest('hex') !== publishedDigests.get(name + '.sha256'))) {
+      throw Error('Asset differs from its published digest: ' + name);
+    }
   }
+}
+
+function tagAssetDigests(message, assets) {
+  if (!message.includes('\nAsset SHA256:')) return undefined; // Releases created before tag digests.
+  const entries = [...message.matchAll(/^Asset SHA256: ([a-f0-9]{64})  (\S+)$/gm)];
+  const digests = new Map(entries.map(([, hash, name]) => [name, hash]));
+  if (entries.length !== assets.length || digests.size !== assets.length ||
+      assets.some(asset => !digests.has(asset.name) || asset.digest !== `sha256:${digests.get(asset.name)}`)) {
+    throw Error('GitHub assets differ from the signed release tag digests');
+  }
+  return digests;
 }
 
 export function signedReleasePublished(run, jobs, sourceCommit, toolingCommit) {
@@ -101,12 +116,13 @@ async function main() {
   const release = api(`releases/tags/${encodeURIComponent(tag ?? '')}`);
   const names = releaseAssets(tag, release);
   let ref = api(`git/ref/tags/${tag}`).object;
-  let releaseRunId, toolingCommit;
+  let releaseRunId, toolingCommit, publishedDigests;
   while (ref.type === 'tag') {
     const annotation = api(`git/tags/${ref.sha}`);
     if (!releaseRunId) {
       releaseRunId = annotation.message.match(/^Windows Release run: ([1-9]\d*)$/m)?.[1];
       toolingCommit = annotation.message.match(/^Tooling: ([a-f0-9]{40})$/m)?.[1];
+      if (releaseRunId) publishedDigests = tagAssetDigests(annotation.message, release.assets);
     }
     ref = annotation.object;
   }
@@ -134,7 +150,7 @@ async function main() {
   try {
     gh('release', 'download', tag, '--repo', repository, '--dir', staging,
       ...names.flatMap(name => ['--pattern', name]));
-    await verifyAssetHashes(staging, names);
+    await verifyAssetHashes(staging, names, publishedDigests);
     const output = resolve(destination);
     await mkdir(output, {recursive:true});
     const notes = (release.body || `NearCast ${tag}`).replace(

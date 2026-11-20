@@ -248,9 +248,9 @@ public static class FakeWix
     if ($wixArgs -notcontains 'WixToolset.Firewall.wixext') {
         throw 'NearCast MSI build must load WixToolset.Firewall.wixext.'
     }
-    $releaseWorkflow = Get-Content -LiteralPath (Join-Path $repoRoot '.github\workflows\windows-release.yml') -Raw
-    if ($releaseWorkflow.IndexOf('wix extension add -g WixToolset.Firewall.wixext/4.0.5', [System.StringComparison]::Ordinal) -lt 0) {
-        throw 'Windows release workflow must install WixToolset.Firewall.wixext at the pinned WiX version.'
+    $signingWorkflow = Get-Content -LiteralPath (Join-Path $repoRoot '.github\workflows\windows-sign-release.yml') -Raw
+    if ($signingWorkflow.IndexOf('wix extension add -g WixToolset.Firewall.wixext/4.0.5', [System.StringComparison]::Ordinal) -lt 0) {
+        throw 'Windows signing workflow must install WixToolset.Firewall.wixext at the pinned WiX version.'
     }
 } finally {
     $env:PATH = $previousPath

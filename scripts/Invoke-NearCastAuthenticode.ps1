@@ -49,11 +49,11 @@ try {
         Copy-Item -LiteralPath (Join-Path $toolRoot $name) -Destination $stage
     }
     $queue = New-Item -ItemType Directory -Path (Join-Path $stage 'all_files')
-    $stagedFiles = for ($index = 0; $index -lt $files.Count; $index++) {
+    $stagedFiles = @(for ($index = 0; $index -lt $files.Count; $index++) {
         $stagedFile = Join-Path $queue.FullName ("file-$index" + $files[$index].Extension)
         Copy-Item -LiteralPath $files[$index].FullName -Destination $stagedFile
         $stagedFile
-    }
+    })
 
     Push-Location -LiteralPath $stage
     try {

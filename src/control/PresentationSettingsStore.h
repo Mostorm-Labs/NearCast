@@ -42,6 +42,10 @@ std::shared_ptr<IPresentationSettingsStore> OpenPresentationSettingsStore(const 
 SettingsStoreObservation ReadPresentationSettingsFile(const std::filesystem::path& path);
 std::filesystem::path ReceiverSettingsFilePath();
 bool IsPresentationSettingValue(const std::string& field, const nlohmann::json& value);
+inline constexpr const char* kTopBarVisibilityFields[]={
+    "topBarShowLayout","topBarShowDebug","topBarShowMinimize","topBarShowMaximize","topBarShowCastCode","topBarShowBackground"
+};
+bool IsTopBarVisibilityField(const std::string& field);
 bool IsAirPlayPreferenceValue(const std::string& field, const nlohmann::json& value);
 nlohmann::json ResolveAirPlayPreferences(const SettingsStoreObservation& stored,
     const nlohmann::json& startup, bool defaultRandomPassword = false);

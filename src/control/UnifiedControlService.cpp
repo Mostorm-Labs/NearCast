@@ -86,9 +86,9 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
     options.defaults["baseHeight"]=presentation::kDefaultCanvasHeight;
     options.defaults["maxWidth"]=presentation::kCanvasMaxWidth;
     options.defaults["maxHeight"]=presentation::kCanvasMaxHeight;
-    options.defaults["topBarTrigger"]="none";
-    options.defaults["topBarShowCastCode"]=true;
-    options.defaults["topBarShowDebug"]=false;
+    options.defaults["topBarTrigger"]="always";
+    for(const auto* field:kTopBarVisibilityFields)options.defaults[field]=false;
+    options.defaults["topBarShowLayout"]=true;
     options.defaults["startupWindowMode"]="fullscreen";
     options.startup=options.defaults;
     const Json meetingDefaults={{"presentationAutoEnter",true},{"presentationMode","automatic"},{"presentationSidebar","right"},{"presentationAudioFollow",true},{"presentationFocusOnDoubleClick",true},{"presentationGridOnDoubleClick",false}};
@@ -107,7 +107,9 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
         {"capacityChoices",Json::array({1,2,4,9,16})},{"layoutModes",Json::array({"grid","presentation"})},{"contentAdaptations",Json::array({"fixed","auto-fit"})}};
     options.audioCapability={{"controlModes",Json::array({"automatic","manual"})},
         {"mixModes",Json::array({"exclusive","mix"})},{"supportsMasterMute",true},{"supportsPerSessionEnable",true},{"reportsEffectiveSet",true}};
-    for(const auto* field:{"topBarTrigger","topBarShowCastCode","topBarShowDebug"}){
+    options.settingsCapability["fields"].push_back("topBarTrigger");
+    options.settingsCapability["liveFields"].push_back("topBarTrigger");
+    for(const auto* field:kTopBarVisibilityFields){
         options.settingsCapability["fields"].push_back(field);
         options.settingsCapability["liveFields"].push_back(field);
     }
@@ -326,12 +328,15 @@ struct UnifiedControlService::Impl {
         applied["enabledProtocols"]=activeStartup.at("enabledProtocols");
         applied["profileHint"]=activeStartup.at("profileHint");
         const auto windowPreferences=projection.find("windowPreferences");
-        for(const auto* field:{"topBarTrigger","topBarShowCastCode","topBarShowDebug","startupWindowMode"}){
+        const auto observeWindowPreference=[&](const char* field){
             if(windowPreferences!=projection.end()&&windowPreferences->contains(field))
                 applied[field]=windowPreferences->at(field);
             else
                 applied.erase(field);
-        }
+        };
+        for(const auto* field:kTopBarVisibilityFields)observeWindowPreference(field);
+        observeWindowPreference("topBarTrigger");
+        observeWindowPreference("startupWindowMode");
         issues.erase(std::remove_if(issues.begin(),issues.end(),[](const auto& issue){
             return issue.at("field")=="capacity";
         }),issues.end());
@@ -421,8 +426,8 @@ struct UnifiedControlService::Impl {
         if(!patch.is_object() || patch.size()!=1)return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         const auto field=patch.begin().key();const auto& value=patch.begin().value();
         static const std::set<std::string> keys={"layoutMode","contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick","canvasMode","baseWidth","baseHeight","maxWidth","maxHeight",
-            "topBarTrigger","topBarShowCastCode","topBarShowDebug","startupWindowMode"};
-        if(!keys.count(field))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
+            "topBarTrigger","startupWindowMode"};
+        if(!keys.count(field)&&!IsTopBarVisibilityField(field))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         if(!Has(options.settingsCapability.at("fields"),field))return Error(Status::not_supported(),"SETTINGS_FIELD_UNSUPPORTED");
         if(std::find(options.lockedFields.begin(),options.lockedFields.end(),field)!=options.lockedFields.end())return Error(Status::invalid_state(),"SETTINGS_LOCKED");
         if(checkRevision && command.at("expectedSettingsRevision")!=std::to_string(settingsRevision))
@@ -657,14 +662,10 @@ Result UnifiedControlService::WriteReceiverSettings(const Json& patch,std::optio
 }
 Json ResolvePresentationSettings(const Json& defaults,const SettingsStoreObservation& stored,const Json& startupOverrides,bool internalDebug) {
     auto values=defaults;
-    // The legacy launch switch still opens access to the debug UI on a fresh
-    // installation. Saved or explicit settings take precedence over the switch.
-    if(internalDebug){
-        values["topBarTrigger"]="top-click";
-        values["topBarShowDebug"]=true;
-    }
     for(const auto& [field,value]:stored.overrides.items())
         if(values.contains(field))values[field]=value;
+    // The explicit legacy flag enables the same button for this process only.
+    if(internalDebug)values["topBarShowDebug"]=true;
     for(const auto& [field,value]:startupOverrides.items()) {
         if(!values.contains(field) || !IsPresentationSettingValue(field,value))
             throw std::invalid_argument("invalid startup setting");

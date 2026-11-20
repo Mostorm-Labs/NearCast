@@ -24,9 +24,13 @@ using Status=axent::control::ControlStatus;
 namespace gst=media::gstreamer::presentation;
 ui::PresentationTopBarOptions TopBarOptions(const Json& settings){
     const auto& trigger=settings.at("topBarTrigger");
-    return {trigger=="canvas-click"?ui::TopBarTrigger::CanvasClick:
-        trigger=="top-click"?ui::TopBarTrigger::TopClick:ui::TopBarTrigger::None,
-        settings.at("topBarShowCastCode").get<bool>(),settings.at("topBarShowDebug").get<bool>()};
+    auto timing=ui::TopBarTrigger::Always;
+    if(trigger=="canvas-click")timing=ui::TopBarTrigger::CanvasClick;
+    if(trigger=="top-click")timing=ui::TopBarTrigger::TopClick;
+    if(trigger=="none")timing=ui::TopBarTrigger::None;
+    return {timing,settings.at("topBarShowLayout").get<bool>(),settings.at("topBarShowDebug").get<bool>(),
+        settings.at("topBarShowMinimize").get<bool>(),settings.at("topBarShowMaximize").get<bool>(),
+        settings.at("topBarShowCastCode").get<bool>(),settings.at("topBarShowBackground").get<bool>()};
 }
 Json TouchTarget(const Json& t){return {{"sessionId",t.at("session").at("id")},{"sessionGeneration",t.at("session").at("generation")},
     {"slotId",std::to_string(t.at("slotId").get<std::uint32_t>())},{"bindingGeneration",t.at("bindingGeneration")},{"lifecycleGeneration",t.at("lifecycleGeneration")}};}
@@ -1053,8 +1057,9 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
             s.ui=std::make_unique<ui::PresentationControlsHost>();
             if(!s.ui->Start(s.options.visible,TopBarOptions(s.startup),s.startup.at("startupWindowMode")=="fullscreen"))
                 throw std::runtime_error(s.ui->Error());
-            for(const auto* field:{"topBarTrigger","topBarShowCastCode","topBarShowDebug"})
+            for(const auto* field:control::kTopBarVisibilityFields)
                 s.appliedWindowPreferences[field]=s.startup.at(field);
+            s.appliedWindowPreferences["topBarTrigger"]=s.startup.at("topBarTrigger");
             s.appliedWindowPreferences["startupWindowMode"]=s.ui->WindowState().fullscreen?"fullscreen":"windowed";
         }
         s.runtime=std::make_shared<gst::HidConcurrentPresentationRuntime>();gst::HidUnifiedPresentationOptions output;

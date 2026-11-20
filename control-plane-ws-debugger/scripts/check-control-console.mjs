@@ -4,11 +4,11 @@ import ts from "typescript";
 const source = readFileSync(new URL("../src/control-console-model.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
 const { settingDefinitions, settingFacts, decodeSettingDraft, rememberedEndpoint, displayValue } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
-assert.equal(settingDefinitions.length, 22);
+assert.equal(settingDefinitions.length, 26);
 assert.deepEqual(settingDefinitions.filter(d=>d.group === "Canvas").map(d=>d.key), ["canvasMode", "baseWidth", "baseHeight", "maxWidth", "maxHeight"]);
-assert.deepEqual(settingDefinitions.filter(d=>d.group === "Window").map(d=>d.key), ["topBarTrigger", "topBarShowCastCode", "topBarShowDebug", "startupWindowMode"]);
+assert.deepEqual(settingDefinitions.filter(d=>d.group === "Window").map(d=>d.key), ["topBarTrigger", "topBarShowLayout", "topBarShowDebug", "topBarShowMinimize", "topBarShowMaximize", "topBarShowCastCode", "topBarShowBackground", "startupWindowMode"]);
 assert.deepEqual(settingDefinitions.filter(d=>d.restart).map(d=>d.key), ["startupWindowMode", "capacity", "enabledProtocols", "profileHint"]);
-for (const [field,value] of Object.entries({topBarTrigger:'"canvas-click"',topBarShowCastCode:'false',topBarShowDebug:'true',startupWindowMode:'"fullscreen"'}))
+for (const [field,value] of Object.entries({topBarTrigger:'"always"',topBarShowLayout:'true',topBarShowCastCode:'false',topBarShowDebug:'true',topBarShowMinimize:'false',topBarShowMaximize:'true',topBarShowBackground:'false',startupWindowMode:'"fullscreen"'}))
   assert.deepEqual(decodeSettingDraft(field,value),JSON.parse(value));
 assert.throws(()=>decodeSettingDraft("topBarTrigger",'"hover"'));
 assert.throws(()=>decodeSettingDraft("topBarShowDebug",'"true"'));

@@ -34,6 +34,9 @@ constexpr UINT showWebCastCodeMessage=WM_APP+107;
 constexpr UINT showTrustFingerprintMessage=WM_APP+108;
 constexpr UINT touchbackSetMessage=WM_APP+109;
 constexpr UINT topBarOptionsMessage=WM_APP+110;
+enum TopBarOptionFlag : LPARAM {
+    topBarLayout=1,topBarDebug=2,topBarMinimize=4,topBarMaximize=8,topBarCastCode=16,topBarBackground=32
+};
 constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
 std::uint64_t TouchClockFrequency(){
     static const auto value=[]()->std::uint64_t{LARGE_INTEGER frequency{};return QueryPerformanceFrequency(&frequency)&&frequency.QuadPart>0?std::uint64_t(frequency.QuadPart):0;}();return value;
@@ -68,7 +71,7 @@ struct PresentationControlsHost::Impl {
     HRGN sourceHitRegion=nullptr;
     bool meetingMenuOpen=false,layoutMenuOpen=false,startupFullscreen=false;
     PresentationTopBarOptions topBar;
-    unsigned captionButtons=0;
+    unsigned captionLeftButtons=0,captionRightButtons=0;
     std::string settingsSection="input";
     std::optional<nearcast::presentation::PresentationControlTarget> lastTapTarget;
     std::optional<nearcast::presentation::MeetingSidebar> lastTapSide;
@@ -369,16 +372,12 @@ struct PresentationControlsHost::Impl {
         nlohmann::json message={{"type","frame"},{"locale",UiLanguageTag(language)},{"nativeMaterial",true},{"internalDebug",topBar.showDebug},{"rows",nlohmann::json::array()}};
         HRGN region=CreateRectRgn(0,0,0,0);const double d=std::max(1U,dpi)/96.0;
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
-        const unsigned buttons=(latest.supportsMeeting?1U:0U)+(topBar.showDebug?1U:0U);
-        if(captionButtons!=buttons){captionButtons=buttons;
-            const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
-            const int menu=static_cast<int>(56*captionButtons*dpi/96);
-            if(dragSurface)SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,
-                std::max(0L,client.right-static_cast<LONG>(112*dpi/96)-edge-menu),
-                std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
-            if(chromeDragSurface)SetWindowPos(chromeDragSurface,HWND_TOP,edge+menu,edge,
-                std::max(0L,client.right-static_cast<LONG>(112*dpi/96)-edge-menu),
-                std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
+        const bool showLayout=topBar.showLayout&&latest.supportsMeeting;
+        const unsigned leftButtons=unsigned(showLayout)+unsigned(topBar.showDebug);
+        const unsigned rightButtons=unsigned(topBar.showMinimize)+unsigned(topBar.showMaximize);
+        if(captionLeftButtons!=leftButtons||captionRightButtons!=rightButtons){
+            captionLeftButtons=leftButtons;captionRightButtons=rightButtons;
+            ResizeCaptionSurfaces(client.right,dpi);
         }
         const auto view=latest.primary?(latest.meetingView==nearcast::presentation::MeetingView::Focus?nearcast::presentation::MeetingView::Focus:nearcast::presentation::MeetingView::Sidebar):latest.meetingView;
         const auto inputCount=std::count_if(latest.regions.begin(),latest.regions.end(),[](const auto& row){return row.geometry.visible;});
@@ -391,14 +390,20 @@ struct PresentationControlsHost::Impl {
         lastView=view;
         const auto now=GetTickCount64(),until=chromeUntil;
         const bool controlling=Controlling(latest);
-        const bool chromeVisible=topBar.trigger!=TopBarTrigger::None&&!controlling&&
-            IsWindowVisible(window)&&!IsIconic(window)&&now<until;
+        const bool hasChrome=topBar.showBackground||leftButtons||rightButtons||
+            (topBar.showCastCode&&(authDisplayActive||!codeEntries.empty()));
+        const bool timed=topBar.trigger!=TopBarTrigger::Always&&topBar.trigger!=TopBarTrigger::None;
+        const bool canShowChrome=hasChrome&&!controlling&&IsWindowVisible(window)&&!IsIconic(window);
+        const bool chromeVisible=canShowChrome&&(topBar.trigger==TopBarTrigger::Always||(timed&&now<until));
+        const bool chromePainting=chromeVisible||(canShowChrome&&timed&&until&&now<until+180);
         chromeShown=chromeVisible;
         if(dragSurface&&bool(IsWindowVisible(dragSurface))==controlling)ShowWindow(dragSurface,controlling?SW_HIDE:SW_SHOWNOACTIVATE);
-        if(chromeDragSurface&&bool((GetWindowLongPtrW(chromeDragSurface,GWL_STYLE)&WS_VISIBLE)!=0)==controlling)ShowWindow(chromeDragSurface,controlling?SW_HIDE:SW_SHOWNOACTIVATE);
+        const bool showCaptionOverlay=topBar.showBackground&&chromeVisible;
+        if(chromeDragSurface&&bool((GetWindowLongPtrW(chromeDragSurface,GWL_STYLE)&WS_VISIBLE)!=0)!=showCaptionOverlay)
+            ShowWindow(chromeDragSurface,showCaptionOverlay?SW_SHOWNOACTIVATE:SW_HIDE);
         if(!chromeVisible){chromeHeld=false;meetingMenuOpen=false;layoutMenuOpen=false;}
         if(!topBar.showDebug)meetingMenuOpen=false;
-        if(!latest.supportsMeeting)layoutMenuOpen=false;
+        if(!showLayout)layoutMenuOpen=false;
         message["meeting"]={{"supported",latest.supportsMeeting},{"enabled",latest.meeting.enabled},
             {"autoEnter",latest.meeting.autoEnter},{"view",nearcast::presentation::MeetingViewName(view)},{"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
             {"sidebar",latest.meeting.sidebar==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
@@ -412,6 +417,8 @@ struct PresentationControlsHost::Impl {
         if(latest.preferredPrimary)for(const auto& row:latest.regions)if(row.target.session==*latest.preferredPrimary)message["meeting"]["presentationTarget"]=targetJson(row.target);
         const auto sideShortcuts=PresentationSidebarShortcuts(latest,client.right,client.bottom,dpi);
         message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
+            {"showBackground",topBar.showBackground},{"showLayout",showLayout},
+            {"showMinimize",topBar.showMinimize},{"showMaximize",topBar.showMaximize},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
         message["touchback"]={{"available",touchbackAvailable},{"enabled",touchbackEnabled},{"masterEnabled",latest.touchbackMasterEnabled},
             {"capability",{{"inputTypes",{"touch","mouse"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast","hid"}},{"inputModes",{"native","touch-to-mouse"}}}},
@@ -448,9 +455,19 @@ struct PresentationControlsHost::Impl {
         }
         // Remove the WebView backing when its visual strip fades. A separate
         // almost-transparent native input surface retains caption gestures.
-        if(!controlling&&(chromeVisible||(until&&now<until+180))){
-            HRGN rect=CreateRectRgn(0,0,client.right,static_cast<int>(std::ceil(top.height)));
+        const auto addChromeRect=[&](const ControlRect& r){
+            HRGN rect=CreateRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),
+                static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)));
             CombineRgn(region,region,rect,RGN_OR);DeleteObject(rect);
+        };
+        if(chromePainting){
+            if(topBar.showBackground)addChromeRect(top);
+            else{
+                if(showLayout)addChromeRect({8*d,8*d,40*d,40*d});
+                if(topBar.showDebug)addChromeRect({(showLayout?60:8)*d,6*d,44*d,44*d});
+                if(topBar.showMaximize)addChromeRect({client.right-54*d,5*d,48*d,46*d});
+                if(topBar.showMinimize)addChromeRect({client.right-(topBar.showMaximize?106:54)*d,5*d,48*d,46*d});
+            }
         }
         for(const auto& row:rows){
             const auto& r=row.toolbar;
@@ -554,17 +571,18 @@ struct PresentationControlsHost::Impl {
         }
         auto entries=nlohmann::json::array();
         auto strip=latest;if(!codeBackend.empty()&&authNow<webcastCodeUntil)strip.pairing=codeEntries;
-        if(!topBar.showCastCode)
-            strip.pairing.erase(std::remove_if(strip.pairing.begin(),strip.pairing.end(),[](const auto& entry){
-                return entry.label.rfind("WebCast",0)==0;
-            }),strip.pairing.end());
-        for(const auto& entry:PairingDisplayEntries(strip,authDisplayActive)){
+        if(topBar.showCastCode)for(const auto& entry:PairingDisplayEntries(strip,authDisplayActive)){
             if(entries.size()==53)break;
             const auto label=entry.label.rfind("WebCast",0)==0?"Cast Code":entry.label.substr(0,96);
             entries.push_back({{"label",label},{"code",entry.code.substr(0,64)},{"status",entry.status.substr(0,128)}});
         }
-        const auto banner=authDisplayActive?AirPlayPasswordBannerRect(entries.size(),client.right,client.bottom,dpi):PairingBannerRect(entries.size(),client.right,client.bottom,dpi);
-        message["pairing"]={{"entries",std::move(entries)},{"airplay",authDisplayActive},{"coveredByPasswordPopup",authDisplayActive&&passwordToast.OverlapsStrip(window,banner)},
+        auto banner=authDisplayActive?AirPlayPasswordBannerRect(entries.size(),client.right,client.bottom,dpi):PairingBannerRect(entries.size(),client.right,client.bottom,dpi);
+        if(!topBar.showBackground&&banner.width>360*d){
+            banner.width=360*d;banner.x=(client.right-banner.width)/2;
+        }
+        const bool covered=authDisplayActive&&passwordToast.OverlapsStrip(window,banner);
+        if(chromePainting&&!topBar.showBackground&&banner.width>0&&!covered)addChromeRect(banner);
+        message["pairing"]={{"entries",std::move(entries)},{"airplay",authDisplayActive},{"coveredByPasswordPopup",covered},
             {"columns",authDisplayActive?std::max(1,std::min(static_cast<int>(passwords.size()),static_cast<int>(banner.width/(160*d)))):1},
             {"bounds",{{"x",banner.x/d},{"y",banner.y/d},{"width",banner.width/d},{"height",banner.height/d}}}};
         const bool compact=!latest.regions.empty();
@@ -588,21 +606,20 @@ struct PresentationControlsHost::Impl {
         menuBackdrop.Update(window,overlay,materialRect(menuRect),materialsVisible&&meetingMenuOpen,MulDiv(16,dpi,96));
         const auto serialized=message.dump();if(serialized!=lastFrame&&webview){Post(message);lastFrame=serialized;}
     }
+    void ResizeCaptionSurfaces(LONG width,unsigned dpi){
+        const int edge=(!fullscreen&&!IsZoomed(window))?MulDiv(6,dpi,96):0;
+        const int left=MulDiv(56*captionLeftButtons,dpi,96),right=MulDiv(56*captionRightButtons,dpi,96);
+        for(const HWND surface:{dragSurface,chromeDragSurface})if(surface)
+            SetWindowPos(surface,HWND_TOP,edge+left,edge,std::max(0L,width-right-edge-left),
+                std::max(0,MulDiv(PairingStripHeightDip,dpi,96)-edge),SWP_NOACTIVATE);
+    }
     void Resize(){
         RECT r{};GetClientRect(window,&r);
         MoveWindow(video,0,0,r.right,r.bottom,TRUE);SyncChrome();
         if(sourceSurface)SetWindowPos(sourceSurface,dragSurface,0,0,r.right,r.bottom,SWP_NOACTIVATE);
         if(toastSurface)SetWindowPos(toastSurface,HWND_TOP,0,0,r.right,r.bottom,SWP_NOACTIVATE);
         if(controller){controller->put_Bounds(r);controller->NotifyParentWindowPositionChanged();}
-        if(dragSurface){
-            const unsigned dpi=GetDpiForWindow(window);
-            const int edge=(!fullscreen&&!IsZoomed(window))?static_cast<int>(6*dpi/96):0;
-            const int menu=static_cast<int>(56*captionButtons*dpi/96);
-            SetWindowPos(dragSurface,HWND_TOP,edge+menu,edge,std::max(0L,r.right-static_cast<LONG>(112*dpi/96)-edge-menu),
-                std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
-            if(chromeDragSurface)SetWindowPos(chromeDragSurface,HWND_TOP,edge+menu,edge,std::max(0L,r.right-static_cast<LONG>(112*dpi/96)-edge-menu),
-                std::max(0,static_cast<int>(PairingStripHeightDip*dpi/96)-edge),SWP_NOACTIVATE);
-        }
+        ResizeCaptionSurfaces(r.right,GetDpiForWindow(window));
         Refresh();
     }
     void Reveal(HWND source,int x,int y,bool motion=false,bool nativeTap=false){
@@ -845,7 +862,8 @@ struct PresentationControlsHost::Impl {
             if(self->interactionClosed)return 0;
             const auto trigger=static_cast<TopBarTrigger>(w);
             if(self->topBar.trigger!=trigger){self->chromeUntil=0;self->chromeHeld=false;}
-            self->topBar={trigger,(l&1)!=0,(l&2)!=0};
+            self->topBar={trigger,(l&topBarLayout)!=0,(l&topBarDebug)!=0,(l&topBarMinimize)!=0,
+                (l&topBarMaximize)!=0,(l&topBarCastCode)!=0,(l&topBarBackground)!=0};
             self->Refresh();
             return 1;
         }
@@ -1073,7 +1091,7 @@ struct PresentationControlsHost::Impl {
         }
         if(j.value("type",nlohmann::json{})=="layout-menu"&&j.contains("open")&&j["open"].is_boolean()){
             bool supported=false;{std::lock_guard<std::mutex> lock(mutex);supported=frame.supportsMeeting;}
-            layoutMenuOpen=chromeShown&&supported&&j["open"].get<bool>();if(layoutMenuOpen)meetingMenuOpen=false;
+            layoutMenuOpen=chromeShown&&topBar.showLayout&&supported&&j["open"].get<bool>();if(layoutMenuOpen)meetingMenuOpen=false;
             chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();return S_OK;
         }
         if(j.value("type",nlohmann::json{})=="meeting-menu"&&chromeShown&&topBar.showDebug&&j.contains("open")&&j["open"].is_boolean()){
@@ -1256,7 +1274,9 @@ bool PresentationControlsHost::SetTopBarOptions(PresentationTopBarOptions option
     const HWND hwnd=impl_->window.load();
     if(!hwnd||impl_->interactionClosed)return false;
     return SendMessageW(hwnd,topBarOptionsMessage,static_cast<WPARAM>(options.trigger),
-        (options.showCastCode?1:0)|(options.showDebug?2:0))!=0;
+        (options.showLayout?topBarLayout:0)|(options.showDebug?topBarDebug:0)|
+        (options.showMinimize?topBarMinimize:0)|(options.showMaximize?topBarMaximize:0)|
+        (options.showCastCode?topBarCastCode:0)|(options.showBackground?topBarBackground:0))!=0;
 }
 void PresentationControlsHost::BeginShutdown(){
     impl_->SealInteraction();

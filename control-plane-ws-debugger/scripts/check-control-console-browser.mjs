@@ -410,7 +410,8 @@ try {
   assert.equal(writes.length,19,'read-only mode sends no extra requests that change settings');
   await page.locator('[data-group="Window"]').click();
   assert.equal(await page.locator('[data-apply="topBarTrigger"]').isDisabled(),true);
-  const windowDefaults={topBarTrigger:'none',topBarShowCastCode:true,topBarShowDebug:false,startupWindowMode:'fullscreen'};
+  const windowDefaults={topBarTrigger:'always',topBarShowLayout:true,topBarShowDebug:false,topBarShowMinimize:false,
+    topBarShowMaximize:false,topBarShowCastCode:false,topBarShowBackground:false,startupWindowMode:'fullscreen'};
   caps.presentationSettings.fields.push(...Object.keys(windowDefaults));
   caps.presentationSettings.supportsPersistence=true;prefs.supportsPersistence=true;
   for(const key of ['configured','applied','persistedValues'])
@@ -418,7 +419,7 @@ try {
   snapshot.presentationSettings.activeStartup.startupWindowMode='fullscreen';
   await page.locator('[data-refresh]').click();
   await page.waitForFunction(()=>!document.querySelector('[data-apply="topBarTrigger"]').disabled);
-  assert.equal(await page.locator('[data-field="topBarTrigger"] select').inputValue(),'"none"');
+  assert.equal(await page.locator('[data-field="topBarTrigger"] select').inputValue(),'"always"');
   await page.locator('[data-field="topBarTrigger"] select').selectOption('"top-click"');
   await page.locator('[data-apply="topBarTrigger"]').click();
   await page.waitForFunction(()=>document.querySelector('[data-field="topBarTrigger"] .setting-values').textContent.includes('Configured: top-click'));

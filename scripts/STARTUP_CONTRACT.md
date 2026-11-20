@@ -39,11 +39,11 @@ directory. The probe reads and resolves preferences without starting receivers
 or writing preferences. The runner forwards supplied options. Historical
 binaries use their own runner.
 
-Unified RX starts in fullscreen with the top bar hidden by default. The
-launcher or WS console can save window preferences using
-`cast.setPresentationSettings`. The next launch reads the saved window mode.
-The legacy `--internal-debug` switch supplies top-click and debug visibility
-for the run if those preferences have no saved value.
+Unified RX starts in fullscreen with only the layout selector visible at
+the top of the picture by default. The launcher or WS console can save
+visibility preferences independently using `cast.setPresentationSettings`.
+The next launch reads the saved window mode. The legacy `--internal-debug`
+switch enables the debug settings button for the current run.
 The adapter embeds generated argument metadata and never reads this external
 reference at runtime. `Update-NearCastLaunchAdapter.ps1 -Check` verifies drift
 before packaging and in startup tests. Old Launcher BAT/PS1-only deployments

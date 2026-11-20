@@ -78,6 +78,13 @@ try {
   await page.locator('[data-apply="presentationAudioFollow"]').click();
   await page.waitForFunction(()=>document.querySelector('[data-field="presentationAudioFollow"] .setting-values').textContent.includes('Configured: Off  ·  Applied: Off  ·  Saved: Off'));
   await page.locator('[data-group="Window"]').click();
+  for(const [field,expected] of Object.entries({topBarShowLayout:'On',topBarShowDebug:'Off',topBarShowMinimize:'Off',
+    topBarShowMaximize:'Off',topBarShowCastCode:'Off',topBarShowBackground:'Off'}))
+    assert.match(await page.locator(`[data-field="${field}"] .setting-values`).innerText(),new RegExp(`Configured: ${expected}.*Applied: ${expected}`));
+  await page.locator('[data-field="topBarShowMinimize"] select').selectOption('true');
+  await page.locator('[data-apply="topBarShowMinimize"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-field="topBarShowMinimize"] .setting-values').textContent.includes('Configured: On  ·  Applied: On  ·  Saved: On'));
+  assert.match(await page.locator('[data-field="topBarShowMaximize"] .setting-values').innerText(),/Configured: Off.*Applied: Off/);
   await page.locator('[data-field="topBarTrigger"] select').selectOption('"canvas-click"');
   await page.locator('[data-apply="topBarTrigger"]').click();
   await page.waitForFunction(()=>document.querySelector('[data-field="topBarTrigger"] .setting-values').textContent.includes('Configured: canvas-click  ·  Applied: canvas-click  ·  Saved: canvas-click'));
@@ -91,6 +98,8 @@ try {
   assert.match(await page.locator('[data-field="capacity"] .setting-values').innerText(),/Configured: 2.*Applied: 4.*Startup: 4/);
   const saved=JSON.parse(await readFile(store,'utf8'));
   assert.equal(saved.overrides.presentationAudioFollow,false);
+  assert.equal(saved.overrides.topBarShowMinimize,true);
+  assert.equal(Object.hasOwn(saved.overrides,'topBarShowMaximize'),false);
   assert.equal(saved.overrides.topBarTrigger,'canvas-click');
   assert.equal(saved.overrides.startupWindowMode,'windowed');
   await page.locator('#disconnectButton').click();await page.locator('#connectButton').click();

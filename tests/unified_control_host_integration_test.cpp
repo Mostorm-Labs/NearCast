@@ -459,7 +459,7 @@ void Run() {
     Rpc rpc(host);auto caps=rpc.Success("cast.getControlCapabilities",Json::object());
     require(rpc.Call("cast.getControlCapabilities",Json::array())["status"]["code"]==10,"non-object parameters retain type through Axent and are rejected");
     const auto fields=caps.at("presentationSettings").at("fields");
-    for(const auto* key:{"topBarTrigger","topBarShowCastCode","topBarShowDebug","startupWindowMode"})
+    for(const auto* key:control::kTopBarVisibilityFields)
         require(std::find(fields.begin(),fields.end(),key)!=fields.end(),"actual product advertises window preferences");
     require(caps.contains("meetingPresentation"),"actual product advertises meeting preferences");
     const auto info=rpc.Success("device.getInfo",Json::object());require(info["identity"]["deviceId"]=="endpoint/isolated-control-host","device info independent of HID leases");

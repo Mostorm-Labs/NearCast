@@ -26,9 +26,13 @@
     "contentAdaptation": "auto-fit",
     "layoutMode": "presentation",
     "window": {
-      "topBarTrigger": "none",
-      "topBarShowCastCode": true,
+      "topBarTrigger": "always",
+      "topBarShowLayout": true,
       "topBarShowDebug": false,
+      "topBarShowMinimize": false,
+      "topBarShowMaximize": false,
+      "topBarShowCastCode": false,
+      "topBarShowBackground": false,
       "startupWindowMode": "fullscreen"
     }
   },

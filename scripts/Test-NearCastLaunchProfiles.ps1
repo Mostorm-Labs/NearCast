@@ -144,8 +144,7 @@ if($Executable) {
         if($debugProcess.ExitCode){throw "Internal debug launch check failed: $debugErrors"}
         $debugActual=$debugJson|ConvertFrom-Json
         if($debugActual.internalDebug -ne $debugEnabled -or $debugActual.runtimeInitialized -or $debugActual.startup.capacity -ne 4 -or ($debugActual.startup.enabledProtocols -join ',') -ne 'webcast' -or $debugActual.ignoredOptions.Count){throw 'Internal debug flag must not alter protocols/capacity or initialize the receiver'}
-        $expectedTrigger=if($debugEnabled){'top-click'}else{'none'}
-        if($debugActual.startup.topBarTrigger -ne $expectedTrigger -or $debugActual.startup.topBarShowDebug -ne $debugEnabled){throw 'Internal debug window defaults drifted'}
+        if($debugActual.startup.topBarTrigger -ne 'always' -or $debugActual.startup.topBarShowDebug -ne $debugEnabled){throw 'Internal debug window defaults drifted'}
     }
     $start=[Diagnostics.ProcessStartInfo]::new([IO.Path]::GetFullPath($Executable));$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
     $start.EnvironmentVariables['NEARCAST_RX_SETTINGS_FILE']=$settingsFile

@@ -73,8 +73,10 @@ struct Fixture {
         options.startup["capacity"]=2;options.startup["contentAdaptation"]="fixed";options.startup["audioControlMode"]="automatic";
         options.defaults["capacity"]=2;options.defaults["contentAdaptation"]="fixed";options.defaults["audioControlMode"]="automatic";
         options.monotonicNow=[this]{return now;};if(configure)configure(options);
-        for(const auto* field:{"topBarTrigger","topBarShowCastCode","topBarShowDebug","startupWindowMode"})
+        for(const auto* field:kTopBarVisibilityFields)
             if(options.startup.contains(field))state["windowPreferences"][field]=options.startup.at(field);
+        for(const auto* field:{"topBarTrigger","startupWindowMode"})
+            state["windowPreferences"][field]=options.startup.at(field);
         UnifiedControlOwner owner;
         owner.capture=[this]{return state;};
         owner.publish=[this](auto batch){for(auto& event:batch)events.push_back(std::move(event));return true;};
@@ -556,10 +558,12 @@ void MeetingContracts(){
 }
 void WindowPreferences(){
     Fixture f;
-    const std::vector<std::pair<std::string,Json>> live={{"topBarTrigger","canvas-click"},{"topBarShowCastCode",false},{"topBarShowDebug",true}};
+    const std::vector<std::pair<std::string,Json>> live={{"topBarTrigger","canvas-click"},{"topBarShowLayout",false},
+        {"topBarShowCastCode",true},{"topBarShowDebug",true},{"topBarShowMinimize",true},{"topBarShowMaximize",true},{"topBarShowBackground",true}};
     const auto start=f.Snapshot()["presentationSettings"];
-    Require(start["configured"].value("topBarTrigger",std::string{})=="none", "fresh RX hides top bar");
-    Require(start["configured"]["topBarShowCastCode"]==true&&start["configured"]["topBarShowDebug"]==false,"top bar defaults to code on and debug off");
+    Require(start["configured"].value("topBarTrigger",std::string{})=="always","enabled elements default to always visible");
+    for(const auto* field:kTopBarVisibilityFields)
+        Require(start["configured"][field]==(std::string(field)=="topBarShowLayout"),"only the layout selector is enabled by default");
     Require(start["activeStartup"]["startupWindowMode"]=="fullscreen","fresh RX starts fullscreen");
     for(const auto& [field,value]:live){
         const auto command=f.Settings(field,value,true);
@@ -569,6 +573,11 @@ void WindowPreferences(){
     }
     const auto invalid=f.Settings("topBarShowDebug","true",false);
     Require(!f.service->Call("cast.setPresentationSettings",invalid).status.ok(),"window booleans require JSON boolean values");
+    SettingsStoreObservation saved;
+    saved.overrides={{"topBarShowDebug",false},{"topBarTrigger","top-click"},{"topBarShowBackground",true}};
+    const auto debug=ResolvePresentationSettings(DefaultUnifiedControlOptions().defaults,saved,Json::object(),true);
+    Require(debug["topBarShowDebug"]==true&&debug["topBarTrigger"]=="top-click"&&debug["topBarShowBackground"]==true,
+        "internal-debug enables only the debug item for the current launch");
     const auto calls=f.liveCalls;
     const auto windowed=f.Settings("startupWindowMode","windowed",true);
     Require(f.service->Call("cast.setPresentationSettings",windowed).status.ok(),"windowed startup accepted");

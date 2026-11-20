@@ -43,8 +43,14 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #pairing.popup-covered .code-entry{opacity:0;pointer-events:none}
 #window-toolbar{background:var(--rx-matte-fill);backdrop-filter:none;-webkit-backdrop-filter:none;position:absolute;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding:4px 6px;border:0;border-bottom:1px solid var(--rx-matte-stroke);border-radius:0;z-index:3;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .18s,visibility .18s;touch-action:none;user-select:none}
 #window-toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
+#window-toolbar.without-background{background:none;border-bottom-color:transparent;pointer-events:none}
+#window-toolbar.without-background.visible button,#window-toolbar.without-background.visible #pairing{pointer-events:auto}
 #window-toolbar button{border:1.5px solid var(--rx-chrome-button-stroke);border-radius:16px;background:var(--rx-chrome-button);box-shadow:var(--rx-chrome-button-shadow);backdrop-filter:none;-webkit-backdrop-filter:none;width:48px;flex-basis:48px}
 #window-toolbar button:hover,#window-toolbar button:focus-visible{background:rgba(255,255,255,.22)}
+#window-toolbar button[hidden]{display:none}
+#window-toolbar.without-background button,#window-toolbar.without-background #pairing:not(.popup-covered){background:var(--rx-matte-fill)}
+#window-toolbar.without-background button:hover,#window-toolbar.without-background button:focus-visible{background-image:linear-gradient(rgba(255,255,255,.14),rgba(255,255,255,.14))}
+#window-toolbar.without-background #pairing:not(.popup-covered){border:1px solid var(--rx-matte-stroke);border-radius:12px}
 #window-toolbar svg{width:20px;height:20px;stroke-width:1.5}
 #layout-toggle{position:absolute;left:8px;top:8px;width:40px!important;height:40px;flex-basis:40px!important;padding:0;border-width:1px!important;border-radius:12px!important}
 #layout-toggle .layout-symbol{display:block;position:relative;width:16px;height:16px;pointer-events:none}
@@ -108,8 +114,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <button type="button" id="meeting-toggle" aria-label="Receiver settings" title="Receiver settings" hidden><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM17 4v16M17 10h4m-4 5h4"/></svg></button>
 <button type="button" id="layout-toggle" aria-label="Layout mode" title="Layout mode" aria-haspopup="dialog" aria-controls="layout-menu" aria-expanded="false" hidden><span class="layout-symbol" aria-hidden="true"><span class="layout-symbol-art"><img alt=""></span></span></button>
 <section id="pairing" aria-label="Pairing code" hidden></section>
-<button type="button" id="window-minimize" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 24 24"><path d="M5 16h14"/></svg></button>
-<button type="button" id="window-maximize" aria-label="Fullscreen" title="Fullscreen"><svg viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
+<button type="button" id="window-minimize" aria-label="Minimize" title="Minimize" hidden><svg viewBox="0 0 24 24"><path d="M5 16h14"/></svg></button>
+<button type="button" id="window-maximize" aria-label="Fullscreen" title="Fullscreen" hidden><svg viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg></button>
 </header><section id="layout-menu" role="dialog" aria-label="Layout mode" hidden>
 <div id="layout-choices" role="radiogroup" aria-label="Layout mode">
 <button type="button" id="layout-grid" class="layout-choice" role="radio" aria-checked="true" aria-labelledby="layout-grid-label"><span class="layout-preview layout-grid-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span id="layout-grid-label">Grid Mode</span></button>
@@ -157,11 +163,13 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   const live=v=>v.node.isConnected&&views.get(key(v.row.target))===v;
   const send=m=>chrome.webview.postMessage(m);
   const windowBar=document.getElementById('window-toolbar'),maximize=document.getElementById('window-maximize');
+  const minimize=document.getElementById('window-minimize');
+  let showLayout=true;
   let maximizedIcon=null;
   const windowAction=action=>{if(windowBar.classList.contains('visible')&&!windowBar.inert)send({type:'window',action});};
   const windowHold=held=>{if(!held||windowBar.classList.contains('visible'))send({type:'window-hold',held});};
-  document.getElementById('window-minimize').addEventListener('click',()=>windowAction('minimize'));
-  maximize.addEventListener('click',()=>windowAction('toggle-fullscreen'));
+  minimize.addEventListener('click',()=>{if(!minimize.hidden)windowAction('minimize');});
+  maximize.addEventListener('click',()=>{if(!maximize.hidden)windowAction('toggle-fullscreen');});
   let meeting=null,meetingPending=null,meetingPendingSurface=null,settingsSection="input",internalDebug=false;
   const meetingMenu=document.getElementById('meeting-menu'),meetingToggle=document.getElementById('meeting-toggle');
   const layoutMenu=document.getElementById('layout-menu'),layoutToggle=document.getElementById('layout-toggle'),layoutResult=document.getElementById('layout-result');
@@ -176,7 +184,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   applyLocale(rxLocale);
   layoutToggle.querySelector('img').src=layoutSwitchIcon;
   const layoutOpen=open=>{if(windowBar.classList.contains('visible')&&meeting?.supported)send({type:'layout-menu',open});};
-  layoutToggle.addEventListener('click',()=>layoutOpen(layoutMenu.hidden));
+  layoutToggle.addEventListener('click',()=>{if(!layoutToggle.hidden)layoutOpen(layoutMenu.hidden);});
   for(const mode of ['grid','presentation'])layoutButton(mode).addEventListener('click',()=>setting('layoutMode',mode,true));
   layoutMenu.addEventListener('pointermove',()=>windowHold(true));layoutMenu.addEventListener('focusin',()=>windowHold(true));
   layoutMenu.addEventListener('keydown',event=>{
@@ -236,7 +244,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     meetingButton('next').disabled=!!meetingPending||!meeting.primaryTarget||meeting.view==='focus'||meeting.page+1>=meeting.pageCount;
   }
   function updateLayout(){
-    const supported=!!meeting?.supported,visible=windowBar.classList.contains('visible');
+    const supported=showLayout&&!!meeting?.supported,visible=windowBar.classList.contains('visible');
     const hadFocus=!layoutMenu.hidden&&layoutMenu.contains(document.activeElement);
     layoutToggle.hidden=!supported;layoutMenu.hidden=!(supported&&visible&&meeting?.layoutMenuOpen);
     layoutMenu.setAttribute('aria-busy',String(!!meetingPending));
@@ -277,7 +285,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     if(settingsSection==='input'&&!hasInput)settingsSection='layout';
     if(settingsSection==='layout'&&!hasLayout)settingsSection='input';
     meetingToggle.hidden=!internalDebug||!(hasInput||hasLayout);
-    meetingToggle.style.left=hasLayout?'60px':'8px';
+    meetingToggle.style.left=layoutToggle.hidden?'8px':'60px';
     meetingMenu.hidden=!(internalDebug&&meeting?.menuOpen&&(hasInput||hasLayout)&&windowBar.classList.contains('visible'));
     meetingToggle.setAttribute('aria-expanded',String(!meetingMenu.hidden));
     for(const [section,available]of [['layout',hasLayout],['input',hasInput]]){
@@ -323,6 +331,10 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   function updateWindow(value){
     const visible=!!value?.visible,r=value?.bounds;
     windowBar.classList.toggle('visible',visible);windowBar.inert=!visible;windowBar.setAttribute('aria-hidden',String(!visible));
+    windowBar.classList.toggle('without-background',value?.showBackground===false);
+    showLayout=value?.showLayout!==false;
+    minimize.hidden=value?.showMinimize===false;
+    maximize.hidden=value?.showMaximize===false;
     if(r&&['x','y','width','height'].every(k=>Number.isFinite(r[k])))Object.assign(windowBar.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});
     const restore=!!value?.fullscreen;maximize.title=restore?'Restore':'Fullscreen';maximize.setAttribute('aria-label',maximize.title);
     if(maximizedIcon!==restore){maximizedIcon=restore;maximize.innerHTML=restore?'<svg viewBox="0 0 24 24"><path d="M8 5V3h13v13h-2M3 8h13v13H3z"/></svg>':'<svg viewBox="0 0 24 24"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg>';}

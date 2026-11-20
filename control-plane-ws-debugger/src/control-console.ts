@@ -514,6 +514,8 @@ export class ControlConsole {
       apply.disabled=disabled;
       if(definition.restart)apply.textContent=managed||definition.key==="startupWindowMode"?"Save for next launch":"Preview command";
       if(definition.key==="layoutMode")row.querySelector<HTMLOptionElement>('option[value=\'"presentation"\']')!.disabled=unified.targets().length===0;
+      if(definition.key==="topBarTrigger")
+        row.querySelector<HTMLOptionElement>('option[value=\'"always"\']')!.disabled=!settingFacts(snapshot,caps,"topBarShowBackground").supported;
       row.querySelector(".setting-values")!.textContent = `Configured: ${displayValue(facts.configured)}  ·  Applied: ${displayValue(facts.applied)}  ·  Saved: ${displayValue(facts.saved)}${definition.restart ? `  ·  Startup: ${displayValue(facts.startup)}` : ""}`;
       const draft = this.drafts.has(definition.key) && JSON.stringify(value) !== JSON.stringify(facts.configured);
       row.querySelector(".setting-flags")!.textContent = [!facts.supported ? "Not supported" : "", facts.locked ? "Locked by receiver" : "", facts.pendingRestart ? "Restart pending" : "", facts.unsaved ? "Not saved" : "", facts.unapplied ? "Not applied" : "", draft ? "Edited, not sent" : ""].filter(Boolean).join(" · ");

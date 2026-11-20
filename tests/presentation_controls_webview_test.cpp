@@ -915,7 +915,7 @@ void backgroundHost(){
 }
 void authPromptHost(){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    PresentationControlsHost host;check(host.Start(true,{TopBarTrigger::CanvasClick}),host.Error().c_str());
+    PresentationControlsHost host;check(host.Start(true,{TopBarTrigger::CanvasClick,true,false,true,true,true,true}),host.Error().c_str());
     const HWND video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
     const DWORD uiThread=GetWindowThreadProcessId(parent,nullptr);
     const auto prompt=[&]{
@@ -1080,7 +1080,7 @@ void authPromptHost(){
 }
 void embeddedHost(bool windowClose){
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
-    PresentationControlsHost host;const bool started=host.Start(false,{TopBarTrigger::CanvasClick});check(started,host.Error().c_str());
+    PresentationControlsHost host;const bool started=host.Start(false,{TopBarTrigger::CanvasClick,true,false,true,true,true,true});check(started,host.Error().c_str());
     const auto window=host.VideoWindowHandle();check(IsWindow(reinterpret_cast<HWND>(window)),"product host exposes real borrowed video HWND");
     nearcast::presentation::PresentationControlTarget a{{"host-A",1},0,1,1},b{{"host-B",1},1,1,1};
     ControlsFrame input{1280,720,{{a,{0,0,0,640,720},true,true},{b,{1,640,0,640,720},false,false}}};
@@ -1748,7 +1748,7 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
 void nativeVideoChromeMaterial(){
     std::cout<<"native backdrop: starting owned host"<<std::endl;
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    PresentationControlsHost host;check(host.Start(true,{TopBarTrigger::TopClick,true,true}),host.Error().c_str());
+    PresentationControlsHost host;check(host.Start(true,{TopBarTrigger::TopClick,true,true,true,true,true,true}),host.Error().c_str());
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle());const auto parent=GetParent(video);
     std::cout<<"native backdrop: positioning owned host"<<std::endl;
     const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
@@ -1900,15 +1900,30 @@ void windowPreferencesHost(){
     MONITORINFO monitor{sizeof(monitor)};
     check(GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor)&&
         EqualRect(&bounds,&monitor.rcMonitor),"initial fullscreen uses the monitor bounds");
+    ControlsFrame frame;frame.supportsMeeting=true;host.Update(frame);
     ShowWindow(window,SW_SHOWNOACTIVATE);
+    SendMessageW(window,WM_TIMER,1,0);
+    check(host.ControlsVisible(),"default layout selector floats without a click");
+    const auto chrome=controlsWindow(window);
+    const auto containsChrome=[&](int x,int y){
+        const auto region=CreateRectRgn(0,0,0,0);GetWindowRgn(chrome,region);
+        const bool contains=PtInRegion(region,x,y)!=FALSE;DeleteObject(region);return contains;
+    };
+    RECT client{};GetClientRect(window,&client);const auto dpi=GetDpiForWindow(window);
+    const int point=MulDiv(28,dpi,96),right=client.right-point;
+    check(chrome&&containsChrome(point,point)&&!containsChrome(client.right/2,point)&&!containsChrome(right,point),
+        "the default clip region includes the layout button and leaves the picture and right edge exposed");
+    PresentationTopBarOptions minimize;minimize.showMinimize=true;
+    check(host.SetTopBarOptions(minimize)&&containsChrome(right,point)&&!containsChrome(right-MulDiv(52,dpi,96),point),
+        "minimize gets the far-right native hit region when it is the only right button");
     const auto click=[&](int y){SendMessageW(video,WM_LBUTTONDOWN,0,MAKELPARAM(120,y));return host.ControlsVisible();};
-    check(!click(20),"default policy suppresses the top bar");
+    check(host.SetTopBarOptions({TopBarTrigger::None})&&!click(20),"never suppresses enabled top elements");
     check(host.SetTopBarOptions({TopBarTrigger::TopClick}),"native window accepts top-click");
     SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(120,20));
     check(!host.ControlsVisible()&&!click(180)&&click(20),"top-click accepts only a click in the top strip");
     check(host.SetTopBarOptions({TopBarTrigger::CanvasClick,false,true}),"native window accepts canvas-click");
     check(click(180),"canvas-click reveals the bar from the picture body");
-    check(host.SetTopBarOptions({})&&!host.ControlsVisible(),"a live change to never closes the visible bar");
+    check(host.SetTopBarOptions({TopBarTrigger::None})&&!host.ControlsVisible(),"a live change to never closes the visible bar");
     SendMessageW(window,WM_KEYDOWN,VK_ESCAPE,0);
     check(!host.WindowState().fullscreen,"Escape can leave fullscreen with chrome disabled");
 }

@@ -211,11 +211,12 @@ function Test-ReceiverSettingsOverrides {
         presentationMode = @('manual', 'automatic')
         presentationSidebar = @('left', 'right')
         canvasMode = @('adaptive', 'fixed')
-        topBarTrigger = @('none', 'top-click', 'canvas-click')
+        topBarTrigger = @('always', 'none', 'top-click', 'canvas-click')
         startupWindowMode = @('fullscreen', 'windowed')
     }
     $booleans = @('presentationAutoEnter', 'presentationAudioFollow',
-        'presentationFocusOnDoubleClick', 'presentationGridOnDoubleClick', 'topBarShowCastCode', 'topBarShowDebug')
+        'presentationFocusOnDoubleClick', 'presentationGridOnDoubleClick',
+        'topBarShowLayout', 'topBarShowDebug', 'topBarShowMinimize', 'topBarShowMaximize', 'topBarShowCastCode', 'topBarShowBackground')
     if ($SchemaVersion -eq 3) { $booleans += 'airplayRandomPassword' }
     $dimensions = @{ baseWidth = 1280; baseHeight = 720; maxWidth = 16384; maxHeight = 16384 }
     foreach ($field in $Overrides.PSObject.Properties) {

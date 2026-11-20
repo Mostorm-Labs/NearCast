@@ -10,11 +10,15 @@ inline constexpr unsigned PresentationExitCommand=0xC002;
 struct PresentationWindowState {
     bool exists=false,visible=false,minimized=false,maximized=false,fullscreen=false;
 };
-enum class TopBarTrigger { None, TopClick, CanvasClick };
+enum class TopBarTrigger { None, TopClick, CanvasClick, Always };
 struct PresentationTopBarOptions {
-    TopBarTrigger trigger=TopBarTrigger::None;
-    bool showCastCode=true;
+    TopBarTrigger trigger=TopBarTrigger::Always;
+    bool showLayout=true;
     bool showDebug=false;
+    bool showMinimize=false;
+    bool showMaximize=false;
+    bool showCastCode=false;
+    bool showBackground=false;
 };
 // Product-owned shared UI surface, independent of protocol/graph lifecycles.
 // Stop the media runtime before destroying this borrowed video HWND owner.

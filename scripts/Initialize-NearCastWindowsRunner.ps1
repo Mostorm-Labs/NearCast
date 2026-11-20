@@ -10,6 +10,24 @@ foreach ($tool in @((Join-Path $gitBin 'bash.exe'), (Join-Path $ghBin 'gh.exe'))
 }
 if (!$env:GITHUB_PATH -or !$env:GITHUB_ENV) { throw 'Run this setup inside the Windows Release job.' }
 @($gitBin, $ghBin) | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+$portableShell = Join-Path $toolRoot 'PowerShell/pwsh.exe'
+if (Test-Path -LiteralPath $portableShell -PathType Leaf) {
+    $shellRuntime = Join-Path $toolRoot 'PowerShellRuntime'
+    if (Test-Path -LiteralPath (Join-Path $shellRuntime 'dotnet.exe') -PathType Leaf) {
+        $env:DOTNET_ROOT = $shellRuntime
+        $env:DOTNET_ROOT_X64 = $shellRuntime
+        @("DOTNET_ROOT=$shellRuntime", "DOTNET_ROOT_X64=$shellRuntime") |
+            Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+    }
+    (Split-Path $portableShell -Parent) | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+    $releaseShell = $portableShell
+} else {
+    $releaseShell = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
+}
+if (!$releaseShell) { throw 'Install PowerShell 7 for the Windows release runner.' }
+& $releaseShell -NoProfile -Version
+if ($LASTEXITCODE -ne 0) { throw 'PowerShell 7 did not start with the configured runner runtime.' }
+'PSExecutionPolicyPreference=RemoteSigned' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 if (!$NativeBuild) { return }
 
 $vswhere = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio/Installer/vswhere.exe'

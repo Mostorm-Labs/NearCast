@@ -1,4 +1,5 @@
 name: Windows Release
+run-name: Windows ${{ inputs.version }} · source main @ ${{ github.sha }}
 
 on:
   workflow_dispatch:
@@ -7,6 +8,10 @@ on:
         description: Logical semantic version (X.Y.Z)
         required: true
         type: string
+      existing_tag:
+        description: Upload an existing validated GitHub release to Mosapi alpha without rebuilding
+        type: string
+        default: ""
 
 concurrency:
   # A tag is immutable, but this also prevents an accidental duplicate run
@@ -15,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   NEARCAST_AIRPLAY_DEPS_URL: ${{ vars.NEARCAST_AIRPLAY_DEPS_URL }}
@@ -29,11 +34,16 @@ env:
 
 jobs:
   release:
-    name: Build And Release Windows x64
+    if: ${{ inputs.existing_tag == '' }}
+    name: Build and validate Windows x64
     runs-on: windows-2022
+    permissions:
+      contents: write
     outputs:
       channel: ${{ steps.release_identity.outputs.mosapi-channel }}
       tag: ${{ steps.release_identity.outputs.tag }}
+      prerelease: ${{ steps.release_identity.outputs.prerelease }}
+      make-latest: ${{ steps.release_identity.outputs.make-latest }}
 
     defaults:
       run:
@@ -45,21 +55,35 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup build counter runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Identify release channel
         id: release_identity
+        env:
+          RELEASE_LOGICAL_VERSION: ${{ inputs.version }}
         run: |
           if ('${{ github.ref }}' -ne 'refs/heads/main') { throw 'Dispatch releases from main only' }
-          if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Start a new workflow run to obtain a new build number; do not rerun this build' }
-          $logical = '${{ inputs.version }}'
+          if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Start a new release run to reserve a fresh file build counter' }
+          $logical = $env:RELEASE_LOGICAL_VERSION
           if ($logical -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw 'Expected a semantic X.Y.Z version' }
           $parts = $logical.Split('.') | ForEach-Object { [uint64]$_ }
           if ($parts[0] -gt 255 -or $parts[1] -gt 255 -or $parts[2] -gt 65535) { throw 'Logical version exceeds Windows Installer ProductVersion limits' }
-          $build = [int]$env:GITHUB_RUN_NUMBER
-          if ($build -gt 65535) { throw 'Windows executable version resource supports build numbers only up to 65535' }
-          $tag = "v$logical.$build"
           $ErrorActionPreference = 'Stop'
           git fetch origin main --tags
           if ((git rev-parse HEAD) -ne (git rev-parse origin/main)) { throw 'Release source must be current origin/main' }
+          # This release checkout predates the source-tree counter file.
+          git fetch --no-tags origin refs/heads/build-counter
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the shared build counter' }
+          $counter = git show 'FETCH_HEAD:build-version.json'
+          if ($LASTEXITCODE -ne 0) { throw 'Shared build counter is missing' }
+          $counter | Set-Content -LiteralPath build-version.json -Encoding utf8
+          $reserved = node scripts/build-version.mjs reserve $logical | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not reserve file build counter' }
+          $build = $reserved.build
+          $tag = "v$logical.$build"
           $existing = @(git ls-remote --tags --refs origin 'refs/tags/v*')
           if ($LASTEXITCODE -ne 0) { throw 'Could not verify remote release tags' }
           $versions = @($existing | ForEach-Object {
@@ -547,68 +571,32 @@ jobs:
             }
           }
 
-      - name: Install WiX
-        run: |
-          $ErrorActionPreference = "Continue"
-          dotnet tool install --global wix --version 4.0.5
-          if ($LASTEXITCODE -ne 0) {
-            dotnet tool update --global wix --version 4.0.5
-          }
-          if ($LASTEXITCODE -ne 0) {
-            throw "Failed to install or update WiX dotnet tool."
-          }
-          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
-          wix --version
-          wix extension add -g WixToolset.Util.wixext/4.0.5
-          wix extension add -g WixToolset.Firewall.wixext/4.0.5
-          wix extension list -g
-
-      - name: Package MSI
-        run: |
-          $ErrorActionPreference = "Stop"
-          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
-          .\scripts\Build-NearCastMsi.ps1 `
-            -PackageRoot "dist\NearCast-${{ steps.release_identity.outputs.tag }}-windows-x64" `
-            -OutputRoot dist `
-            -Version "${{ steps.release_identity.outputs.tag }}"
-
       - name: Check formatting
         run: |
           $ErrorActionPreference = "Stop"
           git diff --check
 
-      - name: Create immutable release tag
+      - name: Stage release notes
+        env:
+          NOTES_PATH: ${{ steps.release_identity.outputs.notes-path }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $tag = '${{ steps.release_identity.outputs.tag }}'
-          git fetch origin main
-          if ((git rev-parse HEAD) -ne (git rev-parse origin/main)) { throw 'main changed while building; start a new release run' }
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a $tag $env:GITHUB_SHA -m "Release $tag"
-          if ($LASTEXITCODE -ne 0) { throw 'Could not create release tag' }
-          git push origin "refs/tags/$tag"
-          if ($LASTEXITCODE -ne 0) { throw 'Could not push release tag' }
+          Copy-Item -LiteralPath $env:NOTES_PATH -Destination dist/release-notes.md
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Transfer validated packages to the signer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          tag_name: ${{ steps.release_identity.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          prerelease: ${{ steps.release_identity.outputs.prerelease }}
-          make_latest: ${{ steps.release_identity.outputs.make-latest }}
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          body_path: ${{ steps.release_identity.outputs.notes-path }}
-          files: |
+          name: nearcast-unsigned-${{ steps.release_identity.outputs.tag }}
+          path: |
             dist/NearCast-${{ steps.release_identity.outputs.tag }}-windows-x64.zip
             dist/NearCast-${{ steps.release_identity.outputs.tag }}-windows-x64.zip.sha256
             dist/NearCast-${{ steps.release_identity.outputs.tag }}-windows-x64-symbols.zip
             dist/NearCast-${{ steps.release_identity.outputs.tag }}-windows-x64-symbols.zip.sha256
             dist/NearCast-${{ steps.release_identity.outputs.tag }}-script-tools.zip
             dist/NearCast-${{ steps.release_identity.outputs.tag }}-script-tools.zip.sha256
-            dist/NearCast-*-windows-x64.msi
-            dist/NearCast-*-windows-x64.msi.sha256
+            dist/release-notes.md
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
 
       - name: Upload validation diagnostics
         id: diagnostics_attachment
@@ -630,10 +618,48 @@ jobs:
           Write-Warning 'Optional Actions diagnostics upload failed; inspect storage quota. Release/test commands remain mandatory and their text logs are retained.'
           'Actions diagnostics could not be uploaded. Mandatory validation and GitHub Release asset upload remain strict.' >> $env:GITHUB_STEP_SUMMARY
 
+  sign:
+    name: Sign Windows Release
+    needs: release
+    uses: Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@main
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+      source_commit: ${{ github.sha }}
+
+  publish:
+    name: Publish signed GitHub Release
+    runs-on: ubuntu-latest
+    needs: [release, sign]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nearcast-signed-${{ needs.release.outputs.tag }}
+          path: dist
+      - name: Verify checksums and publish exact signed assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          SOURCE_BRANCH: main
+          SOURCE_COMMIT: ${{ github.sha }}
+          PRERELEASE: ${{ needs.release.outputs.prerelease }}
+          MAKE_LATEST: ${{ needs.release.outputs.make-latest }}
+        run: bash scripts/publish-windows-release.sh
+
   upload_windows_artifacts_to_mosapi:
     name: Upload Windows Artifacts To Mosapi CMS
     runs-on: ubuntu-latest
-    needs: release
+    permissions:
+      contents: read
+      actions: read
+    needs: [release, publish]
+    if: ${{ !cancelled() && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
+
+    env:
+      RELEASE_TAG: ${{ inputs.existing_tag || needs.release.outputs.tag }}
+      MOSAPI_CHANNEL: ${{ inputs.existing_tag != '' && 'alpha' || needs.release.outputs.channel }}
 
     steps:
       - name: Checkout
@@ -641,89 +667,46 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download Mosapi release assets
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Validate and download exact release assets
+        id: prepare_upload
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          mkdir -p dist
-          gh release download "${{ needs.release.outputs.tag }}" \
-            --repo "${{ github.repository }}" \
-            --pattern "NearCast-*-windows-x64.msi" \
-            --pattern "NearCast-*-windows-x64.msi.sha256" \
-            --pattern "NearCast-${{ needs.release.outputs.tag }}-script-tools.zip" \
-            --pattern "NearCast-${{ needs.release.outputs.tag }}-script-tools.zip.sha256" \
-            --dir dist
-          ls -la dist
-          test -n "$(find dist -maxdepth 1 -name 'NearCast-*-windows-x64.msi' -print -quit)"
-          test -n "$(find dist -maxdepth 1 -name 'NearCast-*-windows-x64.msi.sha256' -print -quit)"
-          test -n "$(find dist -maxdepth 1 -name 'NearCast-${{ needs.release.outputs.tag }}-script-tools.zip' -print -quit)"
-          test -n "$(find dist -maxdepth 1 -name 'NearCast-${{ needs.release.outputs.tag }}-script-tools.zip.sha256' -print -quit)"
+          node --test scripts/prepare-mosapi-release.test.mjs
+          node scripts/prepare-mosapi-release.mjs "$RELEASE_TAG" dist
 
-      - name: Generate Mosapi changelog
+      - name: Read verified release notes
         id: generate_changelog
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          git fetch --tags --force
-
-          current_tag="${{ needs.release.outputs.tag }}"
-          previous_tag=""
-          while IFS= read -r candidate_tag; do
-            if [[ ! "$candidate_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
-              continue
-            fi
-            if [[ "$candidate_tag" == "$current_tag" ]]; then
-              continue
-            fi
-            highest="$(printf '%s\n%s\n' "$candidate_tag" "$current_tag" | sort -V | tail -n 1)"
-            if [[ "$highest" == "$current_tag" ]]; then
-              previous_tag="$candidate_tag"
-            fi
-          done < <(gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | sort -V)
-
-          changelog_path="dist/mosapi-changelog.md"
-          if [[ -f "docs/releases/$current_tag.md" ]]; then
-            cp "docs/releases/$current_tag.md" "$changelog_path"
-          elif [[ -n "$previous_tag" ]]; then
-            echo "Generating changelog from $previous_tag..$current_tag"
-            git log --no-merges --pretty=format:'- %s (%h)' "$previous_tag..$current_tag" > "$changelog_path"
-            if [[ ! -s "$changelog_path" ]]; then
-              git log --first-parent --pretty=format:'- %s (%h)' "$previous_tag..$current_tag" > "$changelog_path"
-            fi
-          else
-            echo "No previous GitHub release found; generating changelog for $current_tag"
-            git log --no-merges --pretty=format:'- %s (%h)' "$current_tag" > "$changelog_path"
-          fi
-
-          if [[ ! -s "$changelog_path" ]]; then
-            echo "- Maintenance release." > "$changelog_path"
-          fi
-
-          echo "Mosapi changelog:"
-          cat "$changelog_path"
           {
-            echo "previous-tag=$previous_tag"
             echo "changelog<<NEARCAST_CHANGELOG_EOF"
-            sed -e '$a\' "$changelog_path"
+            cat dist/mosapi-changelog.md
             echo "NEARCAST_CHANGELOG_EOF"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload Windows artifacts to Mosapi CMS
+        id: mosapi_upload
+        if: steps.prepare_upload.outputs.already-uploaded != 'true'
         uses: Mostorm-Labs/mosapi-action@v1.0.0
         with:
           token: ${{ secrets.MOSAPI_TOKEN }}
           folder-id: ${{ env.MOSAPI_FOLDER_ID }}
           product-id: ${{ env.MOSAPI_PRODUCT_ID }}
-          version: ${{ needs.release.outputs.tag }}
-          state: ${{ needs.release.outputs.channel }}
+          version: ${{ env.RELEASE_TAG }}
+          state: ${{ env.MOSAPI_CHANNEL }}
           product-slug: ${{ env.MOSAPI_PRODUCT_SLUG }}
           project-name: NearCast
-          wechat-webhook-key: ${{ needs.release.outputs.channel == 'release' && secrets.WECOM_ROBOTS_KEY || '' }}
+          wechat-webhook-key: ${{ env.MOSAPI_CHANNEL == 'release' && secrets.WECOM_ROBOTS_KEY || '' }}
           changelog: ${{ steps.generate_changelog.outputs.changelog }}
           artifacts: |
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
-            dist/NearCast-${{ needs.release.outputs.tag }}-script-tools.zip
-            dist/NearCast-${{ needs.release.outputs.tag }}-script-tools.zip.sha256
+            dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip
+            dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip.sha256
+
+      - name: Verify upload completion
+        run: node scripts/prepare-mosapi-release.mjs "$RELEASE_TAG" dist verify-only

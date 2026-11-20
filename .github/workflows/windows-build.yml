@@ -114,9 +114,15 @@ jobs:
           restore-keys: |
             nearcast-debugger-${{ runner.os }}-
 
-      - name: Verify released protocol build inputs
+      - name: Verify protocol build inputs
         run: |
-          .\scripts\Set-UnifiedBuildInputs.ps1
+          $manifestPath = 'third_party/axent/third_party/axtp-cpp-runtime/generated/axtp_generated_manifest.json'
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          if ($env:GITHUB_BASE_REF -eq 'codex-develop' -and $manifest.axtpSpec.sourceMode -eq 'local-development-snapshot') {
+            .\scripts\Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD.Path
+          } else {
+            .\scripts\Set-UnifiedBuildInputs.ps1
+          }
           node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-versioning.mjs check
           if ($LASTEXITCODE -ne 0) { throw "Protocol metadata check failed" }
 
@@ -311,7 +317,13 @@ jobs:
       - name: Package
         run: |
           $ErrorActionPreference = "Stop"
-          .\scripts\Package-NearCast-Windows.ps1 `
+          $snapshotOptions = @{}
+          if ($env:AXTP_SPEC_SOURCE_MODE -eq 'local-development') {
+            $env:NEARCAST_DEVELOPMENT_SOURCE_COMMIT = $env:GITHUB_SHA
+            $env:NEARCAST_RELEASE_TOOLING_COMMIT = $env:GITHUB_SHA
+            $snapshotOptions = @{ SourceRoot = $PWD.Path; DevelopmentSnapshot = $true }
+          }
+          .\scripts\Package-NearCast-Windows.ps1 @snapshotOptions `
             -BuildRoot build `
             -Configuration Release `
             -OutputRoot dist `

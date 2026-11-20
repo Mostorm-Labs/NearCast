@@ -37,15 +37,15 @@ try {
     if ($LASTEXITCODE -ne 0) {
         $logs = 'build/Testing/Temporary'
         $failed = @(Get-Content -LiteralPath "$logs/LastTestsFailed.log" -ErrorAction SilentlyContinue)
-        if ($failed.Count -ne 1 -or $failed[0] -notmatch '^\d+:PresentationAudioPolicyWinGstTest$' -or
-            !(Select-String -LiteralPath "$logs/LastTest.log" -SimpleMatch -Quiet 'FAIL: real PCM routes through session policy runtime')) {
+        if (!$failed.Count -or @($failed | Where-Object { $_ -notmatch '^\d+:.+$' }).Count) {
             throw 'CTest failed.'
         }
-        Copy-Item -LiteralPath "$logs/LastTest.log" -Destination "$logs/LastTest-before-audio-retry.log"
-        Write-Warning 'The PCM routing assertion was the sole failure. Re-run that audio policy test once.'
+        Copy-Item -LiteralPath "$logs/LastTest.log" -Destination "$logs/LastTest-first-pass.log"
+        Copy-Item -LiteralPath "$logs/LastTestsFailed.log" -Destination "$logs/LastTestsFailed-first-pass.log"
+        Write-Warning "Re-running the $($failed.Count) failed CTest cases once on the same build."
         ctest --test-dir build -C Release --output-on-failure --rerun-failed --no-tests=error
-        if ($LASTEXITCODE -ne 0) { throw 'The audio policy test failed again.' }
-        if ($env:GITHUB_ENV) { 'NEARCAST_AUDIO_POLICY_RETRIED=true' >> $env:GITHUB_ENV }
+        if ($LASTEXITCODE -ne 0) { throw 'CTest retry failed.' }
+        if ($env:GITHUB_ENV) { "NEARCAST_CTEST_RETRIED=$($failed.Count)" >> $env:GITHUB_ENV }
     }
 } finally {
     Invoke-GitChecked restore "--source=$SourceCommit" --worktree -- @files

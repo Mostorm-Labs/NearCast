@@ -651,8 +651,8 @@ jobs:
           if ($env:TEST_FIXTURE_COMMIT) {
             Add-Content -LiteralPath dist/release-notes.md -Value "`nWindows CTest receiver fixture commit $env:TEST_FIXTURE_COMMIT. Rebuilding the fixtures preserved the product EXE SHA-256."
           }
-          if ($env:NEARCAST_AUDIO_POLICY_RETRIED -eq 'true') {
-            Add-Content -LiteralPath dist/release-notes.md -Value "`nThe Windows audio policy test passed on its single retry. The first result is in the Actions diagnostics."
+          if ($env:NEARCAST_CTEST_RETRIED) {
+            Add-Content -LiteralPath dist/release-notes.md -Value "`n$env:NEARCAST_CTEST_RETRIED Windows CTest cases passed on their single retry. The first results are in the Actions diagnostics."
           }
           Copy-Item -LiteralPath resources/nearcast-app.ico -Destination dist/nearcast-app.ico
 

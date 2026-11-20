@@ -36,7 +36,9 @@ param(
     [int]$CloseTimeoutSeconds = 20,
 
     [ValidateRange(1, 30)]
-    [int]$PollSeconds = 1
+    [int]$PollSeconds = 1,
+
+    [string]$UpdateId = ""
 )
 
 # ReleaseFilter controls which Mosapi state/channel records are considered.
@@ -203,6 +205,7 @@ function New-BaseResult {
         reason = ""
         source = ""
         version = ""
+        updateId = ""
         msiPath = ""
         sha256Matched = $false
         downloadSkipped = $false
@@ -675,6 +678,7 @@ function Get-MosapiLatestPackage {
         [int]$ProductId,
         [string]$ProductSlug,
         [string]$Version = "",
+        [string]$UpdateId = "",
         [string]$ReleaseFilter = "all"
     )
 
@@ -691,9 +695,11 @@ function Get-MosapiLatestPackage {
     $updates = Get-MosapiUpdateList -UpdatesUri $updatesUri -Token $Token
     $matchingUpdates = @($updates | Where-Object {
         (Test-MosapiUpdateMatchesProduct -Update $_ -ProductId $ProductId -ProductSlug $ProductSlug) -and
-        (Test-MosapiUpdateMatchesReleaseFilter -Update $_ -Filter $ReleaseFilter)
+        (Test-MosapiUpdateMatchesReleaseFilter -Update $_ -Filter $ReleaseFilter) -and
+        (!$UpdateId -or (Find-ObjectStringValue -Object $_ -Names @("id", "_id", "uuid")) -ceq $UpdateId)
     })
     if ($matchingUpdates.Count -eq 0) {
+        if ($UpdateId) { throw "The selected Mosapi release is no longer available. Query versions again." }
         throw "Mosapi did not return updates matching product id $ProductId or slug $ProductSlug."
     }
 
@@ -741,7 +747,8 @@ function Get-MosapiLatestPackage {
         }
     }
 
-    $msiFile = @($fileInfos | Where-Object { $_.name -match '\.msi$' -and $_.name -notmatch '\.sha256$' } | Sort-Object -Property name | Select-Object -First 1)
+    $msiPattern = if ($UpdateId) { '^NearCast-.+-windows-x64\.msi$' } else { '\.msi$' }
+    $msiFile = @($fileInfos | Where-Object { $_.name -match $msiPattern } | Sort-Object -Property name | Select-Object -First 1)
     if ($msiFile.Count -eq 0) {
         throw "Latest Mosapi update does not contain an MSI in otaFiles."
     }
@@ -749,7 +756,8 @@ function Get-MosapiLatestPackage {
 
     $shaFile = @($fileInfos | Where-Object { $_.name -eq "$($msiFile.name).sha256" } | Select-Object -First 1)
     if ($shaFile.Count -eq 0) {
-        $shaFile = @($fileInfos | Where-Object { $_.name -match '\.msi\.sha256$' } | Sort-Object -Property name | Select-Object -First 1)
+        $shaPattern = $msiPattern.TrimEnd('$') + '\.sha256$'
+        $shaFile = @($fileInfos | Where-Object { $_.name -match $shaPattern } | Sort-Object -Property name | Select-Object -First 1)
     }
     if ($shaFile.Count -eq 0) {
         throw "Latest Mosapi update does not contain an MSI .sha256 in otaFiles."
@@ -844,11 +852,15 @@ function Resolve-LatestPackage {
         [int]$ProductId,
         [string]$ProductSlug,
         [string]$Version = "",
+        [string]$UpdateId = "",
         [string]$ReleaseFilter = "all"
     )
 
     if (-not [string]::IsNullOrWhiteSpace($Version) -and $RequestedSource -ne "Mosapi") {
         throw "-Version is only supported with -Source Mosapi."
+    }
+    if ($UpdateId -and !(Normalize-Version $Version)) {
+        throw "-UpdateId requires -Version."
     }
 
     if ($RequestedSource -eq "GitHub") {
@@ -856,7 +868,7 @@ function Resolve-LatestPackage {
     }
 
     if ($RequestedSource -eq "Mosapi") {
-        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug -Version $Version -ReleaseFilter $ReleaseFilter
+        return Get-MosapiLatestPackage -Endpoint $Endpoint -Token $Token -ProductId $ProductId -ProductSlug $ProductSlug -Version $Version -UpdateId $UpdateId -ReleaseFilter $ReleaseFilter
     }
 
     try {
@@ -1006,15 +1018,61 @@ function Get-DownloadedPackagePaths {
     }
 }
 
+function Save-SelectedPackageFiles {
+    param(
+        $Package,
+        [string]$Directory,
+        [hashtable]$Headers,
+        [switch]$Force
+    )
+
+    foreach ($name in $Package.msiName, $Package.sha256Name) {
+        if ($name -ne [IO.Path]::GetFileName($name) -or $name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+            throw "Mosapi returned an unsafe installer file name."
+        }
+    }
+    $paths = Get-DownloadedPackagePaths -Package $Package -Directory $Directory
+    $token = [guid]::NewGuid().ToString("N")
+    $msiTemp = Join-Path $Directory (".$token.msi.download")
+    $shaTemp = Join-Path $Directory (".$token.sha256.download")
+    $reuse = [IO.File]::Exists($paths.msiPath) -and !$Force
+    try {
+        # The same filename can belong to several release records. A cached
+        # MSI and its cached checksum alone do not identify the selected release.
+        Invoke-FileDownload -Uri $Package.sha256Url -OutFile $shaTemp -Headers $Headers
+        $expected = Read-ExpectedSha256 -Sha256Path $shaTemp
+        if ($reuse) {
+            Write-GuiProgressEvent -Type 'download-reused' -Data @{ path = $paths.msiPath }
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $paths.msiPath).Hash
+            if ($actual -ne $expected) {
+                throw "The existing MSI does not match the selected release. Select Replace mismatched downloads or use -ForceDownload."
+            }
+        } else {
+            Invoke-FileDownload -Uri $Package.msiUrl -OutFile $msiTemp -Headers $Headers -ReportProgress
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $msiTemp).Hash
+            if ($actual -ne $expected) { throw "Downloaded MSI SHA256 does not match the selected release." }
+            Move-Item -LiteralPath $msiTemp -Destination $paths.msiPath -Force
+        }
+        Move-Item -LiteralPath $shaTemp -Destination $paths.sha256Path -Force
+        return [ordered]@{msiPath=$paths.msiPath;sha256Path=$paths.sha256Path;downloadSkipped=$reuse}
+    } finally {
+        Remove-Item -LiteralPath $msiTemp,$shaTemp -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Save-PackageFiles {
     param(
         $Package,
         [string]$Directory,
         [hashtable]$Headers = @{},
-        [switch]$Force
+        [switch]$Force,
+        [switch]$MatchPublishedHash
     )
 
     New-Item -ItemType Directory -Force -Path $Directory | Out-Null
+    if ($MatchPublishedHash) {
+        return Save-SelectedPackageFiles -Package $Package -Directory $Directory -Headers $Headers -Force:$Force
+    }
     $paths = Get-DownloadedPackagePaths -Package $Package -Directory $Directory
     $msiExists = Test-Path -LiteralPath $paths.msiPath -PathType Leaf
     $shaExists = Test-Path -LiteralPath $paths.sha256Path -PathType Leaf
@@ -1653,6 +1711,7 @@ function Invoke-ElevatedSelf {
         ('$env:NEARCAST_LATEST_INSTALL_RESOLVED = {0}' -f (ConvertTo-PowerShellSingleQuotedString "1")),
         ('$env:NEARCAST_LATEST_SOURCE = {0}' -f (ConvertTo-PowerShellSingleQuotedString $Result.source)),
         ('$env:NEARCAST_LATEST_VERSION = {0}' -f (ConvertTo-PowerShellSingleQuotedString $Result.version)),
+        ('$env:NEARCAST_LATEST_UPDATE_ID = {0}' -f (ConvertTo-PowerShellSingleQuotedString $Result.updateId)),
         ('$env:NEARCAST_LATEST_MSI_PATH = {0}' -f (ConvertTo-PowerShellSingleQuotedString $MsiPath)),
         ('$env:NEARCAST_LATEST_SHA256_PATH = {0}' -f (ConvertTo-PowerShellSingleQuotedString $Sha256Path)),
         ('$env:NEARCAST_LATEST_LOG_PATH = {0}' -f (ConvertTo-PowerShellSingleQuotedString $LogPath)),
@@ -1856,6 +1915,7 @@ try {
 
         $result.source = [string]$env:NEARCAST_LATEST_SOURCE
         $result.version = $versionForFiles
+        $result.updateId = [string]$env:NEARCAST_LATEST_UPDATE_ID
         $result.msiPath = $msiPath
         $result.logPath = $logPath
         $result.resultPath = $resultPath
@@ -1881,13 +1941,14 @@ try {
             -ProductId $MosapiProductId `
             -ProductSlug $MosapiProductSlug `
             -Version $Version `
+            -UpdateId $UpdateId `
             -ReleaseFilter $ReleaseFilter
 
         Write-ProgressLine ("Latest NearCast version resolved: {0} ({1})" -f $package.version, $package.source)
         Write-ProgressLine "Download URL: $($package.msiUrl)"
 
         $downloadHeaders = @{}
-        $download = Save-PackageFiles -Package $package -Directory $resolvedDownloadDir -Headers $downloadHeaders -Force:$ForceDownload
+        $download = Save-PackageFiles -Package $package -Directory $resolvedDownloadDir -Headers $downloadHeaders -Force:$ForceDownload -MatchPublishedHash:([bool]$UpdateId)
         $msiPath = Resolve-FullPath $download.msiPath
         $sha256Path = Resolve-FullPath $download.sha256Path
         $versionForFiles = Normalize-Version $package.version
@@ -1907,6 +1968,7 @@ try {
 
         $result.source = [string]$package.source
         $result.version = $versionForFiles
+        $result.updateId = [string]$package.updateId
         $result.msiPath = $msiPath
         $result.logPath = $logPath
         $result.resultPath = $resultPath

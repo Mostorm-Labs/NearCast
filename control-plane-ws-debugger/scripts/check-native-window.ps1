@@ -1,7 +1,7 @@
 param([Parameter(Mandatory)][string]$Executable,[Parameter(Mandatory)][string]$EvidenceDirectory)
 $ErrorActionPreference='Stop'
 $Executable=[IO.Path]::GetFullPath($Executable)
-if([IO.Path]::GetFileName($Executable) -ne 'nearcast-control-plane-ws-debugger.exe'){throw 'Use an independent debugger build, never a receiver executable'}
+if([IO.Path]::GetFileName($Executable) -notin @('nearhub-cast-debugger.exe','NearHub Cast Debugger.exe')){throw 'Use a NearHub Cast Debugger executable'}
 $evidence=[IO.Path]::GetFullPath($EvidenceDirectory)
 New-Item -ItemType Directory -Path $evidence -Force|Out-Null
 Add-Type -TypeDefinition @'

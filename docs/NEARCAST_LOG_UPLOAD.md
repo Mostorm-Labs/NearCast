@@ -72,7 +72,6 @@ Upload-NearCastLogs.bat -DryRun -OutputZip .\nearcast-diagnostic.zip
 Upload-NearCastLogs.bat -NoProxy
 ```
 
-默认邮箱是 `developer@auditoryworks.tech`。独立的
-`tools/windows/NearCastFeedbackUploader.exe` 和 NearCast Tools Manager 的
-“上传日志和配置”按钮均调用同一 PowerShell 实现。独立上传工具的确认窗口
-会提示诊断包可能包含设备名称及运行信息。
+默认邮箱是 `developer@auditoryworks.tech`。在 **NearHub Cast Debugger → Diagnostics → Log bundle**
+可本地保存诊断 ZIP，或确认后上传到 Mosapi。两项操作调用
+同一 PowerShell 实现，诊断包可能包含设备名称、运行日志和保存的接收端配置。

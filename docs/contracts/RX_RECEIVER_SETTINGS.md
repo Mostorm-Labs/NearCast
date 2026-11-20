@@ -49,6 +49,11 @@ AirPlay。后续只传 `-r` 即可复用已保存的密码开关。旧 Launcher 
 并用 `cast.getControlOperation` 查看最终保存与应用结果。需要跨进程保存时传
 `persist:true`。临时改动传 `persist:false`。RX 界面的偏好修改请求保存。
 
+在 Debugger 的 **Receiver settings → Window** 中，勾选 **Save each change** 后，
+用 **Apply & save** 即时应用并保存顶栏和按钮设置。Debugger 记住该勾选状态。
+**Window on startup** 单独用 **Save for next launch** 保存，下次 RX 启动时读取。
+重新连接后由 RX 回报保存值，Debugger 只在按下保存按钮时发送写入请求。
+
 Windows 桌面控制台的 Receiver settings 可预览并确认重启同机 RX。控制台从本机
 WS 监听端口识别进程及安装目录，用同一版本的启动脚本重启并重新连接。保存的配置
 由 RX 在启动时读取，现有投屏会随此前进程结束。

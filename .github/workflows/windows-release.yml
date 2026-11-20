@@ -120,7 +120,7 @@ jobs:
             "mosapi-channel=alpha" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
 
-      - name: Resolve ControlPlane WS Debugger
+      - name: Resolve NearHub Cast Debugger
         id: resolve_debugger
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,12 +130,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           $currentTag = "${{ steps.release_identity.outputs.tag }}"
-          $defaultDebuggerExePath = "control-plane-ws-debugger\src-tauri\target\release\nearcast-control-plane-ws-debugger.exe"
+          $defaultDebuggerExePath = "control-plane-ws-debugger\src-tauri\target\release\nearhub-cast-debugger.exe"
           $shouldBuild = $true
           $debuggerExePath = $defaultDebuggerExePath
 
           if ($currentTag -notmatch '^v\d+\.\d+\.\d+\.\d+$') {
-            Write-Warning "Current ref '$currentTag' is not a simple vX.Y.Z tag; building ControlPlane debugger."
+            Write-Warning "Current ref '$currentTag' is not a simple vX.Y.Z tag; building NearHub Cast Debugger."
           } else {
             $currentVersion = [System.Version]::Parse($currentTag.TrimStart("v"))
             $previousTags = @(git tag --list "v*" |
@@ -170,7 +170,7 @@ jobs:
             }
 
             if ([string]::IsNullOrWhiteSpace($previousTag)) {
-              Write-Host "No previous release with a script-tools asset found; building ControlPlane debugger."
+              Write-Host "No previous release with a script-tools asset found; building NearHub Cast Debugger."
             } else {
               Write-Host "Previous reusable release tag: $previousTag"
               $debuggerInputs = @(
@@ -180,15 +180,26 @@ jobs:
                 "control-plane-ws-debugger/tsconfig.json",
                 "control-plane-ws-debugger/vite.config.ts",
                 "control-plane-ws-debugger/src",
-                "control-plane-ws-debugger/src-tauri"
+                "control-plane-ws-debugger/src-tauri",
+                "scripts/Check-NearCastGStreamer.ps1",
+                "scripts/Download-NearCastScriptTools.ps1",
+                "scripts/Install-LatestNearCast.ps1",
+                "scripts/Invoke-NearCastGStreamerMaintenance.ps1",
+                "scripts/Invoke-NearHubCastDebuggerTool.ps1",
+                "scripts/NearCast-InstallPrerequisites.psm1",
+                "scripts/NearCast-LaunchOptions.cs",
+                "scripts/NearCast-VersionedLaunch.cs",
+                "scripts/Restart-NearCastFromConsole.ps1",
+                "scripts/Stop-NearCast.ps1",
+                "scripts/Upload-NearCastLogs.ps1"
               )
               $changedInputs = @(git diff --name-only "$previousTag..HEAD" -- @debuggerInputs)
 
               if ($changedInputs.Count -gt 0) {
-                Write-Host "ControlPlane debugger inputs changed since $previousTag; building current debugger."
+                Write-Host "NearHub Cast Debugger inputs changed since $previousTag; building current debugger."
                 $changedInputs | ForEach-Object { Write-Host "  $_" }
               } else {
-                Write-Host "ControlPlane debugger inputs are unchanged since $previousTag; trying to reuse previous release exe."
+                Write-Host "NearHub Cast Debugger inputs are unchanged since $previousTag; trying to reuse previous release exe."
                 try {
                   $assetName = $previousAssetName
                   $downloadRoot = "dist\previous-script-tools-download"
@@ -219,19 +230,19 @@ jobs:
                   }
 
                   Expand-Archive -LiteralPath $assetPath -DestinationPath $inspectRoot -Force
-                  $sourceExe = Join-Path $inspectRoot "NearCast ControlPlane WS Debugger.exe"
+                  $sourceExe = Join-Path $inspectRoot "NearHub Cast Debugger.exe"
                   if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
-                    throw "Previous script-tools zip did not contain NearCast ControlPlane WS Debugger.exe"
+                    throw "Previous script-tools zip did not contain NearHub Cast Debugger.exe"
                   }
 
                   $reusedExePath = "dist\reused-control-plane-debugger.exe"
                   Copy-Item -LiteralPath $sourceExe -Destination $reusedExePath -Force
                   $debuggerExePath = (Resolve-Path -LiteralPath $reusedExePath).Path
                   $shouldBuild = $false
-                  Write-Host "Reusing ControlPlane debugger exe from ${previousTag}: $debuggerExePath"
+                  Write-Host "Reusing NearHub Cast Debugger exe from ${previousTag}: $debuggerExePath"
                 } catch {
-                  Write-Warning "Failed to reuse previous ControlPlane debugger exe: $($_.Exception.Message)"
-                  Write-Warning "Falling back to building ControlPlane debugger."
+                  Write-Warning "Failed to reuse previous NearHub Cast Debugger exe: $($_.Exception.Message)"
+                  Write-Warning "Falling back to building NearHub Cast Debugger."
                   $shouldBuild = $true
                   $debuggerExePath = $defaultDebuggerExePath
                   $global:LASTEXITCODE = 0
@@ -242,8 +253,8 @@ jobs:
 
           "should-build=$($shouldBuild.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "debugger-exe-path=$debuggerExePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          Write-Host "ControlPlane debugger should-build=$($shouldBuild.ToString().ToLowerInvariant())"
-          Write-Host "ControlPlane debugger exe path=$debuggerExePath"
+          Write-Host "NearHub Cast Debugger should-build=$($shouldBuild.ToString().ToLowerInvariant())"
+          Write-Host "NearHub Cast Debugger exe path=$debuggerExePath"
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -256,7 +267,7 @@ jobs:
         if: steps.resolve_debugger.outputs.should-build == 'true'
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache ControlPlane debugger build
+      - name: Cache NearHub Cast Debugger build
         if: steps.resolve_debugger.outputs.should-build == 'true'
         uses: actions/cache@v4
         with:
@@ -381,15 +392,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Native build failed" }
           cmake --build build --config Release --target nearcast_script_tools_axtpctl --parallel
           if ($LASTEXITCODE -ne 0) { throw "axtpctl build failed" }
-          .\scripts\Build-NearCastFeedbackUploader.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe"
-          .\scripts\Build-NearCastScriptToolsDownloader.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe"
           .\tools\windows\na20-nt10-tail-tool\work\Build-NA20-NT10-Tail-Tool.ps1 `
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
             -AxtpctlPath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe"
-          .\scripts\Build-NearCastGStreamerDiagnostics.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe"
           .\scripts\Build-NearCastMdnsDiagnostics.ps1 `
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
 
@@ -407,29 +412,7 @@ jobs:
       - name: Test
         run: |
           $ErrorActionPreference = "Stop"
-          $toolsManagerTest = Start-Process `
-            -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" `
-            -ArgumentList "--self-test-installed-version" `
-            -WindowStyle Hidden `
-            -Wait `
-            -PassThru
-          if ($toolsManagerTest.ExitCode -ne 0) {
-            throw "NearCast Tools Manager self-test failed with exit code $($toolsManagerTest.ExitCode)."
-          }
           ./scripts/Test-NearCastLaunchProfiles.ps1 -Executable build/Release/nearcast.exe
-          foreach ($check in @('--self-test-launch-options','--self-test-run-args','--self-test-run-environment','--self-test-ui')) {
-            $result = Start-Process -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
-            if ($result.ExitCode -ne 0) { throw "Tools Manager $check failed" }
-          }
-          $feedbackUploaderTest = Start-Process `
-            -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
-            -ArgumentList "--self-test" `
-            -WindowStyle Hidden `
-            -Wait `
-            -PassThru
-          if ($feedbackUploaderTest.ExitCode -ne 0) {
-            throw "NearCast feedback uploader self-test failed with exit code $($feedbackUploaderTest.ExitCode)."
-          }
           ctest --test-dir build -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "CTest failed" }
 
@@ -441,6 +424,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
           npm run test
           if ($LASTEXITCODE -ne 0) { throw "Debugger unit checks failed" }
+          npm run test:workspaces
+          if ($LASTEXITCODE -ne 0) { throw "Debugger workspace checks failed" }
           npm run test:browser
           if ($LASTEXITCODE -ne 0) { throw "Debugger browser checks failed" }
           $env:NEARCAST_ISOLATED_EXE = (Resolve-Path ../build/Release/nearcast.exe).Path
@@ -480,10 +465,7 @@ jobs:
             -PackageName "NearCast-${{ steps.release_identity.outputs.tag }}-script-tools" `
             -ControlPlaneDebuggerExePath "${{ steps.resolve_debugger.outputs.debugger-exe-path }}" `
             -AxtpctlExePath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe" `
-            -FeedbackUploaderExePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
-            -ToolsManagerExePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" `
             -PairingToolExePath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
-            -GStreamerDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe" `
             -MdnsDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
           .\dist\NearCast-${{ steps.release_identity.outputs.tag }}-windows-x64\nearcast.exe --version
 
@@ -536,7 +518,7 @@ jobs:
             "Upload-NearCastLogs.ps1",
             "axtpctl.exe",
             "NearCastFeedbackUploader.exe",
-            "NearCastToolsManager.exe",
+            "NearHub Cast Debugger.exe",
             "NA20-NT10-Tail-Tool.exe",
             "NearCastMdnsDiagnostics.exe"
           )) {
@@ -549,61 +531,6 @@ jobs:
             throw "Script tools zip is missing: $toolsZip"
           }
           .\scripts\Test-NearCastLaunchPackage.ps1 -PackageRoot $packageRoot -ToolsArchive $toolsZip
-          $toolsInspectRoot = "dist\script-tools-inspect"
-          if (Test-Path -LiteralPath $toolsInspectRoot) {
-            Remove-Item -LiteralPath $toolsInspectRoot -Recurse -Force
-          }
-          Expand-Archive -LiteralPath $toolsZip -DestinationPath $toolsInspectRoot -Force
-          $toolsDirectories = @(Get-ChildItem -LiteralPath $toolsInspectRoot -Directory)
-          if ($toolsDirectories.Count -ne 0) {
-            throw "Script tools zip should be flat, but directory was found: $($toolsDirectories[0].Name)"
-          }
-          foreach ($toolFile in @(
-            "Install-NearCast.bat",
-            "Install-NearCast.ps1",
-            "Install-NearCastMsi.ps1",
-            "Install-LatestNearCast.ps1",
-            "NearCast-InstallPrerequisites.psm1",
-            "Run-NearCast.bat",
-            "Run-NearCast.ps1",
-            "nearcast-launch-contract.json",
-            "nearcast-launch-package.json",
-            "STARTUP_CONTRACT.md",
-            "Run-nearcast-Diagnostics.ps1",
-            "Stop-NearCast.bat",
-            "Stop-NearCast.ps1",
-            "Restart-NearCast.bat",
-            "Restart-NearCast.ps1",
-            "Upload-NearCastLogs.bat",
-            "Upload-NearCastLogs.ps1",
-            "Test-NearCastScriptTools.ps1",
-            "Test-NearCastInstallPrerequisites.ps1",
-            "Test-NearCastLogUpload.ps1",
-            "axtpctl.exe",
-            "NearCastFeedbackUploader.exe",
-            "NearCastToolsManager.exe",
-            "NA20-NT10-Tail-Tool.exe",
-            "NearCast-GStreamer-Diagnostics.exe",
-            "NearCastMdnsDiagnostics.exe",
-            "NearCast ControlPlane WS Debugger.exe",
-            "README.txt",
-            "Install-NearCast-USAGE.md",
-            "InstallRun-NearCast-USAGE.md",
-            "Run-NearCast-USAGE.md",
-            "Stop-NearCast-USAGE.md",
-            "Restart-NearCast-USAGE.md",
-            "Upload-NearCastLogs-USAGE.md",
-            "Axtpctl-USAGE.md",
-            "NearCastToolsManager-USAGE.md",
-            "NA20-NT10-Tail-Tool-USAGE.md",
-            "NearCast-GStreamer-Diagnostics-USAGE.md",
-            "NearCastMdnsDiagnostics-USAGE.md",
-            "ControlPlane-Ws-Debugger-USAGE.md"
-          )) {
-            if (-not (Test-Path -LiteralPath (Join-Path $toolsInspectRoot $toolFile) -PathType Leaf)) {
-              throw "Script tools file is missing from tools zip: $toolFile"
-            }
-          }
           foreach ($removedDoc in @("docs\thread-compression.md", "docs\UXPLAY_INTEGRATION.md")) {
             if (Test-Path -LiteralPath (Join-Path $packageRoot $removedDoc)) {
               throw "Removed development doc was packaged: $removedDoc"

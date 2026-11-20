@@ -32,6 +32,9 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = "Version")]
     [string]$Version,
 
+    [Parameter(ParameterSetName = "Version")]
+    [string]$UpdateId = "",
+
     [string]$DownloadDir = (Get-Location).ProviderPath,
 
     # Mosapi's version sort is lexical (for example, v0.1.101 can be placed
@@ -618,8 +621,11 @@ if ($available.Count -eq 0) {
 
 if ($PSCmdlet.ParameterSetName -eq "Version") {
     $requestedVersion = Normalize-Version $Version
-    $selected = @($available | Where-Object { $_.version -eq $requestedVersion } | Select-Object -First 1)
+    $selected = @($available | Where-Object {
+        $_.version -eq $requestedVersion -and (!$UpdateId -or $_.updateId -ceq $UpdateId)
+    } | Select-Object -First 1)
     if ($selected.Count -eq 0) {
+        if ($UpdateId) { throw "The selected Mosapi release is no longer available. Query versions again." }
         throw "Mosapi did not return script-tools for NearCast $requestedVersion. Run -List to see available versions."
     }
     $selected = $selected[0]

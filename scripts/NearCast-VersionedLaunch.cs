@@ -9,7 +9,7 @@ using System.Web.Script.Serialization;
 
 namespace NearCast.Tools
 {
-    internal sealed class LaunchBundle
+    public sealed class LaunchBundle
     {
         public string Root;
         public string Version;
@@ -18,9 +18,9 @@ namespace NearCast.Tools
     }
 
     // Selects files, not receiver policy. Never probes an old EXE with a new switch.
-    internal static class VersionedLaunch
+    public static class VersionedLaunch
     {
-        internal static string NormalizeVersion(string version)
+        public static string NormalizeVersion(string version)
         {
             string value = (version ?? String.Empty).Trim();
             if (value.StartsWith("v", StringComparison.OrdinalIgnoreCase)) value = value.Substring(1);
@@ -37,7 +37,7 @@ namespace NearCast.Tools
             using (SHA256 hash = SHA256.Create()) using (Stream stream = File.OpenRead(path))
                 return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
         }
-        internal static string InstalledVersionFromReceipt(string root, string executable)
+        public static string InstalledVersionFromReceipt(string root, string executable)
         {
             string path = Path.Combine(root, "nearcast-launch-package.json");
             if (!File.Exists(path)) return null;
@@ -51,7 +51,7 @@ namespace NearCast.Tools
             NormalizeVersion(Convert.ToString(version));
             return Convert.ToString(version);
         }
-        internal static void ValidateReceipt(string root, string version, string executable)
+        public static void ValidateReceipt(string root, string version, string executable)
         {
             Dictionary<string, object> receipt = Json(Path.Combine(root, "nearcast-launch-package.json"));
             if (Convert.ToInt32(receipt["schemaVersion"]) != 1 || NormalizeVersion(Convert.ToString(receipt["packageVersion"])) != NormalizeVersion(version))
@@ -68,7 +68,7 @@ namespace NearCast.Tools
             if (executable != null && receipt.TryGetValue("executableSha256", out expected) && Hash(executable) != Convert.ToString(expected).ToLowerInvariant())
                 throw new InvalidOperationException("接收端 EXE 与启动包不匹配，未启动。");
         }
-        internal static LaunchBundle Resolve(string installRoot, string version, string executable, string cacheRoot, Func<string, string, string> fetchVerifiedZip)
+        public static LaunchBundle Resolve(string installRoot, string version, string executable, string cacheRoot, Func<string, string, string> fetchVerifiedZip)
         {
             version = NormalizeVersion(version);
             if (File.Exists(Path.Combine(installRoot, "nearcast-launch-package.json"))) {
@@ -158,7 +158,7 @@ namespace NearCast.Tools
             if (runners.Length != 1) throw new InvalidOperationException("配套工具必须恰好包含一个 Run-NearCast.bat。");
             return Path.GetDirectoryName(runners[0]);
         }
-        internal static string[] AdaptHistorical(string[] requested, out string warning)
+        public static string[] AdaptHistorical(string[] requested, out string warning)
         {
             List<string> accepted = new List<string>(), ignored = new List<string>();
             for (int i = 0; i < requested.Length; i++) {
@@ -176,7 +176,7 @@ namespace NearCast.Tools
             warning = "Historical tools: activation/defaults are unverified. Not applied: " + String.Join(", ", ignored.ToArray()) + ".";
             return accepted.ToArray();
         }
-        internal static bool SelfTest()
+        public static bool SelfTest()
         {
             string warning; string[] adapted = AdaptHistorical(new [] { "--profile", "unified", "--capacity", "4", "--airplay-password", "--airplay-name", "会议 & Room", "--control-lan" }, out warning);
             if (Array.IndexOf(adapted, "--capacity") >= 0 || Array.IndexOf(adapted, "会议 & Room") < 0 || Array.IndexOf(adapted, "--airplay-password") < 0 || !warning.Contains("--capacity")) return false;

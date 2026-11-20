@@ -17,7 +17,17 @@ if(!page){console.error('Owned WebView has no app page');process.exit(1);}
 const errors=[];page.on('pageerror',e=>errors.push(e.message));
 try{
  await page.waitForFunction(()=>document.querySelector('[data-workspace="protocol"]'),{},{timeout:20000});
+ assert.equal(await page.title(),'NearHub Cast Debugger');
+ await page.waitForFunction(()=>document.querySelector('.window-brand img')?.naturalWidth>0);
  assert.equal(await page.locator('#statusText').innerText(),'Disconnected','owned debugger never auto-connects to a real receiver');
+ await page.locator('[data-workspace="tools"]').evaluate(e=>e.click());
+ await page.waitForFunction(()=>document.querySelector('#toolsWorkspace [data-tools-status]')?.textContent==='Local receiver status refreshed.',{},{timeout:20000});
+ assert.equal(await page.locator('[data-tool-action="queryVersions"]').isEnabled(),true,'actual Windows tool backend is available without a WS connection');
+ assert.equal(await page.getByRole('table',{name:'Available versions'}).isVisible(),true);
+ await page.locator('[data-workspace="diagnostics"]').evaluate(e=>e.click());
+ assert.equal(await page.getByRole('heading',{name:'GStreamer',exact:true}).isVisible(),true);
+ assert.equal(await page.getByRole('heading',{name:'Log bundle',exact:true}).isVisible(),true);
+ assert.equal(await page.getByRole('button',{name:'Save diagnostic ZIP',exact:true}).isEnabled(),true);
  await page.locator('[data-workspace="protocol"]').evaluate(e=>e.click());
  assert.equal(await page.locator('#protocolWorkspace').getAttribute('hidden'),null);
  await page.locator('[data-editor="raw"]').evaluate(e=>e.click());
@@ -25,7 +35,7 @@ try{
  await page.locator('[data-editor="request"]').evaluate(e=>e.click());
  assert.equal(await page.locator('#rawInput').inputValue(),'{"op":99,"d":{"owned":true}}');
  assert.deepEqual(errors,[]);
- const result={result:'passed',actualNativeWebView:true,compiledWorkspaceLoaded:true,independentRawDraft:true,autoConnected:false,desktopCapture:false};
+ const result={result:'passed',actualNativeWebView:true,compiledWorkspaceLoaded:true,localToolsIpc:true,diagnosticsWorkspace:true,independentRawDraft:true,autoConnected:false,desktopCapture:false};
  writeFileSync(path.join(process.argv[3],'native-webview.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
  // End only this CDP client. Native Close is independently tested by its owner.
  process.exit(0);

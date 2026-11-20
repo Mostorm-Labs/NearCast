@@ -4,6 +4,7 @@ import { ControlConsole } from "./control-console";
 import { CastCodes, redactCredentials } from "./cast-codes";
 import { rememberedEndpoint } from "./control-console-model";
 import { workspaceMarkup, selectTab, wireTabNavigation } from "./workspace-shell";
+import { ToolsWorkspace } from "./tools-workspace";
 import { UnifiedDebugState, WebCastBackendDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
 import {
   Activity,
@@ -458,6 +459,14 @@ const queryOperationButton = requireElement<HTMLButtonElement>("queryOperationBu
 const unifiedStatus = requireElement<HTMLElement>("unifiedStatus");
 const unifiedStateView = requireElement<HTMLElement>("unifiedStateView");
 const operatorConsole = new ControlConsole(requireElement<HTMLElement>("operatorConsole"), iconMarkup);
+const toolsWorkspace = new ToolsWorkspace(
+  requireElement<HTMLElement>("toolsWorkspace"),
+  requireElement<HTMLElement>("diagnosticsWorkspace"),
+  () => {
+    showWorkspace("receiver");
+    requireElement<HTMLButtonElement>("receiver-settings-tab").click();
+  },
+);
 try {
   const saved = rememberedEndpoint(localStorage.getItem("nearcast.receiverEndpoint") ?? "");
   if (saved) { endpointInput.value = saved; requireElement<HTMLDataListElement>("recentEndpoints").append(new Option(saved, saved)); }
@@ -503,6 +512,7 @@ renderUnified();
 
 function showWorkspace(value: string): void {
   selectTab(document, "[data-workspace]", "[data-workspace-panel]", "workspace", value);
+  toolsWorkspace.activate(value);
 }
 function showEditor(value: string): void {
   currentEditor = value;
@@ -520,7 +530,8 @@ function wireWorkspaceNavigation(): void {
   wireTabNavigation(document, "[data-editor]", "editor", showEditor);
   document.querySelectorAll<HTMLButtonElement>("[data-inspector]").forEach(button => button.addEventListener("click", () => showInspector(button.dataset.inspector!)));
   document.addEventListener("keydown", event => {
-    if (event.ctrlKey && ["1", "2"].includes(event.key)) { event.preventDefault(); showWorkspace(event.key === "1" ? "receiver" : "protocol"); }
+    const workspace = ["receiver", "protocol", "tools", "diagnostics"][Number(event.key) - 1];
+    if (event.ctrlKey && workspace) { event.preventDefault(); showWorkspace(workspace); }
     if (event.key === "Escape") requireElement<HTMLDetailsElement>("connectionOptions").open = false;
   });
 }

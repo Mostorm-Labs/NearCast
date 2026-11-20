@@ -81,6 +81,7 @@ pub async fn restart_receiver(
 ) -> Result<RestartResult, String> {
     validate_endpoint(&address, port)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _operation = crate::local_tools::lock_operation()?;
         run(serde_json::json!({"action":"restart","address":address,"port":port,"expected":expected}))
     })
     .await

@@ -412,6 +412,10 @@ jobs:
       - name: Test
         run: |
           $ErrorActionPreference = "Stop"
+          if ('${{ inputs.self_hosted }}' -eq 'true') {
+            $opensslBin = (Resolve-Path third_party/prebuilt/airplay/vcpkg/installed/x64-windows/bin).Path
+            $env:PATH = "$opensslBin;$env:PATH"
+          }
           $toolsManagerTest = Start-Process `
             -FilePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastToolsManager.exe" `
             -ArgumentList "--self-test-installed-version" `

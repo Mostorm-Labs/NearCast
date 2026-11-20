@@ -95,6 +95,88 @@ void CheckReceiverSettingsPersistence(){
     host.Stop();
 }
 
+void CheckControlEndpointPreferences(){
+    const auto path=std::filesystem::temp_directory_path()/("nearcast-control-endpoint-"+control::NewControlUuid())/"receiver-settings.json";
+    casting::UnifiedCastHost host;
+    const auto start=[&](std::optional<std::uint16_t> port,std::optional<std::string> bind){
+        casting::UnifiedCastHostOptions options;
+        options.controls=false;options.syntheticOutput=true;
+        options.startupOverrides={{"enabledProtocols",Json::array()}};
+        options.settingsStore=control::OpenPresentationSettingsStore(path);
+        if(port)options.controlPort=*port;
+        if(bind)options.controlBindAddress=*bind;
+        std::string error;
+        require(host.Start(std::move(options),error),("isolated endpoint startup: "+error).c_str());
+    };
+    start(0,std::nullopt);
+    const auto activePort=host.ControlPort();
+    control::ControlPlane temporaryListener;
+    require(SUCCEEDED(temporaryListener.Start(0,"127.0.0.1",{})),"reserve a distinct loopback port");
+    const auto savedPort=temporaryListener.LocalPort();
+    require(savedPort && savedPort!=activePort,"valid next endpoint port");
+    temporaryListener.Stop();
+    const auto get=[](Rpc& rpc){
+        auto state=rpc.Success("cast.getReceiverSettings",Json::object());
+        require(axent::control::validate_payload("cast.getReceiverSettings",axent::control::PayloadRole::Response,state),
+            "live endpoint settings match the generated AXTP response schema");
+        return state;
+    };
+    const auto write=[&](Rpc& rpc,Json patch,bool persist){
+        const auto state=get(rpc);
+        return rpc.Call("cast.setReceiverSettings",{{"runtimeInstanceId",state.at("runtimeInstanceId")},
+            {"expectedStoreRevision",state.at("storeRevision")},{"patch",std::move(patch)},{"persist",persist}});
+    };
+    {
+        Rpc rpc(host);
+        const auto before=get(rpc);
+        require(before.at("configured").value("controlPort",0)==7020 &&
+            before.at("configured").value("controlListenOnLan",true)==false &&
+            before.at("applied").value("controlPort",0)==activePort &&
+            !before.at("persistedOverrides").contains("controlPort"),"report the default separately from the active and persisted port");
+        const auto savedDefault=write(rpc,{{"controlPort",7020}},true);
+        require(savedDefault.at("status").at("ok").get<bool>() &&
+            savedDefault.at("result").at("settings").at("persistedOverrides").at("controlPort")==7020,
+            "explicitly saving the default port persists it");
+        for(const auto& invalid:std::vector<Json>{0,65536,"7020",12.5,true})
+            require(!write(rpc,{{"controlPort",invalid}},true)["status"]["ok"].get<bool>(),"reject invalid persisted port");
+        require(!write(rpc,{{"controlListenOnLan","true"}},true)["status"]["ok"].get<bool>() &&
+            !write(rpc,{{"controlPort",savedPort}},false)["status"]["ok"].get<bool>(),
+            "network preferences require typed values and explicit persistence");
+        for(const auto& patch:{Json{{"controlPort",savedPort}},Json{{"controlListenOnLan",true}}}) {
+            const auto saved=write(rpc,patch,true);
+            require(saved.at("status").at("ok").get<bool>() &&
+                axent::control::validate_payload("cast.setReceiverSettings",axent::control::PayloadRole::Response,saved.at("result")),
+                "saved endpoint result matches the generated AXTP write schema");
+        }
+        const auto staged=get(rpc);
+        require(staged.at("configured").at("controlPort")==savedPort &&
+            staged.at("configured").at("controlListenOnLan")==true &&
+            staged.at("applied").at("controlPort")==activePort && staged.at("applied").at("controlListenOnLan")==false &&
+            staged.at("pendingRestart")==Json::array({"controlPort","controlListenOnLan"}),
+            "persisted endpoint changes leave the current listener intact until restart");
+    }
+    host.Stop();start(std::nullopt,std::nullopt);
+    {
+        Rpc rpc(host);
+        const auto state=get(rpc);
+        require(host.ControlPort()==savedPort && state.at("applied").at("controlListenOnLan")==true &&
+            state.at("pendingRestart").empty(),"the restarted host uses the saved port and LAN setting");
+        require(state.at("supportsPersistence")==false &&
+            write(rpc,{{"controlListenOnLan",false}},true)["status"]["ok"]==false,
+            "LAN listening does not grant persistent writes to an unauthenticated endpoint");
+    }
+    host.Stop();start(std::nullopt,std::string("127.0.0.1"));
+    {
+        Rpc rpc(host);
+        const auto state=get(rpc);
+        require(state.at("supportsPersistence")==true && state.at("configured").at("controlListenOnLan")==true &&
+            state.at("applied").at("controlListenOnLan")==false &&
+            write(rpc,{{"controlListenOnLan",false}},true)["status"]["ok"]==true,
+            "one-time loopback override allows editing without overwriting saved startup preferences");
+    }
+    host.Stop();
+}
+
 // Catches settings present in the UI but absent from WS, owner application,
 // or the live capability. The debug UI is disabled throughout this check.
 void CheckReceiverSettingsWs(){
@@ -134,5 +216,6 @@ void CheckReceiverSettingsWs(){
     require(!host.Runtime()->Snapshot().presentationSelected,"rejected layout leaves Grid Mode applied");
     host.Stop();
     CheckReceiverSettingsPersistence();
-    std::cout<<"Receiver settings over real WS: live layout, saved startup, restart and restore passed\n";
+    CheckControlEndpointPreferences();
+    std::cout<<"Receiver settings over real WS: live layout, saved endpoint, restart and restore passed\n";
 }

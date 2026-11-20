@@ -694,9 +694,6 @@ $launchRevision = Get-GitValue -RepoRoot $repoRoot -Arguments @("rev-parse", "HE
 
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Check-NearCastGStreamer.ps1") -Destination (Join-Path $packageDir "Check-NearCastGStreamer.ps1")
 Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\Check-NearCastGStreamer.bat") -Destination (Join-Path $packageDir "Check-NearCastGStreamer.bat")
-Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\NearCast-GStreamer-Diagnostics.ps1") -Destination (Join-Path $packageDir "NearCast-GStreamer-Diagnostics.ps1")
-Copy-FileIfExists -Source (Join-Path $repoRoot "scripts\NearCast-GStreamer-Diagnostics.bat") -Destination (Join-Path $packageDir "NearCast-GStreamer-Diagnostics.bat")
-Copy-FileIfExists -Source (Join-Path $repoRoot "tools\windows\NearCast-GStreamer-Diagnostics.exe") -Destination (Join-Path $packageDir "NearCast-GStreamer-Diagnostics.exe")
 Copy-FileIfExists -Source (Join-Path $repoRoot "docs\RELEASE_OPT_IN_OPTIONS.md") -Destination (Join-Path $packageDir "OPT_IN_OPTIONS.md")
 if ($IncludeNotices) {
     foreach ($file in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
@@ -1046,8 +1043,6 @@ NearCast Windows x64 package
 Run:
   nearcast.exe --log
   Check-NearCastGStreamer.bat
-  NearCast-GStreamer-Diagnostics.bat
-  NearCast-GStreamer-Diagnostics.exe
   powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.ps1 --log --airplay-debug
 
 AirPlay runtime dependencies are bundled under runtime\ and are added by

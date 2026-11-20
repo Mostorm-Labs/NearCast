@@ -1,11 +1,11 @@
-# NearCast ControlPlane debugger
+# NearHub Cast Debugger
 
 Windows Tauri debugger and browser frontend for AXTP WebSocket JSON. This is
 the AXTP hello/identify/request/event profile, not JSON-RPC 2.0.
 
-## Two workspaces, one connection
+## Workspaces
 
-The fixed header contains **Receiver** and **Protocol Lab**. One compact row
+The fixed header contains **Receiver**, **Protocol Lab**, **Tools**, and **Diagnostics**. One compact row
 holds Endpoint, Connect, Disconnect and Options. Enter in Endpoint connects.
 Options exposes event masks and Identify seed; they take effect on the next
 connection. Only the plain endpoint is remembered, without credentials/query
@@ -13,7 +13,29 @@ parameters/fragments. Reconnection is explicit and never replays writes.
 
 The desktop application uses the native Windows title bar, resize borders and
 minimize/maximize/close buttons. Scrolling the page cannot hide window controls.
-Workspace tabs support arrow keys and Home/End; Ctrl+1/Ctrl+2 switch workspaces.
+Workspace tabs support arrow keys, Home/End and Ctrl+1 through Ctrl+4.
+
+### Tools
+
+- **Local receiver** shows the installed version and the version, PID, and path
+  of each running receiver. Start uses
+  the version-matched launch files. Current receivers read saved preferences
+  from RX. Launch options include compatible presets for older receivers and
+  a one-time WS endpoint override for current receivers.
+- **Versions & installation** queries Mosapi by channel and shows each release's
+  state, publish date, package and SHA256 availability, and local status. Select
+  a row to inspect the release and use that exact record for download or install.
+  A local file's presence and a successful hash check are shown separately.
+
+### Diagnostics
+
+- **GStreamer** checks plugin registration, H.264, H.265, and D3D11. Repair backs
+  up the registry cache before clearing it.
+- **Log bundle** saves a local diagnostic ZIP or submits feedback after
+  confirmation. The ZIP includes saved receiver preferences when available.
+
+Tools and Diagnostics run locally in the Windows desktop application without
+requiring a WS connection.
 
 ### Receiver
 
@@ -27,6 +49,12 @@ Workspace tabs support arrow keys and Home/End; Ctrl+1/Ctrl+2 switch workspaces.
   double-click Grid/Focus preferences. Entire withdrawal returns to Grid.
 - On receivers that own their settings, save capacity and enabled protocols for
   the next launch. Older receivers offer a startup command preview.
+- **Receiver settings → Next startup → Control endpoint** saves the WS port
+  and LAN listening preference. Restart from the desktop debugger to reconnect
+  at the new port. When LAN listening is on, **Restart with local control**
+  enables local editing for one run. With older receivers the panel shows the
+  defaults and explains why saving is unavailable. **Protocol Lab → Receiver
+  startup** has the matching read and save templates.
 - Inspect AirPlay name, discovery and authentication and WebCast cloud and local state.
   The local control connection can save the AirPlay name and the random-password
   policy for the next launch. Use the pairing section for current codes.
@@ -40,7 +68,9 @@ Workspace tabs support arrow keys and Home/End; Ctrl+1/Ctrl+2 switch workspaces.
   **重新读取反控设置** for an explicit retry. A failed source-policy query is not
   treated as proof that the shared source is unsupported.
 - The settings panel shows configured, applied, startup and saved values.
-  Save each change keeps live edits. Restore defaults and Restore backup update
+  **Save each change** remembers your choice across debugger launches. With it
+  selected, **Apply & save** writes live edits to RX. **Save for next launch**
+  saves startup settings, including the window mode. Restore defaults and Restore backup update
   the saved preferences for the next launch. Persistent writes use the local
   control connection.
 
@@ -106,7 +136,7 @@ After building on Windows, check the actual isolated desktop WebView, work-area
 sizing and native minimize/maximize/restore/close (no desktop capture):
 
 ```powershell
-pwsh -NoProfile -File scripts/check-native-window.ps1 -Executable C:\path\to\nearcast-control-plane-ws-debugger.exe -EvidenceDirectory C:\temp\debugger-evidence
+pwsh -NoProfile -File scripts/check-native-window.ps1 -Executable C:\path\to\nearhub-cast-debugger.exe -EvidenceDirectory C:\temp\debugger-evidence
 ```
 
 The driver creates its own debugger process, private WebView profile and temporary

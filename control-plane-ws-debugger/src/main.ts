@@ -4,6 +4,7 @@ import { ControlConsole } from "./control-console";
 import { CastCodes, redactCredentials } from "./cast-codes";
 import { rememberedEndpoint } from "./control-console-model";
 import { workspaceMarkup, selectTab, wireTabNavigation } from "./workspace-shell";
+import { ToolsWorkspace } from "./tools-workspace";
 import { UnifiedDebugState, WebCastBackendDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
 import {
   Activity,
@@ -207,6 +208,19 @@ export const requestTemplates: RequestTemplate[] = [
     method: "cast.setPresentationSettings", title: "Set startup profile", group: "Unified settings",
     description: "Configure the next-start profile. No automatic restart or exit.", icon: "appWindow",
     params: { controlVersion: 1, persist: false, patch: { profileHint: "unified" } }
+  },
+  {
+    method: "cast.getReceiverSettings", title: "Read WS endpoint settings", group: "Receiver startup", icon: "plug",
+    description: "Read the active and next-launch WebSocket port and listening scope.", params: {}
+  },
+  {
+    method: "cast.setReceiverSettings", title: "Set WS debugger port", group: "Receiver startup", icon: "plug",
+    description: "Save the WebSocket port for the next receiver launch.", params: { persist: true, patch: { controlPort: 7020 } }
+  },
+  {
+    method: "cast.setReceiverSettings", title: "Set LAN listening", group: "Receiver startup", icon: "wifi",
+    description: "Save whether the control WebSocket listens on the local network at the next launch.",
+    params: { persist: true, patch: { controlListenOnLan: false } }
   },
   {
     method: "cast.getStatus",
@@ -458,6 +472,15 @@ const queryOperationButton = requireElement<HTMLButtonElement>("queryOperationBu
 const unifiedStatus = requireElement<HTMLElement>("unifiedStatus");
 const unifiedStateView = requireElement<HTMLElement>("unifiedStateView");
 const operatorConsole = new ControlConsole(requireElement<HTMLElement>("operatorConsole"), iconMarkup);
+const toolsWorkspace = new ToolsWorkspace(
+  requireElement<HTMLElement>("toolsWorkspace"),
+  requireElement<HTMLElement>("diagnosticsWorkspace"),
+  () => {
+    showWorkspace("receiver");
+    requireElement<HTMLButtonElement>("receiver-settings-tab").click();
+    document.querySelector<HTMLButtonElement>('[data-group="Next startup"]')?.click();
+  },
+);
 try {
   const saved = rememberedEndpoint(localStorage.getItem("nearcast.receiverEndpoint") ?? "");
   if (saved) { endpointInput.value = saved; requireElement<HTMLDataListElement>("recentEndpoints").append(new Option(saved, saved)); }
@@ -503,6 +526,7 @@ renderUnified();
 
 function showWorkspace(value: string): void {
   selectTab(document, "[data-workspace]", "[data-workspace-panel]", "workspace", value);
+  toolsWorkspace.activate(value);
 }
 function showEditor(value: string): void {
   currentEditor = value;
@@ -520,7 +544,8 @@ function wireWorkspaceNavigation(): void {
   wireTabNavigation(document, "[data-editor]", "editor", showEditor);
   document.querySelectorAll<HTMLButtonElement>("[data-inspector]").forEach(button => button.addEventListener("click", () => showInspector(button.dataset.inspector!)));
   document.addEventListener("keydown", event => {
-    if (event.ctrlKey && ["1", "2"].includes(event.key)) { event.preventDefault(); showWorkspace(event.key === "1" ? "receiver" : "protocol"); }
+    const workspace = ["receiver", "protocol", "tools", "diagnostics"][Number(event.key) - 1];
+    if (event.ctrlKey && workspace) { event.preventDefault(); showWorkspace(workspace); }
     if (event.key === "Escape") requireElement<HTMLDetailsElement>("connectionOptions").open = false;
   });
 }
@@ -687,11 +712,12 @@ function disconnect(): void {
   updateControls();
 }
 
-function reconnectAfterRestart(endpoint: string): void {
+function reconnectAfterRestart(endpoint: string, nextEndpoint: string): void {
   if (endpointInput.value.trim() !== endpoint) return;
   const previous = socket;
   socket = null;
   previous?.close(1000, "receiver restarted");
+  endpointInput.value = nextEndpoint;
   connect();
 }
 
@@ -1134,7 +1160,9 @@ function templateButtonMarkup(template: RequestTemplate, index: number): string 
 }
 
 function setEditor(template: RequestTemplate): void {
-  const params = unified.prepare(template.method, template.params, targetSelect.value);
+  const params = template.method === "cast.setReceiverSettings"
+    ? operatorConsole.prepareReceiverSettingsWrite(template.method, template.params)
+    : unified.prepare(template.method, template.params, targetSelect.value);
   methodInput.value = template.method;
   paramsInput.value = prettyJson(params);
   activeTemplateMethod = template.method;

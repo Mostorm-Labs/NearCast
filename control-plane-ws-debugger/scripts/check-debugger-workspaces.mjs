@@ -23,6 +23,26 @@ try {
   });socket.send(JSON.stringify({sid:'',op:0,d:{axtpVersion:'1.0'}}));
  });
  await page.goto('http://127.0.0.1:4183',{waitUntil:'domcontentloaded',timeout:30000});
+ assert.equal(await page.title(),'NearHub Cast Debugger');
+ assert.equal(await page.locator('.app-header .window-brand').count(),0,'the native title bar is the only brand header');
+ assert.deepEqual(await page.getByRole('tablist',{name:'Workspaces'}).getByRole('tab').allTextContents(),
+  ['Receiver','Protocol Lab 0','Tools','Diagnostics'],'Diagnostics has its own workspace');
+ const mainTabs=page.getByRole('tablist',{name:'Workspaces'}).getByRole('tab');
+ for(const tab of await mainTabs.all()){
+  const box=await tab.boundingBox();
+  assert.ok(box.height>=48 && box.width>=116,'all four main tabs have large click targets');
+ }
+ await page.getByRole('tab',{name:'Tools',exact:true}).click();
+ const tools=page.getByRole('tabpanel',{name:'Tools',exact:true});
+ assert.ok(await tools.getByRole('heading',{name:'Versions & installation'}).isVisible());
+ assert.equal(await tools.getByRole('button',{name:'Save diagnostic ZIP'}).count(),0);
+ assert.ok(await tools.getByRole('button',{name:'Query versions'}).isDisabled(),'browser mode cannot invoke local Windows tools');
+ await page.getByRole('tab',{name:'Diagnostics',exact:true}).click();
+ const diagnostics=page.getByRole('tabpanel',{name:'Diagnostics',exact:true});
+ assert.ok(await diagnostics.getByRole('heading',{name:'GStreamer',exact:true}).isVisible());
+ assert.ok(await diagnostics.getByRole('heading',{name:'Log bundle',exact:true}).isVisible());
+ assert.ok((await diagnostics.locator('[data-tool-input="keepArchive"]').boundingBox()).width<22,'diagnostics uses a normal-sized checkbox');
+ await page.getByRole('tab',{name:'Receiver',exact:true}).click();
  assert.equal(await page.locator('[data-workspace="protocol"]').count(),1,'Protocol Lab is a first-class entry, never buried in a details element');
  const moduleTabs=page.getByRole('tablist',{name:'Receiver modules'});
  assert.equal(await moduleTabs.count(),1,'receiver modules have their own navigation');
@@ -88,7 +108,7 @@ try {
  const countBeforeLayout=frames.length;
  for(const [width,height] of [[900,600],[1280,800],[1920,1080]]){
   await page.setViewportSize({width,height});
-  for(const tab of ['receiver','protocol']){
+  for(const tab of ['receiver','protocol','tools','diagnostics']){
    await page.locator(`[data-workspace="${tab}"]`).click();
    if (tab==='receiver') {
     await moduleTabs.getByRole('tab',{name:'Receiver settings'}).click();
@@ -98,7 +118,7 @@ try {
     await scroll.evaluate(panel=>panel.scrollTop=panel.scrollHeight);
     assert.equal((await title.boundingBox()).y,before.y,'receiver module heading stays in view while settings scroll');
     assert.ok(await moduleTabs.isVisible(),'receiver navigation stays in view while settings scroll');
-   } else {
+   } else if (tab==='protocol') {
     await page.locator('[data-workspace-panel="protocol"]').evaluate(panel=>panel.scrollTop=panel.scrollHeight);
    }
    const header=await page.locator('.app-header').boundingBox();assert.equal(header.y,initialHeader.y,'workspace scroll never moves the app header');
@@ -114,7 +134,68 @@ try {
   }
  }
  assert.equal(frames.length,countBeforeLayout,'resizing and switching workspaces never sends');
+ const native=await browser.newPage();
+ await native.addInitScript(()=>{
+  window.isTauri=true;
+  window.toolRequests=[];
+  window.__TAURI_INTERNALS__={transformCallback:()=>1,invoke:async (command,{request})=>{
+   if(command!=='run_debugger_tool')throw Error('Unexpected native command');
+   window.toolRequests.push(request);
+   if(request.action==='inspect')return {ok:true,data:{target:'C:\\Program Files\\NearCast',directory:'C:\\Downloads',local:{version:'1.2.3.4',running:[{pid:9,version:'1.2.4.0',path:'C:\\Test\\nearcast.exe'}]}}};
+   if(request.action==='queryVersions')return {ok:true,data:{versions:[
+    {version:'1.2.4.0',state:'beta',type:'msi',updateId:'541',publishedAt:'2026-11-20T08:15:00Z',msiName:'NearCast-1.2.4.0.msi',hasMsiSha256:false,msiOnDisk:false,zipName:'NearCast-1.2.4.0.zip',hasSha256:true,zipOnDisk:true},
+    {version:'1.2.3.4',state:'release',type:'msi',updateId:'537',publishedAt:'2026-11-19T08:15:00Z',msiName:'NearCast-1.2.3.4.msi',hasMsiSha256:true,msiOnDisk:true},
+    {version:'1.2.3.4',state:'alpha',type:'msi',updateId:'532',publishedAt:'2026-11-18T08:15:00Z',msiName:'NearCast-1.2.3.4.msi',hasMsiSha256:true}
+   ]}};
+   if(request.action==='downloadTools')return {ok:true,data:{message:'Script tools downloaded',result:{success:true,version:request.version,updateId:request.updateId,zipPath:'C:\\Downloads\\NearCast-1.2.4.0.zip',sha256:'0'.repeat(64)}}};
+   return {ok:true,data:{message:'Fixture completed.'}};
+  }};
+ });
+ await native.goto('http://127.0.0.1:4183');
+ await native.getByRole('tab',{name:'Tools',exact:true}).click();
+ await native.waitForFunction(()=>document.querySelector('[data-tools-installed]').textContent.includes('1.2.3.4'));
+ await native.getByRole('button',{name:'Query versions'}).click();
+ const catalog=native.getByRole('table',{name:'Available versions'});
+ const beta=catalog.getByRole('row',{name:/1\.2\.4\.0/});
+ const release=catalog.getByRole('row',{name:/1\.2\.3\.4.*Release/});
+ assert.match(await beta.innerText(),/Beta.*SHA256 missing/s);
+ assert.match(await beta.innerText(),/Running/);
+ assert.match(await release.innerText(),/Installed/);
+ await beta.getByRole('button',{name:'1.2.4.0',exact:true}).click();
+ assert.equal(await native.locator('[data-tool-input="version"]').inputValue(),'1.2.4.0');
+ assert.ok(await native.getByRole('button',{name:'Install MSI',exact:true}).isDisabled());
+ await native.getByRole('button',{name:'Download script tools',exact:true}).click();
+ await native.waitForFunction(()=>document.querySelector('[data-release-details]').textContent.includes('Verified this session'));
+ const toolDownload=await native.evaluate(()=>window.toolRequests.find(request=>request.action==='downloadTools'));
+ assert.deepEqual([toolDownload.version,toolDownload.channel,toolDownload.updateId],['1.2.4.0','beta','541']);
+ await native.locator('[data-tool-input="version"]').fill('1.2.3.4');
+ assert.ok(await native.getByRole('button',{name:'Install MSI',exact:true}).isDisabled(),'duplicate versions require an exact row selection');
+ assert.match(await native.locator('[data-release-details]').innerText(),/Multiple releases/);
+ await native.locator('[data-release-filter]').fill('release');
+ assert.equal(await catalog.locator('tbody tr').count(),1);
+ await release.getByRole('button',{name:'1.2.3.4',exact:true}).click();
+ await native.locator('[data-release-filter]').fill('');
+ await native.getByRole('button',{name:'Install MSI',exact:true}).click();
+ assert.match(await native.locator('[data-tools-confirm-text]:visible').innerText(),/1\.2\.3\.4/);
+ await native.getByRole('button',{name:'Cancel',exact:true}).click();
  const out=process.env.NEARCAST_WORKSPACE_SCREENSHOTS;
+ if(out){
+  await mkdir(out,{recursive:true});
+  await native.setViewportSize({width:1280,height:1024});
+  await native.locator('#toolsWorkspace').evaluate(panel=>panel.scrollTop=0);
+  await native.screenshot({path:path.join(out,'versions.png')});
+ }
+ await native.getByRole('tab',{name:'Diagnostics',exact:true}).click();
+ if(out) await native.screenshot({path:path.join(out,'diagnostics.png')});
+ await native.getByRole('button',{name:'Save diagnostic ZIP'}).click();
+ await native.waitForFunction(()=>window.toolRequests.some(request=>request.action==='feedbackArchive'));
+ await native.getByRole('button',{name:'Upload feedback'}).click();
+ await native.getByRole('button',{name:'Cancel',exact:true}).click();
+ assert.equal(await native.evaluate(()=>window.toolRequests.some(request=>request.action==='feedbackUpload')),false,'closing confirmation keeps feedback local');
+ await native.getByRole('button',{name:'Upload feedback'}).click();
+ await native.getByRole('button',{name:'Confirm',exact:true}).click();
+ await native.waitForFunction(()=>window.toolRequests.some(request=>request.action==='feedbackUpload'));
+ await native.close();
  if(out){await mkdir(out,{recursive:true});await page.setViewportSize({width:1280,height:800});await page.screenshot({path:path.join(out,'protocol-lab.png')});await page.locator('[data-workspace="receiver"]').click();await overview.click();await page.screenshot({path:path.join(out,'receiver.png')});}
- console.log('PASS: receiver module navigation and scrolling, explicit manual/custom/raw sending, independent drafts, inline errors, traffic inspection and three viewport sizes; synthetic peer only.');
+ console.log('PASS: workspace navigation, independent protocol drafts, traffic inspection, exact version selection and verification status, layout at three sizes, and explicit feedback confirmation.');
 }finally{await browser?.close();await server.close();}

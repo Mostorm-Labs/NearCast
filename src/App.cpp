@@ -1754,9 +1754,9 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
                 if(snapshot.status.ok()) {
                     const auto& settings=snapshot.body.at("presentationSettings");
                     const auto& airplay=snapshot.body.at("airplay");
-                    nlohmann::json report={{"schemaVersion",1},{"status","controlReady"},
+                    nlohmann::json report={{"schemaVersion",1},{"status",unifiedHost_->ControlPort()?"controlReady":"controlUnavailable"},
                         {"runtimeInstanceId",unifiedHost_->Control()->RuntimeInstanceId()},
-                        {"controlPort",unifiedHost_->ControlPort()},{"controlBindAddress",WideToUtf8(options.controlBindAddress)},
+                        {"controlPort",unifiedHost_->ControlPort()},{"controlBindAddress",unifiedHost_->ControlBindAddress()},
                         {"airplayName",airplay.at("displayName")},{"airplayAuthentication",airplay.at("randomPasswordEnabled").get<bool>()?"randomPerConnection":"none"},
                         {"configured",settings.at("configured")},{"applied",settings.at("applied")},{"settingsStorageState",settings.at("storageState")}};
                     if(settings.contains("persistError"))report["settingsPersistError"]=settings.at("persistError");
@@ -2448,8 +2448,8 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
         }
 
         const HRESULT controlStartHr = controlPlane_->Start(
-            static_cast<std::uint16_t>(options.controlPort),
-            WideToUtf8(options.controlBindAddress),
+            static_cast<std::uint16_t>(options.controlPort.value_or(7020)),
+            WideToUtf8(options.controlBindAddress.value_or(L"127.0.0.1")),
             std::move(services));
         if (FAILED(controlStartHr)) {
             LogHResult(L"ControlPlane::Start", controlStartHr);

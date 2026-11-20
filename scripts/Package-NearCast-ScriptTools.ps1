@@ -1,576 +1,108 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
-    [string]$OutputRoot = "dist",
-    [string]$ReleaseVersion = "",
-    [string]$PackageName = "NearCast-script-tools",
-    [string]$ControlPlaneDebuggerExePath = "",
-    [string]$AxtpctlExePath = "",
-    [string]$FeedbackUploaderExePath = "",
-    [string]$ToolsManagerExePath = "",
-    [string]$PairingToolExePath = "",
-    [string]$GStreamerDiagnosticsExePath = "",
-    [string]$MdnsDiagnosticsExePath = ""
+    [string]$OutputRoot = 'dist',
+    [string]$ReleaseVersion = '',
+    [string]$PackageName = 'NearCast-script-tools',
+    [string]$ControlPlaneDebuggerExePath = '',
+    [string]$AxtpctlExePath = '',
+    [string]$PairingToolExePath = '',
+    [string]$MdnsDiagnosticsExePath = ''
 )
 
-$ErrorActionPreference = "Stop"
-
-function Resolve-FullPath {
-    param([string]$PathValue)
-    return [System.IO.Path]::GetFullPath($PathValue)
-}
-
-function Copy-RequiredFile {
-    param(
-        [string]$Source,
-        [string]$Destination,
-        [string]$DisplayName = ""
-    )
-
-    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) {
-        if ([string]::IsNullOrWhiteSpace($DisplayName)) {
-            $DisplayName = $Source
-        }
-        throw "Required script tool file was not found: $DisplayName ($Source)"
-    }
-
-    Copy-Item -LiteralPath $Source -Destination $Destination -Force
-}
-
-function Write-ToolFile {
-    param(
-        [string]$Path,
-        [string]$Value,
-        [System.Text.Encoding]$Encoding = [System.Text.Encoding]::UTF8
-    )
-
-    [System.IO.File]::WriteAllText($Path, $Value, $Encoding)
-}
-
-$repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
 & (Join-Path $PSScriptRoot 'Update-NearCastLaunchAdapter.ps1') -Check
-$outputRootFull = Resolve-FullPath $OutputRoot
-$toolsRoot = Join-Path $outputRootFull $PackageName
-$zipPath = Join-Path $outputRootFull ("{0}.zip" -f $PackageName)
 
-if ([string]::IsNullOrWhiteSpace($ControlPlaneDebuggerExePath)) {
-    $ControlPlaneDebuggerExePath = Join-Path $repoRoot "control-plane-ws-debugger\src-tauri\target\release\nearcast-control-plane-ws-debugger.exe"
+if (!$PackageName -or $PackageName -in @('.','..') -or [IO.Path]::GetFileName($PackageName) -cne $PackageName -or
+    $PackageName.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+    throw 'PackageName must be a directory name.'
 }
-$ControlPlaneDebuggerExePath = Resolve-FullPath $ControlPlaneDebuggerExePath
-
-if ([string]::IsNullOrWhiteSpace($AxtpctlExePath)) {
-    $AxtpctlExePath = Join-Path $repoRoot "build\script-tools\Release\axtpctl.exe"
-}
-$AxtpctlExePath = Resolve-FullPath $AxtpctlExePath
-
-if ([string]::IsNullOrWhiteSpace($FeedbackUploaderExePath)) {
-    $FeedbackUploaderExePath = Join-Path $repoRoot "build\script-tools\Release\NearCastFeedbackUploader.exe"
-}
-$FeedbackUploaderExePath = Resolve-FullPath $FeedbackUploaderExePath
-
-if ([string]::IsNullOrWhiteSpace($ToolsManagerExePath)) {
-    $ToolsManagerExePath = Join-Path $repoRoot "tools\windows\NearCastToolsManager.exe"
-}
-$ToolsManagerExePath = Resolve-FullPath $ToolsManagerExePath
-
-if ([string]::IsNullOrWhiteSpace($PairingToolExePath)) {
-    $PairingToolExePath = Join-Path $repoRoot "tools\windows\na20-nt10-tail-tool\outputs\NA20-NT10-Tail-Tool.exe"
-}
-$PairingToolExePath = Resolve-FullPath $PairingToolExePath
-
-if ([string]::IsNullOrWhiteSpace($GStreamerDiagnosticsExePath)) {
-    $GStreamerDiagnosticsExePath = Join-Path $repoRoot "tools\windows\NearCast-GStreamer-Diagnostics.exe"
-}
-$GStreamerDiagnosticsExePath = Resolve-FullPath $GStreamerDiagnosticsExePath
-
-if ([string]::IsNullOrWhiteSpace($MdnsDiagnosticsExePath)) {
-    $MdnsDiagnosticsExePath = Join-Path $repoRoot "tools\windows\NearCastMdnsDiagnostics.exe"
-}
-$MdnsDiagnosticsExePath = Resolve-FullPath $MdnsDiagnosticsExePath
-
+$output = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputRoot)).FullName
+$toolsRoot = Join-Path $output $PackageName
+$zipPath = Join-Path $output "$PackageName.zip"
 if (Test-Path -LiteralPath $toolsRoot) {
-    Remove-Item -LiteralPath $toolsRoot -Recurse -Force
+    $existing = Get-Item -LiteralPath $toolsRoot -Force
+    if (!$existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $existing.Parent.FullName -ine $output) { throw 'Refusing to replace a directory outside the selected output location.' }
+    Remove-Item -LiteralPath $existing.FullName -Recurse -Force
 }
-New-Item -ItemType Directory -Force -Path $toolsRoot | Out-Null
-New-Item -ItemType Directory -Force -Path $outputRootFull | Out-Null
+foreach ($folder in @($toolsRoot,(Join-Path $toolsRoot 'automation'),(Join-Path $toolsRoot 'diagnostics'),(Join-Path $toolsRoot 'device-tools'))) {
+    $null = [IO.Directory]::CreateDirectory($folder)
+}
 
-foreach ($file in @(
-    "Install-NearCast.bat",
-    "Install-NearCast.ps1",
-    "InstallRun-NearCast.bat",
-    "InstallRun-NearCast.ps1",
-    "Install-NearCastMsi.ps1",
-    "Provision-NearCastInstallationIdentity.ps1",
-    "Install-LatestNearCast.ps1",
-    "NearCast-InstallPrerequisites.psm1",
-    "Run-NearCast.bat",
-    "Run-NearCast.ps1",
-    "nearcast-launch-contract.json",
-    "STARTUP_CONTRACT.md",
-    "Run-nearcast-Diagnostics.ps1",
-    "Stop-NearCast.bat",
-    "Stop-NearCast.ps1",
-    "Restart-NearCast.bat",
-    "Restart-NearCast.ps1",
-    "Upload-NearCastLogs.bat",
-    "Upload-NearCastLogs.ps1",
-    "Test-NearCastScriptTools.ps1",
-    "Test-NearCastInstallPrerequisites.ps1",
-    "Test-NearCastLogUpload.ps1"
+function Copy-ToolFile([string]$Source, [string]$RelativePath) {
+    if (!(Test-Path -LiteralPath $Source -PathType Leaf)) { throw "Required file missing: $Source" }
+    Copy-Item -LiteralPath $Source -Destination (Join-Path $toolsRoot $RelativePath)
+}
+
+foreach ($name in @(
+    'Run-NearCast.bat','Run-NearCast.ps1','Run-nearcast-Diagnostics.ps1','nearcast-launch-contract.json','STARTUP_CONTRACT.md',
+    'Stop-NearCast.bat','Stop-NearCast.ps1','Restart-NearCast.bat','Restart-NearCast.ps1'
 )) {
-    Copy-RequiredFile -Source (Join-Path $repoRoot "scripts\$file") -Destination (Join-Path $toolsRoot $file)
+    Copy-ToolFile (Join-Path $PSScriptRoot $name) $name
+}
+foreach ($name in @(
+    'Install-NearCast.bat','Install-NearCast.ps1','InstallRun-NearCast.bat','InstallRun-NearCast.ps1',
+    'Install-LatestNearCast.ps1','Install-NearCastMsi.ps1','NearCast-InstallPrerequisites.psm1',
+    'Provision-NearCastInstallationIdentity.ps1','Upload-NearCastLogs.bat','Upload-NearCastLogs.ps1'
+)) {
+    Copy-ToolFile (Join-Path $PSScriptRoot $name) "automation/$name"
+}
+foreach ($entry in @('Install-NearCast.bat','InstallRun-NearCast.bat','Upload-NearCastLogs.bat')) {
+    # Keep the established root BAT invocation while grouping its dependencies.
+    $forwarder = '@echo off' + "`r`n" + '"%~dp0automation\' + $entry + '" %*' + "`r`n"
+    [IO.File]::WriteAllText((Join-Path $toolsRoot $entry),$forwarder,[Text.Encoding]::ASCII)
 }
 
-Copy-RequiredFile `
-    -Source $ControlPlaneDebuggerExePath `
-    -Destination (Join-Path $toolsRoot "NearCast ControlPlane WS Debugger.exe") `
-    -DisplayName "NearHub Cast ControlPlane WS Debugger Tauri release exe"
+if (!$ControlPlaneDebuggerExePath) {
+    $ControlPlaneDebuggerExePath = Join-Path $repo 'control-plane-ws-debugger/src-tauri/target/release/nearhub-cast-debugger.exe'
+}
+if (!$AxtpctlExePath) { $AxtpctlExePath = Join-Path $repo 'build/script-tools/Release/axtpctl.exe' }
+if (!$PairingToolExePath) { $PairingToolExePath = Join-Path $repo 'tools/windows/na20-nt10-tail-tool/outputs/NA20-NT10-Tail-Tool.exe' }
+if (!$MdnsDiagnosticsExePath) { $MdnsDiagnosticsExePath = Join-Path $repo 'tools/windows/NearCastMdnsDiagnostics.exe' }
 
-Copy-RequiredFile `
-    -Source $AxtpctlExePath `
-    -Destination (Join-Path $toolsRoot "axtpctl.exe") `
-    -DisplayName "Axent axtpctl CLI"
-
-Copy-RequiredFile `
-    -Source $FeedbackUploaderExePath `
-    -Destination (Join-Path $toolsRoot "NearCastFeedbackUploader.exe") `
-    -DisplayName "NearHub Cast feedback uploader GUI"
-
-Copy-RequiredFile `
-    -Source $ToolsManagerExePath `
-    -Destination (Join-Path $toolsRoot "NearCastToolsManager.exe") `
-    -DisplayName "NearHub Cast tools manager"
-
-Copy-RequiredFile `
-    -Source $PairingToolExePath `
-    -Destination (Join-Path $toolsRoot "NA20-NT10-Tail-Tool.exe") `
-    -DisplayName "NA20 to NT10 pairing tool"
-
-Copy-RequiredFile `
-    -Source $GStreamerDiagnosticsExePath `
-    -Destination (Join-Path $toolsRoot "NearCast-GStreamer-Diagnostics.exe") `
-    -DisplayName "NearHub Cast GStreamer diagnostics tool"
-
-Copy-RequiredFile `
-    -Source $MdnsDiagnosticsExePath `
-    -Destination (Join-Path $toolsRoot "NearCastMdnsDiagnostics.exe") `
-    -DisplayName "NearHub Cast mDNS diagnostics tool"
+Copy-ToolFile $ControlPlaneDebuggerExePath 'NearHub Cast Debugger.exe'
+Copy-ToolFile $AxtpctlExePath 'device-tools/axtpctl.exe'
+Copy-ToolFile $PairingToolExePath 'device-tools/NA20-NT10-Tail-Tool.exe'
+Copy-ToolFile $MdnsDiagnosticsExePath 'diagnostics/NearCastMdnsDiagnostics.exe'
 
 $readme = @'
 NearHub Cast script tools
 
-Extract this zip to a normal working directory outside the NearCast
-installation directory. Do not extract it to C:\Program Files\NearCast.
+Extract to a working directory outside the receiver installation. Open
+NearHub Cast Debugger.exe for receiver controls, Protocol Lab, Tools, and
+Diagnostics. Tools can query versions, verify downloaded MSI or script tools,
+and install, start or stop RX. Diagnostics can check GStreamer, save a
+diagnostic ZIP, and submit feedback to Mosapi. The debugger uses WebView2.
 
-Everything is intentionally placed in this folder root, so the common tools can
-be run directly:
+Existing command-line entry points
 
-  Install-NearCast.bat -list
   Install-NearCast.bat -latest
-  Install-NearCast.bat -version 0.1.52
-  Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi
-  InstallRun-NearCast.bat -latest -- --airplay-name "Room"
-
-  Run-NearCast.bat -r
-  Run-NearCast.bat -legacy -d
-  Run-NearCast.bat -legacy -r -path "C:\Program Files\NearCast" --source hid
-
+  Install-NearCast.bat -local <path-to-msi>
+  InstallRun-NearCast.bat -latest -- --internal-debug
+  Run-NearCast.bat -r --airplay-password
   Stop-NearCast.bat
-  Stop-NearCast.bat -DryRun
-  Restart-NearCast.bat --airplay-name "Room"
+  Restart-NearCast.bat
+  Upload-NearCastLogs.bat -DryRun -OutputZip .\nearcast-diagnostic.zip
 
-  Upload-NearCastLogs.bat
+For this receiver version, keep the matching Run-NearCast files and their
+receipt together. STARTUP_CONTRACT.md describes startup options and saved settings.
 
-  axtpctl.exe --help
-  axtpctl.exe -t mock ping
-
-  NearCastFeedbackUploader.exe
-
-  NearCastToolsManager.exe
-
-  NA20-NT10-Tail-Tool.exe
-
-  NearCast-GStreamer-Diagnostics.exe
-
-  NearCastMdnsDiagnostics.exe
-
-  "NearCast ControlPlane WS Debugger.exe"
-
-See the *-USAGE.md files for details.
+  automation\     Installer and feedback script dependencies.
+  diagnostics\    mDNS and AirPlay discovery utility. Export a report from its UI.
+  device-tools\   axtpctl.exe (use --help) and the NA20 to NT10 pairing utility.
 '@
-Write-ToolFile -Path (Join-Path $toolsRoot "README.txt") -Value $readme -Encoding ([System.Text.Encoding]::ASCII)
+[IO.File]::WriteAllText((Join-Path $toolsRoot 'README.txt'),$readme,[Text.UTF8Encoding]::new($false))
 
-$installUsage = @'
-# NearCast install tool
-
-Run these commands from a normal working directory outside
-`C:\Program Files\NearCast`.
-
-## Commands
-
-Install a local MSI file:
-
-```bat
-Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi
-```
-
-List available online versions from Mosapi:
-
-```bat
-Install-NearCast.bat -list
-Install-NearCast.bat -list -ListLimit 20
-```
-
-Download and install the latest online version:
-
-```bat
-Install-NearCast.bat -latest
-```
-
-Download and install a specific online version:
-
-```bat
-Install-NearCast.bat -version 0.1.52
-```
-
-## Output files
-
-`-latest` and `-version` download the MSI and SHA256 file to the current
-directory. The install log and result JSON are also written there.
-
-`-local` installs the MSI path you pass in. Unless you override paths with
-PowerShell arguments, it writes:
-
-```text
-nearcast-upgrade.log
-nearcast-upgrade.result.json
-```
-
-## Extra arguments
-
-Arguments after the main command are passed to the underlying PowerShell
-installer. Common examples:
-
-```bat
-Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi -Elevate
-Install-NearCast.bat -version 0.1.52 -Elevate
-Install-NearCast.bat -latest -JsonOnly
-Install-NearCast.bat -local .\NearCast-0.1.52-windows-x64.msi -LogPath .\install.log -ResultPath .\install.result.json
-```
-
-## Downgrade behavior
-
-If the installed NearCast version is newer than the target version, the scripts
-first close `nearcast.exe`, then quietly uninstall the installed copy through
-MSI ProductCode, and finally install the requested MSI.
-
-## Installed dependency gate
-
-Installation requests elevate once. After the NearCast MSI has completely
-finished, the same administrator PowerShell verifies the Microsoft VC Runtime,
-installs the bundled runtime only when required, and validates GStreamer D3D11.
-InstallRun starts NearCast only when those checks pass. Exit code 3010 or 1641
-is recorded as `rebootRequired` but is not treated as a dependency failure when
-the post-install VC Runtime and GStreamer checks pass.
-
-`NearCast-InstallPrerequisites.psm1` should be included when an external host
-copies installer scripts from this archive. Older hosts whose extraction
-allowlist does not include the module remain compatible: the installer records
-`prerequisiteMode=LegacyStartupFallback`, skips the installed dependency gate,
-and lets NearCast perform its existing first-start prerequisite checks.
-'@
-Write-ToolFile -Path (Join-Path $toolsRoot "Install-NearCast-USAGE.md") -Value $installUsage
-
-$installRunUsage = @'
-# NearCast install-and-run tool
-
-`InstallRun-NearCast.bat` installs a package and starts NearCast only when the
-installation and installed dependency checks succeed. It waits for the installer and the launcher's startup
-diagnostics, but it does not wait for `nearcast.exe` to exit.
-
-```bat
-InstallRun-NearCast.bat -latest -- --airplay-name "Room"
-InstallRun-NearCast.bat -latest -Elevate --airplay-name "Room"
-InstallRun-NearCast.bat -local .\NearCast-0.1.71-windows-x64.msi -- -legacy --source hid
-```
-
-Use `--` to separate installer options from NearCast options. For convenience,
-the first `--xxx`, `-r`, `-d`, or `-path` also starts the NearCast argument
-section. `-InstallDir` becomes the launch `-path` unless an explicit Run
-`-path` is supplied. `-list` is intentionally rejected because it does not
-install a runnable version.
-'@
-Write-ToolFile -Path (Join-Path $toolsRoot "InstallRun-NearCast-USAGE.md") -Value $installRunUsage
-
-$runUsage = @'
-# NearCast stable run entry
-
-Run-NearCast.bat is a thin wrapper over the matching Run-NearCast.ps1.
-Use scripts from the installed version's package. See STARTUP_CONTRACT.md and
-nearcast-launch-contract.json for the complete, co-versioned launch contract.
-
-```
-Run-NearCast.bat -r
-Run-NearCast.bat -r --airplay-password --airplay-name "Meeting Room"
-Run-NearCast.bat -r --capacity 4 --protocols "hid,airplay,webcast"
-Run-NearCast.bat -r --dry-run --future-option=value
-Run-NearCast.bat -legacy -d
-```
-
-EXE defaults: Unified, HID+AirPlay, capacity 1, auto-fit-content,
-manual/exclusive audio; no password unless requested, random nearcast-xxxx name.
-Only Launcher remembers startup preferences. Receiver-side runtime changes are
-volatile. Unknown options are reported not applied; known invalid values fail.
-Legacy deep diagnostics are explicit; ordinary startup does not run an observer.
-The run result distinguishes configuration validation, process and control
-startup from actual receiver/media readiness.
-
-'@
-Write-ToolFile -Path (Join-Path $toolsRoot "Run-NearCast-USAGE.md") -Value $runUsage
-
-$stopUsage = @'
-# NearCast stop tool
-
-`Stop-NearCast.bat` force-stops all running `nearcast.exe` processes and waits
-until they have disappeared. This is useful before installing, rebuilding, or
-testing package replacement.
-
-## Commands
-
-Stop NearCast:
-
-```bat
-Stop-NearCast.bat
-```
-
-Only list matching processes:
-
-```bat
-Stop-NearCast.bat -DryRun
-```
-
-Tune wait behavior:
-
-```bat
-Stop-NearCast.bat -TimeoutSeconds 10 -StableMilliseconds 1500
-```
-'@
-Write-ToolFile -Path (Join-Path $toolsRoot "Stop-NearCast-USAGE.md") -Value $stopUsage
-
-$restartUsage = @'
-# NearCast restart tool
-
-`Restart-NearCast.bat` stops all NearCast processes first. If stopping fails,
-it returns the stop exit code and does not start a replacement process.
-
-```bat
-Restart-NearCast.bat
-Restart-NearCast.bat -d --airplay-name "Room"
-Restart-NearCast.bat -r -path "C:\Program Files\NearCast"
-```
-
-With no arguments it starts the release profile. All arguments are passed to
-`Run-NearCast.bat`.
-'@
-Write-ToolFile -Path (Join-Path $toolsRoot "Restart-NearCast-USAGE.md") -Value $restartUsage
-
-$uploadLogsUsage = @'
-# NearCast log upload tool
-
-`Upload-NearCastLogs.bat` collects `nearcast-*.log` from the default
-`C:\Program Files\NearCast` installation and `%LOCALAPPDATA%\nearcast\logs`,
-then submits a Mosapi diagnostic feedback. It uses
-`developer@auditoryworks.tech` by default and returns the PowerShell exit code
-without pausing.
-
-Upload the logs:
-
-```bat
-Upload-NearCastLogs.bat
-```
-
-Use another installation directory or email:
-
-```bat
-Upload-NearCastLogs.bat -InstallDir "D:\NearCast" -Email developer@auditoryworks.tech
-```
-
-Create a local ZIP without network access:
-
-```bat
-Upload-NearCastLogs.bat -DryRun -OutputZip .\nearcast-diagnostic.zip
-```
-
-Force a direct connection when the machine has a stale system proxy:
-
-```bat
-Upload-NearCastLogs.bat -NoProxy
-```
-
-The ZIP includes the collected logs, a manifest, and a snapshot of the saved RX
-preferences at %PROGRAMDATA%\NearCast\Settings\receiver-settings.json when
-available. If RX can recover from a backup, the manifest identifies the backup
-as the source. The settings snapshot contains the stored device name and
-configuration flags. Use the local ZIP option to review the attachment.
-
-The same workflow is available as the single-file `NearCastFeedbackUploader.exe` and
-the Tools Manager upload action.
-'@
-Write-ToolFile -Path (Join-Path $toolsRoot "Upload-NearCastLogs-USAGE.md") -Value $uploadLogsUsage
-
-$axtpctlUsage = @'
-# axtpctl
-
-`axtpctl.exe` is the Axent-owned AXTP command-line tool included for device
-diagnostics and firmware workflows. It is not part of the NearCast product
-installation.
-
-```bat
-axtpctl.exe --help
-axtpctl.exe -t mock ping
-```
-'@
-Write-ToolFile -Path (Join-Path $toolsRoot "Axtpctl-USAGE.md") -Value $axtpctlUsage
-
-$controlPlaneUsage = @'
-# NearHub Cast ControlPlane WS Debugger
-
-Run the debugger directly from this folder:
-
-```bat
-"NearCast ControlPlane WS Debugger.exe"
-```
-
-It is the Tauri desktop debugger for NearHub Cast ControlPlane WebSocket traffic.
-The default local endpoint is:
-
-```text
-ws://127.0.0.1:7020/
-```
-
-For Unified P0/P1, select receivers at startup:
-
-```bat
-Run-NearCast.bat -r -protocols "airplay,webcast" --airplay-password
-Run-NearCast.bat -r -protocols hid
-Run-NearCast.bat -r -protocols none
-```
-
-Use -path to choose a local build. The debugger reads receiver capabilities and
-shows current, applied, saved and startup settings. On the local control
-connection, save capacity and protocols for the next launch. The AirPlay panel
-saves the name and random-password policy. Use Restore backup or Restore
-defaults to change the next launch. Save each change keeps edits to live
-presentation settings. Older receivers keep the launch preview and temporary
-AirPlay rename. Protocol Lab contains request templates and raw frames.
-
-Control defaults to loopback in both profiles. To control Unified from another
-computer, add `-lan` to Run-NearCast.bat, or pass `--control-lan` / explicit
-`--control-bind 0.0.0.0 --control-port 7020` to nearcast.exe. Connect the debugger
-to the receiver's actual LAN IP, never 0.0.0.0 or the other computer's localhost.
-
-Current ControlPlane LAN mode is unauthenticated. Use it only on trusted
-networks.
-'@
-Write-ToolFile -Path (Join-Path $toolsRoot "ControlPlane-Ws-Debugger-USAGE.md") -Value $controlPlaneUsage
-
-$toolsManagerUsage = @'
-# NearHub Cast Tools Manager
-
-`NearCastToolsManager.exe` is the self-contained NearHub Cast version-management utility.
-It can query Mosapi, download the latest script-tools archive or MSI, inspect
-the installed version, and launch the installer. Keep it next to the other
-script tools; a newly downloaded script-tools archive contains the next
-manager binary, so the tooling can upgrade itself in a later cycle.
-
-```text
-NearCastToolsManager.exe
-```
-
-The manager uses the script version that matches the selected receiver. Current
-Unified RX stores device settings in
-%PROGRAMDATA%\NearCast\Settings\receiver-settings.json. When the package
-declares settingsOwner=receiver, routine starts use the RX settings. Change
-them through the local WS control console or pass explicit launch arguments to
-Run-NearCast.bat. Startup configuration keeps historical launch presets under
-%LOCALAPPDATA%\NearCastToolsManager\launch-options.json for older receivers
-and keeps process options such as the control bind address and port.
-
-The online version query includes all Mosapi states by default. The underlying
-scripts also accept `-ReleaseFilter all|release|alpha|beta` when a narrower
-channel view is needed.
-'@
-Write-ToolFile -Path (Join-Path $toolsRoot "NearCastToolsManager-USAGE.md") -Value $toolsManagerUsage
-
-$pairingToolUsage = @'
-# NA20 to NT10 pairing tool
-
-`NA20-NT10-Tail-Tool.exe` reads the NA20 access-point configuration and writes
-the corresponding Wi-Fi and pairing information to an NT10 tail. The required
-AXTP/AXDP command-line components are embedded in the single-file executable.
-
-Run it from a Windows machine with the NA20 and NT10 devices connected:
-
-```text
-NA20-NT10-Tail-Tool.exe
-```
-'@
-Write-ToolFile -Path (Join-Path $toolsRoot "NA20-NT10-Tail-Tool-USAGE.md") -Value $pairingToolUsage
-
-$gstreamerDiagnosticsUsage = @'
-# NearHub Cast GStreamer diagnostics
-
-`NearCast-GStreamer-Diagnostics.exe` checks the installed NearHub Cast GStreamer
-runtime, codec factories, D3D11 registration and plugin-cache health. It is a
-read-only diagnostic tool unless you explicitly choose the cache repair action.
-
-Run it from the script-tools directory:
-
-```text
-NearCast-GStreamer-Diagnostics.exe
-```
-
-For a non-default installation directory, pass:
-
-```text
-NearCast-GStreamer-Diagnostics.exe -InstallDir "D:\NearCast"
-```
-'@
-Write-ToolFile `
-    -Path (Join-Path $toolsRoot "NearCast-GStreamer-Diagnostics-USAGE.md") `
-    -Value $gstreamerDiagnosticsUsage
-
-$mdnsDiagnosticsUsage = @'
-# NearHub Cast mDNS diagnostics
-
-`NearCastMdnsDiagnostics.exe` collects read-only evidence for Bonjour/mDNS and
-AirPlay discovery problems, including service state, UDP 5353 endpoints,
-network adapters, firewall profiles, NearCast sockets and recent log lines.
-
-Run it as soon as the discovery problem appears:
-
-```text
-NearCastMdnsDiagnostics.exe
-```
-
-Use the language selector in the GUI to switch between English and Chinese.
-The report export button writes a JSON report that can be attached to an issue.
-'@
-Write-ToolFile `
-    -Path (Join-Path $toolsRoot "NearCastMdnsDiagnostics-USAGE.md") `
-    -Value $mdnsDiagnosticsUsage
-
-$counter = Get-Content (Join-Path $repoRoot 'build-version.json') -Raw | ConvertFrom-Json
+$counter = Get-Content (Join-Path $repo 'build-version.json') -Raw | ConvertFrom-Json
 $launchVersion = if ($ReleaseVersion) { $ReleaseVersion } else { "$($counter.logicalVersion).$($counter.build)" }
-$launchRevision = (& git -C $repoRoot rev-parse HEAD).Trim()
+$launchRevision = (& git -C $repo rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Could not determine the launch source revision.' }
 & (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $toolsRoot -Version $launchVersion -SourceRevision $launchRevision
 
-if (Test-Path -LiteralPath $zipPath) {
-    Remove-Item -LiteralPath $zipPath -Force
-}
-Compress-Archive -Path (Join-Path $toolsRoot "*") -DestinationPath $zipPath -Force
+Compress-Archive -Path (Join-Path $toolsRoot '*') -DestinationPath $zipPath -Force
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash
-Set-Content -LiteralPath ($zipPath + ".sha256") -Value ("{0}  {1}" -f $hash, (Split-Path -Leaf $zipPath)) -Encoding ASCII
-
+Set-Content -LiteralPath ($zipPath + '.sha256') -Value "$hash  $([IO.Path]::GetFileName($zipPath))" -Encoding ASCII
 Write-Host "Created $zipPath"
 Write-Host "SHA256 $hash"
 Write-Host "PackageRoot=$toolsRoot"

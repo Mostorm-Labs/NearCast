@@ -195,15 +195,9 @@ jobs:
       - name: Build release helpers
         run: |
           $ErrorActionPreference = "Stop"
-          .\scripts\Build-NearCastFeedbackUploader.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe"
-          .\scripts\Build-NearCastScriptToolsDownloader.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe"
           .\tools\windows\na20-nt10-tail-tool\work\Build-NA20-NT10-Tail-Tool.ps1 `
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
             -AxtpctlPath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe"
-          .\scripts\Build-NearCastGStreamerDiagnostics.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe"
           .\scripts\Build-NearCastMdnsDiagnostics.ps1 `
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
 
@@ -293,10 +287,6 @@ jobs:
 
       - name: Test debugger and startup configuration
         run: |
-          foreach ($check in @('--self-test-launch-options','--self-test-run-args','--self-test-run-environment','--self-test-ui')) {
-            $result = Start-Process -FilePath build/script-tools/Release/NearCastToolsManager.exe -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
-            if ($result.ExitCode -ne 0) { throw "Tools Manager $check failed" }
-          }
           Push-Location control-plane-ws-debugger
           npm ci
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
@@ -304,6 +294,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Debugger unit checks failed" }
           npm run build
           if ($LASTEXITCODE -ne 0) { throw "Debugger build failed" }
+          npm run test:workspaces
+          if ($LASTEXITCODE -ne 0) { throw "Debugger workspace checks failed" }
           npm run test:browser
           if ($LASTEXITCODE -ne 0) { throw "Debugger browser checks failed" }
           $env:NEARCAST_ISOLATED_EXE = (Resolve-Path ../build/Release/nearcast.exe).Path
@@ -336,12 +328,9 @@ jobs:
           .\scripts\Package-NearCast-ScriptTools.ps1 `
             -OutputRoot dist `
             -PackageName "NearCast-CI-script-tools" `
-            -ControlPlaneDebuggerExePath "${{ github.workspace }}\control-plane-ws-debugger\src-tauri\target\release\nearcast-control-plane-ws-debugger.exe" `
+            -ControlPlaneDebuggerExePath "${{ github.workspace }}\control-plane-ws-debugger\src-tauri\target\release\nearhub-cast-debugger.exe" `
             -AxtpctlExePath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe" `
-            -FeedbackUploaderExePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
-            -ToolsManagerExePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" `
             -PairingToolExePath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
-            -GStreamerDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe" `
             -MdnsDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
 
       - name: Test packaged runtime with synthetic host control

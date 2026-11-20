@@ -564,63 +564,11 @@ exit /b %NEARCAST_SCRIPT_TEST_RUN_EXIT%
     Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-$toolsManager = Join-Path $repoRoot 'tools\windows\NearCastToolsManager.exe'
-if (-not (Test-Path -LiteralPath $toolsManager -PathType Leaf)) {
-    throw "Missing checked-in NearCast Tools Manager: $toolsManager"
+foreach ($name in @('na20-nt10-tail-tool/outputs/NA20-NT10-Tail-Tool.exe','NearCastMdnsDiagnostics.exe')) {
+    if (!(Test-Path -LiteralPath (Join-Path $repoRoot "tools/windows/$name") -PathType Leaf)) {
+        throw "Missing independent Windows tool: $name"
+    }
 }
-$resourceTest = Start-Process `
-    -FilePath $toolsManager `
-    -ArgumentList '--self-test' `
-    -WindowStyle Hidden `
-    -Wait `
-    -PassThru
-if ($resourceTest.ExitCode -ne 0) {
-    throw "NearCast Tools Manager embedded-resource self-test returned $($resourceTest.ExitCode)."
-}
-$environmentTest = Start-Process -FilePath $toolsManager `
-    -ArgumentList '--self-test-run-environment' -WindowStyle Hidden -Wait -PassThru
-if ($environmentTest.ExitCode -ne 0) {
-    throw "NearCast Tools Manager inherited compiler environment self-test returned $($environmentTest.ExitCode)."
-}
-$runningStatusTest = Start-Process `
-    -FilePath $toolsManager `
-    -ArgumentList '--self-test-running-status' `
-    -WindowStyle Hidden `
-    -Wait `
-    -PassThru
-if ($runningStatusTest.ExitCode -ne 0) {
-    throw "NearCast Tools Manager running-status self-test returned $($runningStatusTest.ExitCode)."
-}
-$downloadProgressTest = Start-Process `
-    -FilePath $toolsManager `
-    -ArgumentList '--self-test-download-progress' `
-    -WindowStyle Hidden `
-    -Wait `
-    -PassThru
-if ($downloadProgressTest.ExitCode -ne 0) {
-    throw "NearCast Tools Manager download-progress self-test returned $($downloadProgressTest.ExitCode)."
-}
-$pairingTool = Join-Path $repoRoot 'tools\windows\na20-nt10-tail-tool\outputs\NA20-NT10-Tail-Tool.exe'
-if (-not (Test-Path -LiteralPath $pairingTool -PathType Leaf)) {
-    throw "Missing checked-in NA20 to NT10 pairing tool: $pairingTool"
-}
-$gstreamerDiagnostics = Join-Path $repoRoot 'tools\windows\NearCast-GStreamer-Diagnostics.exe'
-if (-not (Test-Path -LiteralPath $gstreamerDiagnostics -PathType Leaf)) {
-    throw "Missing checked-in NearCast GStreamer diagnostics tool: $gstreamerDiagnostics"
-}
-$mdnsDiagnostics = Join-Path $repoRoot 'tools\windows\NearCastMdnsDiagnostics.exe'
-if (-not (Test-Path -LiteralPath $mdnsDiagnostics -PathType Leaf)) {
-    throw "Missing checked-in NearCast mDNS diagnostics tool: $mdnsDiagnostics"
-}
-$versionTest = Start-Process `
-    -FilePath $toolsManager `
-    -ArgumentList '--self-test-installed-version' `
-    -WindowStyle Hidden `
-    -Wait `
-    -PassThru
-if ($versionTest.ExitCode -ne 0) {
-    throw "NearCast Tools Manager installed-version self-test returned $($versionTest.ExitCode)."
-}
-
+& (Join-Path $PSScriptRoot 'Test-NearCastDebuggerTools.ps1')
 Write-Host 'NearCast script tool checks passed.'
 exit 0

@@ -1,4 +1,4 @@
-# NearCast startup interface 1.3
+# NearCast startup interface 1.4
 
 `Run-NearCast.bat -r` is the stable public entry. Its matching PowerShell script
 adapts the arguments. Unified RX reads and writes machine preferences in
@@ -45,10 +45,18 @@ WS console can save visibility preferences using `cast.setPresentationSettings`.
 The next launch reads the saved window mode. The legacy `--internal-debug`
 switch enables the debug settings button for the current run.
 
-The Windows WS console's Restart receiver action finds the process bound to
-its selected loopback endpoint and previews the matching package's launcher
-command. It preserves the control address and port. Startup options stored by
-the receiver are loaded from disk on the next run.
+The receiver saves the WS debugger port and LAN listening preference through
+`cast.setReceiverSettings`. They take effect at the next start. The defaults
+are port 7020 and loopback only. `--control-port`, `--control-bind`, and
+`--control-lan` override the endpoint for the current launch.
+
+The Windows Debugger finds the process bound to its selected loopback endpoint
+and previews the matching package's launcher command. Packages that declare
+`controlEndpointOwner: "receiver"` use the saved endpoint on restart. The
+Debugger reconnects to the verified new listener. Historical packages restart
+with their current address and port. With LAN listening enabled, **Restart with
+local control** uses a temporary loopback binding so the same machine can edit
+saved settings.
 
 The adapter embeds generated argument metadata and never reads this external
 reference at runtime. `Update-NearCastLaunchAdapter.ps1 -Check` verifies drift

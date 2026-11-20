@@ -70,8 +70,9 @@ UnifiedCastHostOptions MakeUnifiedAppOptions(const AppOptions& options,int showC
         result.settingsStore=control::OpenPresentationSettingsStore(*settingsPath);
         result.initialSettings=result.settingsStore?result.settingsStore->Read():control::ReadPresentationSettingsFile(*settingsPath);
     }
-    result.installationEndpoint=options.installationIdentity.sourceEndpointId;result.controlPort=static_cast<std::uint16_t>(options.controlPort);
-    result.controlBindAddress=Utf8(options.controlBindAddress);
+    result.installationEndpoint=options.installationIdentity.sourceEndpointId;
+    if(options.controlPort)result.controlPort=static_cast<std::uint16_t>(*options.controlPort);
+    if(options.controlBindAddress)result.controlBindAddress=Utf8(*options.controlBindAddress);
     result.airplay.name=Utf8(options.airplay.name);if(result.airplay.name.empty())result.airplay.name="NearCast";
     result.airplay.randomPassword=options.airplay.authMode==AirPlayAuthMode::RandomPassword;
     result.airplay.advertise=true;

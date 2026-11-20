@@ -1,11 +1,20 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { JsonValue } from "./unified-control";
 
 type Target = { address: string; port: number };
 type RestartPlan = {
   processId: number; startTicks: string; executable: string; port: number;
-  binding: string; receiptHash: string; commandLine: string;
+  binding: string; receiptHash: string; commandLine: string; localOnly?: boolean;
 };
-type Context = { endpoint: string; runtime: string; enabled: boolean; reconnect: (endpoint: string) => void };
+type RestartResult = { commandLine: string; address: string; port: number };
+type Context = {
+  endpoint: string;
+  runtime: string;
+  storeRevision: JsonValue | undefined;
+  enabled: boolean;
+  canEditLocally: boolean;
+  reconnect: (current: string, next: string) => void;
+};
 
 export function localRestartTarget(endpoint: string): Target | undefined {
   try {
@@ -25,23 +34,28 @@ export class ReceiverRestartControls {
   private commandLine = "";
   private message = "";
   private pending = false;
-  private reconnectingFrom?: string;
+  private reconnecting?: { runtime: string; endpoint: string };
   private readonly desktop = isTauri();
   private readonly prepare: HTMLButtonElement;
+  private readonly prepareLocal: HTMLButtonElement;
   private readonly confirm: HTMLButtonElement;
   private readonly cancel: HTMLButtonElement;
   private readonly command: HTMLElement;
   private readonly status: HTMLElement;
   private readonly confirmation: HTMLElement;
+  private readonly notice: HTMLElement;
 
   constructor(private readonly root: HTMLElement, private readonly changed: () => void) {
     this.prepare = root.querySelector<HTMLButtonElement>("[data-plan-restart]")!;
+    this.prepareLocal = root.querySelector<HTMLButtonElement>("[data-plan-local-restart]")!;
     this.confirm = root.querySelector<HTMLButtonElement>("[data-confirm-restart]")!;
     this.cancel = root.querySelector<HTMLButtonElement>("[data-cancel-restart]")!;
     this.command = root.querySelector<HTMLElement>("[data-restart-command]")!;
     this.status = root.querySelector<HTMLElement>("[data-restart-status]")!;
     this.confirmation = root.querySelector<HTMLElement>("[data-restart-confirmation]")!;
+    this.notice = root.querySelector<HTMLElement>("[data-restart-notice]")!;
     this.prepare.addEventListener("click", () => void this.run(false));
+    this.prepareLocal.addEventListener("click", () => void this.run(false, true));
     this.confirm.addEventListener("click", () => void this.run(true));
     this.cancel.addEventListener("click", () => {
       this.plan = undefined;
@@ -56,16 +70,19 @@ export class ReceiverRestartControls {
   update(context: Context): void {
     if (this.context?.endpoint !== context.endpoint) {
       this.plan = undefined;
-      this.commandLine = "";
-      this.message = "";
-      this.reconnectingFrom = undefined;
-    } else if (this.context?.runtime !== context.runtime && this.plan) {
+      if (this.reconnecting?.endpoint !== context.endpoint) {
+        this.commandLine = "";
+        this.message = "";
+        this.reconnecting = undefined;
+      }
+    } else if (this.plan && (this.context?.runtime !== context.runtime || this.context?.storeRevision !== context.storeRevision)) {
       this.plan = undefined;
       this.commandLine = "";
     }
-    if (this.reconnectingFrom && context.enabled && context.runtime && this.reconnectingFrom !== context.runtime) {
-      this.reconnectingFrom = undefined;
-      this.message = "Receiver restarted and connected.";
+    if (this.reconnecting?.endpoint === context.endpoint && context.enabled && context.runtime &&
+        this.reconnecting.runtime !== context.runtime) {
+      this.reconnecting = undefined;
+      this.message = `Receiver restarted and connected at ${context.endpoint}`;
     }
     this.context = context;
     this.render();
@@ -76,18 +93,24 @@ export class ReceiverRestartControls {
     const local = !!localRestartTarget(endpoint);
     this.root.hidden = !this.desktop;
     this.prepare.disabled = !this.context?.enabled || !local || this.pending || !!this.plan;
+    this.prepareLocal.hidden = !local || !this.context?.canEditLocally;
+    this.prepareLocal.disabled = this.prepare.disabled;
     this.confirm.disabled = !this.context?.enabled || !local || this.pending || !this.plan;
     this.confirmation.hidden = !this.plan;
+    this.notice.textContent = this.plan?.localOnly
+      ? "Active casts will end. The receiver will listen only on this computer for this run."
+      : "Active casts will end. Saved settings take effect on restart.";
     this.command.textContent = this.commandLine;
     this.command.hidden = !this.commandLine;
     this.status.textContent = this.message || (endpoint && !local ? "Restart requires a local Windows receiver." : "");
     this.status.hidden = !this.status.textContent;
   }
 
-  private async run(restart: boolean): Promise<void> {
+  private async run(restart: boolean, localOnly = false): Promise<void> {
     const context = this.context;
     const target = localRestartTarget(context?.endpoint ?? "");
-    if (!this.desktop || !context?.enabled || !target || this.pending || (restart && !this.plan)) return;
+    if (!this.desktop || !context?.enabled || !target || this.pending || (restart && !this.plan) ||
+        (localOnly && !context.canEditLocally)) return;
     const expected = this.plan;
     this.plan = undefined;
     this.pending = true;
@@ -96,16 +119,19 @@ export class ReceiverRestartControls {
     const sameEndpoint = () => this.context?.endpoint === context.endpoint;
     try {
       if (restart) {
-        const result = await invoke<{ commandLine: string }>("restart_receiver", { ...target, expected });
+        const result = await invoke<RestartResult>("restart_receiver", { ...target, expected });
         if (sameEndpoint()) {
+          const address = result.address === "::1" ? "[::1]" : result.address;
+          const next = new URL(`ws://${address}:${result.port}/`).href;
           this.commandLine = result.commandLine;
           this.message = "Receiver restarted. Reconnecting…";
-          this.reconnectingFrom = context.runtime;
-          context.reconnect(context.endpoint);
+          this.reconnecting = { runtime: context.runtime, endpoint: next };
+          context.reconnect(context.endpoint, next);
         }
       } else {
-        const plan = await invoke<RestartPlan>("receiver_restart_plan", target);
-        if (sameEndpoint() && this.context?.runtime === context.runtime && context.runtime) {
+        const plan = await invoke<RestartPlan>("receiver_restart_plan", localOnly ? { ...target, localOnly } : target);
+        if (sameEndpoint() && this.context?.runtime === context.runtime && context.runtime &&
+            this.context.storeRevision === context.storeRevision) {
           this.plan = plan;
           this.commandLine = plan.commandLine;
           this.message = "";

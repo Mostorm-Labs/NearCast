@@ -267,6 +267,8 @@
 .startup-command,
 .restart-command { background: #14283a; color: #e2eef9; font: 12px/1.6 Consolas, monospace; }
 .receiver-restart:not([hidden]) { display: grid; justify-items: start; gap: 8px; padding: 12px; border: 1px solid var(--module-border); border-radius: 8px; }
+.restart-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.receiver-control-settings h3 { margin: 0 0 8px; font-size: 14px; }
 .restart-command { width: 100%; margin: 0; padding: 8px 10px; border-radius: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .console-operation { justify-content: flex-start; flex-wrap: wrap; background: var(--module-heading); overflow-wrap: anywhere; }
 .console-error { padding: 10px 12px; border: 1px solid #dfafa8; border-radius: 8px; background: #fff3f0; color: #923c30; font-size: 12px; }

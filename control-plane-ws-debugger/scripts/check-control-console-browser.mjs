@@ -18,15 +18,21 @@ try {
   const target={session:{id:'fixture-webcast',generation:'18446744073709551614'},slotId:0,bindingGeneration:'9007199254740993',lifecycleGeneration:'12'};
   const values={layoutMode:'grid',contentAdaptation:'auto-fit',audioControlMode:'manual',audioMixMode:'exclusive',capacity:2,enabledProtocols:['hid','airplay','webcast'],profileHint:'unified',presentationAutoEnter:true,presentationMode:'manual',presentationSidebar:'right',presentationAudioFollow:true,presentationFocusOnDoubleClick:true,presentationGridOnDoubleClick:false,canvasMode:'adaptive',baseWidth:1280,baseHeight:720,maxWidth:1920,maxHeight:1080};
   const restartCalls=[];
-  const commandLine='"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -File "C:\\Receiver Build\\Run-NearCast.ps1" -r -path "C:\\Receiver Build\\nearcast.exe" --control-bind 127.0.0.1 --control-port 18720';
+  const commandLine='"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -File "C:\\Receiver Build\\Run-NearCast.ps1" -r -path "C:\\Receiver Build\\nearcast.exe"';
   const plan={processId:42,startTicks:'639307614096777003',executable:'C:\\Receiver Build\\nearcast.exe',port:18720,binding:'127.0.0.1',receiptHash:'abc',commandLine};
   await page.exposeFunction('testRestartInvoke', (method, args) => {
     restartCalls.push({method,args});
-    if(method==='receiver_restart_plan')return plan;
+    if(method==='receiver_restart_plan')return args.localOnly ?
+      {...plan,port:args.port,localOnly:true,commandLine:commandLine+' --control-bind 127.0.0.1'} : plan;
     assert.equal(method,'restart_receiver');
     const newRuntime='00000000-0000-4000-8000-000000000002';
     caps.runtimeInstanceId=snapshot.controlSync.runtimeInstanceId=prefs.runtimeInstanceId=newRuntime;
-    return {processId:43,commandLine};
+    Object.assign(prefs.applied,prefs.configured);
+    if(prefs.applied.controlListenOnLan) {
+      caps.presentationSettings.supportsPersistence=false;
+      prefs.supportsPersistence=false;
+    }
+    return {processId:43,commandLine,address:'127.0.0.1',port:prefs.applied.controlPort};
   });
   await page.addInitScript(()=>{
     window.isTauri=true;
@@ -47,7 +53,7 @@ try {
     recoveredFromBackup:false,configured:{airplayName:'Saved fixture',airplayRandomPassword:true},
     applied:{airplayName:'NearCast browser fixture',airplayRandomPassword:true},persistedOverrides:{airplayName:'Saved fixture',airplayRandomPassword:true}};
   const advanceStore=()=>{prefs.storeRevision=String(BigInt(prefs.storeRevision)+1n);snapshot.presentationSettings.storeRevision=prefs.storeRevision;};
-  await page.routeWebSocket('ws://127.0.0.1:18720/', socket=>{
+  await page.routeWebSocket(/^ws:\/\/127\.0\.0\.1:(18720|18724)\/$/, socket=>{
     peer=socket;
     socket.onMessage(raw=>{
       const request=JSON.parse(String(raw));
@@ -79,6 +85,8 @@ try {
         else{
           assert.equal(params.persist,true);
           Object.assign(prefs.persistedOverrides,params.patch);
+          for (const key of prefs.restartOnlyFields ?? []) if (key in params.patch) prefs.configured[key]=params.patch[key];
+          prefs.pendingRestart=(prefs.restartOnlyFields ?? []).filter(key=>prefs.configured[key]!==prefs.applied[key]);
         }
         result={persistenceStatus:'stored',applicationStatus:params.patch?.airplayName?'pending':'pendingRestart',settings:structuredClone(prefs)};
       }
@@ -376,6 +384,16 @@ try {
   assert.match(await page.locator('.touchback-feedback').innerText(),/未宣告/);
   assert.equal(writes.length,13,'older receivers keep their preview and temporary rename');
 
+  await openModule('Receiver settings');
+  await page.locator('[data-group="Next startup"]').click();
+  const portRow=page.locator('[data-receiver-control="controlPort"]');
+  const portEditor=portRow.locator('input');
+  const lanEditor=page.locator('[data-receiver-control="controlListenOnLan"] select');
+  assert.equal(await portRow.isVisible(),true,'an older RX still shows where WS port settings belong');
+  assert.equal(await portEditor.isDisabled(),true,'an older RX cannot save the endpoint');
+  assert.match(await portRow.locator('.setting-values').textContent(),/Default: 7020/);
+  assert.match(await page.locator('[data-control-endpoint-status]').textContent(),/does not support/);
+
   caps.methods.push('cast.getReceiverSettings','cast.setReceiverSettings','cast.restoreReceiverSettings');
   snapshot.presentationSettings.lockedFields=['profileHint'];
   snapshot.presentationSettings.storeRevision=prefs.storeRevision;
@@ -434,18 +452,73 @@ try {
   snapshot.presentationSettings.activeStartup.startupWindowMode='fullscreen';
   await page.locator('[data-refresh]').click();
   await page.waitForFunction(()=>!document.querySelector('[data-apply="topBarTrigger"]').disabled);
+  const saveChanges = page.locator('[data-console-persist]');
+  assert.equal(await saveChanges.isChecked(),true,'a read-only connection does not clear the selected save policy');
+  assert.equal(await page.locator('[data-apply="topBarTrigger"]').textContent(),'Apply & save');
   assert.equal(await page.locator('[data-field="topBarTrigger"] select').inputValue(),'"canvas-click"');
   assert.match(await page.locator('[data-field="topBarTrigger"] option:checked').textContent(),/Auto-hide after 4 s idle/);
   await page.locator('[data-field="topBarTrigger"] select').selectOption('"top-click"');
   await page.locator('[data-apply="topBarTrigger"]').click();
   await page.waitForFunction(()=>document.querySelector('[data-field="topBarTrigger"] .setting-values').textContent.includes('Configured: top-click'));
   assert.deepEqual(writes.at(-1).params.patch,{topBarTrigger:'top-click'});
-  assert.equal(writes.at(-1).params.persist,false);
+  assert.equal(writes.at(-1).params.persist,true);
+  assert.match(await page.locator('[data-field="topBarTrigger"] .setting-values').textContent(),/Saved: top-click/);
+  await saveChanges.uncheck();
+  await page.locator('[data-field="topBarShowCastCode"] select').selectOption('true');
+  await page.locator('[data-apply="topBarShowCastCode"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-field="topBarShowCastCode"] .setting-values').textContent.includes('Configured: On'));
+  assert.deepEqual(writes.at(-1).params.patch,{topBarShowCastCode:true});
+  assert.equal(writes.at(-1).params.persist,false,'the unchecked preference keeps live changes temporary');
+  assert.match(await page.locator('[data-field="topBarShowCastCode"] .setting-values').textContent(),/Saved: Off/);
   await page.locator('[data-field="startupWindowMode"] select').selectOption('"windowed"');
   await page.locator('[data-apply="startupWindowMode"]').click();
   await page.waitForFunction(()=>document.querySelector('[data-field="startupWindowMode"] .setting-flags').textContent.includes('Restart pending'));
   assert.deepEqual(writes.at(-1).params.patch,{startupWindowMode:'windowed'});
   assert.equal(writes.at(-1).params.persist,true);
+  await saveChanges.check();
+  const writeCount = writes.length;
+  await page.reload();
+  await openModule('Receiver settings');
+  await page.locator('[data-group="Window"]').click();
+  assert.equal(await saveChanges.isChecked(),true,'reopening the debugger remembers the save policy');
+  assert.equal(await saveChanges.isDisabled(),true);
+  assert.match(await page.locator('.settings-help').textContent(),/Connect to the receiver/);
+  assert.equal(await page.locator('[data-field="topBarTrigger"] select').inputValue(),'','disconnected fields do not display an unconfirmed value');
+  assert.doesNotMatch(await page.locator('[data-field="topBarTrigger"] .setting-flags').textContent(),/Not supported/);
+  await page.locator('#connectButton').click();
+  await page.waitForFunction(()=>!document.querySelector('[data-console-persist]').disabled);
+  assert.equal(await page.locator('[data-apply="topBarTrigger"]').textContent(),'Apply & save');
+  assert.equal(await page.locator('[data-field="topBarTrigger"] select').inputValue(),'"top-click"');
+  assert.match(await page.locator('[data-field="startupWindowMode"] .setting-values').textContent(),/Saved: windowed/);
+  assert.equal(writes.length,writeCount,'reopening and connecting reads the receiver without replaying writes');
+  prefs.restartOnlyFields=['controlPort','controlListenOnLan'];
+  Object.assign(prefs.configured,{controlPort:7020,controlListenOnLan:false});
+  Object.assign(prefs.applied,{controlPort:18720,controlListenOnLan:false});
+  await page.locator('[data-refresh]').click();
+  await page.locator('[data-group="Next startup"]').click();
+  await page.waitForFunction(()=>!document.querySelector('[data-receiver-control="controlPort"] input').disabled);
+  assert.equal(await portEditor.inputValue(),'7020','the receiver default is a real editable setting');
+  assert.match(await portRow.locator('.setting-values').textContent(),/Active: 18720 · Next launch: 7020/);
+  await page.getByRole('tab',{name:/Protocol Lab/}).click();
+  await page.getByRole('button',{name:/Set WS debugger port/}).click();
+  assert.equal(await page.locator('#methodInput').inputValue(),'cast.setReceiverSettings');
+  assert.deepEqual(JSON.parse(await page.locator('#paramsInput').inputValue()),{
+    persist:true,patch:{controlPort:7020},runtimeInstanceId:prefs.runtimeInstanceId,expectedStoreRevision:prefs.storeRevision
+  });
+  assert.equal(writes.length,writeCount,'choosing a template prepares the request without sending it');
+  await page.getByRole('tab',{name:'Receiver',exact:true}).click();
+  await portEditor.fill('18724');
+  await page.locator('[data-save-receiver-control="controlPort"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-receiver-control="controlPort"] .setting-values').textContent.includes('Next launch: 18724'));
+  assert.deepEqual(writes.at(-1).params.patch,{controlPort:18724});
+  assert.equal(writes.at(-1).params.persist,true);
+  assert.match(await page.locator('[data-receiver-control="controlPort"] .setting-values').textContent(),/Active: 18720/);
+  await lanEditor.selectOption('true');
+  await page.locator('[data-save-receiver-control="controlListenOnLan"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-receiver-control="controlListenOnLan"] .setting-values').textContent.includes('Next launch: On'));
+  assert.deepEqual(writes.at(-1).params.patch,{controlListenOnLan:true});
+  assert.equal(writes.at(-1).params.persist,true);
+  assert.equal(await page.locator('#endpointInput').inputValue(),'ws://127.0.0.1:18720/','saving does not reconnect the current session');
   const out=process.env.NEARCAST_UI_ARTIFACTS;
   if (out) {
     await mkdir(out,{recursive:true});
@@ -466,7 +539,13 @@ try {
   await page.locator('[data-confirm-restart]').click();
   await page.waitForFunction(()=>document.querySelector('[data-restart-status]').textContent.includes('restarted and connected'));
   assert.deepEqual(restartCalls.at(-1),{method:'restart_receiver',args:{...targetEndpoint,expected:plan}});
+  assert.equal(await page.locator('#endpointInput').inputValue(),'ws://127.0.0.1:18724/','reconnect uses the verified replacement port');
   assert.equal(await page.locator('[data-restart-command]').textContent(),commandLine);
+  await page.locator('[data-plan-local-restart]').click();
+  await page.locator('[data-confirm-restart]').waitFor();
+  assert.deepEqual(restartCalls.at(-1),{method:'receiver_restart_plan',args:{...targetEndpoint,port:18724,localOnly:true}});
+  assert.match(await page.locator('[data-restart-command]').textContent(),/--control-bind 127\.0\.0\.1/);
+  await page.locator('[data-cancel-restart]').click();
   await page.locator('#disconnectButton').click();
   await page.waitForFunction(()=>document.querySelector('#credentialQueryResult').hidden&&document.querySelector('#credentialQueryJson').textContent==='');
   assert.deepEqual(errors,[]);

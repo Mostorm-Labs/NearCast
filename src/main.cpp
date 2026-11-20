@@ -427,9 +427,9 @@ General:
   --no-overlay                           Disable on-screen overlay controls.
 
 Control plane:
-  --control-bind <addr|local|lan|any>    Bind WebSocket control plane. Default: 127.0.0.1.
+  --control-bind <addr|local|lan|any>    Override the WebSocket binding for this launch.
   --control-lan                          Shortcut for --control-bind 0.0.0.0.
-  --control-port <0..65535>              Control plane port. Default: 7020.
+  --control-port <1..65535>              Override the WebSocket port for this launch.
 
 UVC/UAC legacy diagnostics:
   --uvc-match <text>                     Match UVC video device by name substring.
@@ -1064,7 +1064,7 @@ ParsedCommandLine ParseCommandLine()
             if(unifiedArguments && (!ParseUInt32Value(argv[i+1],65535,&value) || value==0)) {
                 ++i;options.controlPort=7020;
                 parsed.ignoredOptions.push_back({{"option","--control-port"},{"reason","invalidValue"},{"applied",false},{"fallback",7020}});
-            } else options.controlPort = ParseUInt32OrKeep(L"--control-port", argv[++i], options.controlPort, 65535);
+            } else options.controlPort = ParseUInt32OrKeep(L"--control-port", argv[++i], options.controlPort.value_or(7020), 65535);
         } else if (arg == L"--no-overlay") {
             options.enableOverlay = false;
             options.hid.enableOverlay = false;
@@ -1367,8 +1367,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         const auto auth=unified?(preferences["airplayRandomPassword"].get<bool>()?"randomPerConnection":"none"):
             parsed.options.airplay.authMode==AirPlayAuthMode::RandomPassword?"randomPerConnection":
             parsed.options.airplay.authMode==AirPlayAuthMode::None?"none":"legacyOnly";
+        std::optional<std::uint16_t> portOverride;
+        std::optional<std::string> bindOverride;
+        if(parsed.options.controlPort)portOverride=static_cast<std::uint16_t>(*parsed.options.controlPort);
+        if(parsed.options.controlBindAddress)bindOverride=LaunchUtf8(*parsed.options.controlBindAddress);
+        const auto endpoint=nearcast::control::ResolveReceiverControlEndpoint(stored,portOverride,bindOverride);
         const nlohmann::json report={{"schemaVersion",1},{"valid",valid},{"profile",profile},
             {"startup",startup},{"settingsPersistence",unified},{"settingsStorageState",unified?stored.state:"unavailable"},
+            {"controlPort",endpoint.port},{"controlBindAddress",endpoint.bindAddress},
             {"ignoredOptions",parsed.ignoredOptions},{"airplayAuthentication",auth},{"airplayName",name},
             {"internalDebug",parsed.options.internalDebug},{"runtimeInitialized",false}};
         const auto json=report.dump(-1,' ',true)+"\n";
@@ -1487,15 +1493,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         backendName = L"self-test";
     }
 
-    Log::Write(L"Starting NearHub Cast. source='%s', UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, control=ws://%s:%u/, preview-sink='%d', overlay=%s",
+    Log::Write(L"Starting NearHub Cast. source='%s', UVC match='%s', UAC match='%s', video-backend='%s', video-format='%s', video-fps=%u, preview-sink='%d', overlay=%s",
         SourceModeName(options.sourceMode),
         options.uvcMatch.c_str(),
         options.uacMatch.c_str(),
         backendName,
         options.preferH264 ? L"h264" : L"auto",
         options.targetVideoFps,
-        options.controlBindAddress.c_str(),
-        options.controlPort,
         static_cast<int>(options.previewSinkMode),
         options.enableOverlay ? L"enabled" : L"disabled");
     if (options.sourceMode == AppSourceMode::Hid || options.sourceMode == AppSourceMode::All) {

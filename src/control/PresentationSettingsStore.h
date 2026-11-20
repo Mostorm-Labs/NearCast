@@ -49,4 +49,14 @@ bool IsTopBarVisibilityField(const std::string& field);
 bool IsAirPlayPreferenceValue(const std::string& field, const nlohmann::json& value);
 nlohmann::json ResolveAirPlayPreferences(const SettingsStoreObservation& stored,
     const nlohmann::json& startup, bool defaultRandomPassword = false);
+
+inline constexpr std::uint16_t kDefaultReceiverControlPort = 7020;
+struct ReceiverControlEndpoint {
+    std::uint16_t port = kDefaultReceiverControlPort;
+    std::string bindAddress = "127.0.0.1";
+    bool ListensOnLan() const { return bindAddress != "127.0.0.1" && bindAddress != "::1"; }
+};
+bool IsReceiverControlPreferenceValue(const std::string& field, const nlohmann::json& value);
+ReceiverControlEndpoint ResolveReceiverControlEndpoint(const SettingsStoreObservation& stored,
+    std::optional<std::uint16_t> portOverride = {}, const std::optional<std::string>& bindOverride = {});
 } // namespace nearcast::control

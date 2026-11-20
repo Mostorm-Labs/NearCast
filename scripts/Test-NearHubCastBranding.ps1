@@ -19,8 +19,7 @@ $visibleFiles = @(
     'src/ui/AirPlayPasswordToast.cpp',
     'src/ui/PresentationControls.cpp',
     'src/airplay/uxplay_runtime.cpp',
-    'scripts/NearCastFeedbackUploader.Gui.cs',
-    'scripts/NearCast-GStreamer-Diagnostics.Launcher.cs',
+    'control-plane-ws-debugger/src/tools-workspace.ts',
     'control-plane-ws-debugger/src/control-console.ts',
     'control-plane-ws-debugger/src/main.ts',
     'control-plane-ws-debugger/src/workspace-shell.ts',
@@ -38,11 +37,11 @@ foreach ($relative in $visibleFiles) {
     }
 }
 ${presentationCopy} = Get-Content -Raw -LiteralPath (Join-Path $Root 'src/ui/PresentationControls.cpp')
-if ($presentationCopy -notmatch 'NearHub Cast' -or $presentationCopy -notmatch 'joined\. Double-click to show all\.') {
-    throw 'Focus admission notice must use the NearHub Cast product label.'
+if ($presentationCopy -notmatch 'region\.protocol=="hid"\?"NearHub Cast"') {
+    throw 'The HID source label must use NearHub Cast branding.'
 }
 ${scriptToolsText} = Get-Content -Raw -LiteralPath (Join-Path $Root 'scripts/Package-NearCast-ScriptTools.ps1')
-foreach ($required in @('NearHub Cast script tools', 'NearHub Cast ControlPlane WS Debugger', 'NearHub Cast Tools Manager', 'NearHub Cast GStreamer diagnostics', 'NearHub Cast mDNS diagnostics')) {
+foreach ($required in @('NearHub Cast script tools', 'NearHub Cast Debugger.exe', 'diagnostics/NearCastMdnsDiagnostics.exe', 'device-tools/NA20-NT10-Tail-Tool.exe')) {
     if ($scriptToolsText -notmatch [regex]::Escape($required)) { throw "Script-tools package is missing visible product copy: $required" }
 }
 foreach ($forbiddenPackageCopy in @('# NearCast ControlPlane WS Debugger', '# NearCast Tools Manager', '# NearCast GStreamer diagnostics', '# NearCast mDNS diagnostics', 'NearCast ControlPlane WS Debugger Tauri release exe', 'NearCast tools manager', 'NearCast GStreamer diagnostics tool')) {

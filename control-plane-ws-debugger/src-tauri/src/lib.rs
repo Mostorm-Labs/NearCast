@@ -1,4 +1,5 @@
 use tauri::{Manager, PhysicalPosition, PhysicalSize};
+mod local_tools;
 mod receiver_restart;
 
 fn available_inner(work: PhysicalSize<u32>, frame: PhysicalSize<u32>) -> PhysicalSize<u32> {
@@ -37,6 +38,7 @@ fn fit_to_work_area(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            local_tools::run_debugger_tool,
             receiver_restart::receiver_restart_plan,
             receiver_restart::restart_receiver
         ])
@@ -50,7 +52,7 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running NearHub Cast ControlPlane WS Debugger");
+        .expect("error while running NearHub Cast Debugger");
 }
 
 #[cfg(test)]

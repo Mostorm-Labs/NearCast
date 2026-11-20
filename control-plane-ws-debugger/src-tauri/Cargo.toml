@@ -1,10 +1,15 @@
 [package]
 name = "nearcast-control-plane-ws-debugger"
 version = "0.1.0"
-description = "NearCast ControlPlane WebSocket debugger"
+description = "NearHub Cast Debugger"
 authors = ["NearCast contributors"]
 edition = "2021"
 rust-version = "1.77.2"
+default-run = "nearhub-cast-debugger"
+
+[[bin]]
+name = "nearhub-cast-debugger"
+path = "src/main.rs"
 
 [lib]
 name = "nearcast_control_plane_ws_debugger_lib"
@@ -20,6 +25,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # cookie 0.18.1 still calls the pre-0.3.52 time parsing API.
 time = "=0.3.44"
+
+[target.'cfg(windows)'.dependencies]
+getrandom = "0.3"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

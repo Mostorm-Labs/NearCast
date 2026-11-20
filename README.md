@@ -23,19 +23,10 @@ NearCast 把 HID/AXTP 的连接管理交给 `third_party/axent`。Axent 负责�
 
 ## 快速运行
 
-仓库内提供可直接下载使用的单文件 Windows 工具
-[`NearCastToolsManager.exe`](tools/windows/NearCastToolsManager.exe)，可查询 Mosapi
-上的 MSI/script-tools 版本、查看本机当前已安装版本，并完成下载、安装、安装后运行、
-运行和停止。它不属于
-NearCast MSI 或 release 包；源码、重建方法和校验信息见
-[`tools/windows/README.md`](tools/windows/README.md)。
-
-同一目录还提供独立的
-[`NearCastFeedbackUploader.exe`](tools/windows/NearCastFeedbackUploader.exe)，以及
-无暂停的日志上传脚本 [Upload-NearCastLogs.bat](scripts/Upload-NearCastLogs.bat)。
-它默认收集 `C:\Program Files\NearCast` 下的 `nearcast-*.log`，使用
-`developer@auditoryworks.tech` 作为邮箱；Tools Manager 的本机控制区也提供相同的
-上传入口。
+发布页的脚本工具包提供 **NearHub Cast Debugger**。在 **Tools** 页签可查询 Mosapi 版本、
+下载并校验 MSI 和脚本包、安装或启停本机接收端。在 **Diagnostics** 页签可检查 GStreamer，
+以及打包诊断日志与已保存配置。点击确认后可向 Mosapi 提交反馈。命令行可继续使用
+[Upload-NearCastLogs.bat](scripts/Upload-NearCastLogs.bat)。
 
 现场最推荐使用发布页里的独立 `NearCast-vX.Y.Z.Build-script-tools.zip`。把它解压到普通工具目录后，可直接在该目录运行：
 
@@ -286,7 +277,9 @@ Windows 发布包由 [scripts/Package-NearCast-Windows.ps1](scripts/Package-Near
 
 PDB 会进入单独的 symbols 包。`README.md`、`docs\`、`config\` 和三方 notices 默认不进入主包，除非打包脚本显式传入对应 include 开关。`-IncludeDocs` 只复制白名单文档，包括 [docs/ROADMAP.MD](docs/ROADMAP.MD)。
 
-安装、启动、停止和 ControlPlane WebSocket 调试工具通过独立的 `NearCast-vX.Y.Z.Build-script-tools.zip` 分发。该工具包采用平铺结构，根目录直接包含 `Install-NearCast.bat`、`Run-NearCast.bat`、`Stop-NearCast.bat` 和 `NearCast ControlPlane WS Debugger.exe`，应解压到安装目录之外的普通工作目录。
+独立的 `NearCast-vX.Y.Z.Build-script-tools.zip` 应解压到安装目录之外的工作目录。
+根目录提供 `NearHub Cast Debugger.exe` 和既有 BAT 入口。安装与上传依赖归入
+`automation`，mDNS 工具放在 `diagnostics`，配对和 AXTP 命令行工具放在 `device-tools`。
 
 GitHub Windows workflow 会通过预构建 AirPlay dependency archive 构建 HID + AirPlay 包。当前归档可从 [NearCast AirPlay dependencies Release 页面](https://github.com/Mostorm-Labs/NearCast/releases#release-airplay-deps-windows-x64-20260916-nc-msp-02)查看；相关变量：
 

@@ -95,6 +95,7 @@ public:
 
 struct UnifiedCastHost::Impl {
     UnifiedCastHostOptions options;
+    control::ReceiverControlEndpoint activeControlEndpoint;
     Json airplayPreferences;
     Json appliedWindowPreferences;
     std::string automaticAirPlayName;
@@ -669,22 +670,28 @@ struct UnifiedCastHost::Impl {
         return outcome;
     }
     bool AllowsWsPreferenceWrites()const {
-        return options.controlBindAddress=="127.0.0.1" || options.controlBindAddress=="::1";
+        return !activeControlEndpoint.ListensOnLan();
     }
     Json ReceiverSettings() {
         const auto stored=control->StoredSettings();
         const auto airplay=AirPlayState();
+        const auto nextEndpoint=control::ResolveReceiverControlEndpoint(stored);
+        auto configured=airplayPreferences;
+        configured["controlPort"]=nextEndpoint.port;
+        configured["controlListenOnLan"]=nextEndpoint.ListensOnLan();
         const Json applied={{"airplayName",airplay.at("displayName")},
-            {"airplayRandomPassword",options.airplay.randomPassword}};
+            {"airplayRandomPassword",options.airplay.randomPassword},
+            {"controlPort",endpoint.LocalPort()},{"controlListenOnLan",activeControlEndpoint.ListensOnLan()}};
         auto pending=Json::array();
-        if(airplayPreferences.at("airplayRandomPassword")!=applied.at("airplayRandomPassword"))
-            pending.push_back("airplayRandomPassword");
+        for(const auto* field:{"airplayRandomPassword","controlPort","controlListenOnLan"})
+            if(configured.at(field)!=applied.at(field))pending.push_back(field);
         return {{"runtimeInstanceId",control->RuntimeInstanceId()},
             {"storeRevision",std::to_string(stored.revision.value_or(0))},
             {"storageState",stored.state},{"backupAvailable",stored.backupAvailable},
             {"recoveredFromBackup",stored.recoveredFromBackup},
             {"supportsPersistence",stored.writable && AllowsWsPreferenceWrites()},
-            {"configured",airplayPreferences},{"applied",applied},{"airplayEnabled",Enabled("airplay")},
+            {"restartOnlyFields",Json::array({"airplayRandomPassword","controlPort","controlListenOnLan"})},
+            {"configured",configured},{"applied",applied},{"airplayEnabled",Enabled("airplay")},
             {"publishState",airplay.at("publishState")},{"pendingRestart",pending},
             {"persistedOverrides",stored.overrides}};
     }
@@ -717,13 +724,22 @@ struct UnifiedCastHost::Impl {
         const auto& patch=params.at("patch");
         const auto field=patch.begin().key();
         const auto& value=patch.begin().value();
-        if(!control::IsAirPlayPreferenceValue(field,value))return {Status::invalid_argument(),Json::object()};
+        const bool controlPreference=control::IsReceiverControlPreferenceValue(field,value);
+        if(!controlPreference && !control::IsAirPlayPreferenceValue(field,value))
+            return {Status::invalid_argument(),Json::object()};
+        if(controlPreference && !params.at("persist").get<bool>())
+            return {Status::invalid_argument(),{{"reason","SETTINGS_REQUIRE_PERSISTENCE"}}};
         Result result{Status::success(),{{"persistenceStatus","notRequested"}}};
         if(params.at("persist").get<bool>()) {
             result=control->WriteReceiverSettings(patch,std::nullopt,*expected);
             if(!result.status.ok())return result;
         } else if(control->StoredSettings().revision.value_or(0)!=*expected) {
             return {Status::invalid_state(),{{"reason","SETTINGS_STORE_CHANGED"}}};
+        }
+        if(controlPreference) {
+            result.body["settings"]=ReceiverSettings();
+            result.body["applicationStatus"]=result.body.at("settings").at("applied").at(field)==value?"unchanged":"pendingRestart";
+            return result;
         }
         airplayPreferences[field]=value;
         std::string application="pendingRestart";
@@ -1034,6 +1050,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         s.store=std::move(s.options.settingsStore);
         auto observed=s.options.initialSettings?*s.options.initialSettings:
             s.store?s.store->Read():control::SettingsStoreObservation{};
+        s.activeControlEndpoint=control::ResolveReceiverControlEndpoint(observed,s.options.controlPort,s.options.controlBindAddress);
         if(!s.store)observed.state="unavailable";
         if(s.options.initialSettings) {
             config.lockedFields.push_back("profileHint");
@@ -1197,7 +1214,8 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         config.startup=s.startup;config.store=s.store;config.initialStore=std::move(observed);
         s.control=std::make_unique<control::UnifiedControlService>(std::move(config),std::move(callbacks));
         s.uiClient=control::NewControlUuid();s.control->Poll();
-        if(FAILED(s.endpoint.Start(s.options.controlPort,s.options.controlBindAddress,s.Bindings())))throw std::runtime_error("control endpoint startup failed");
+        if(FAILED(s.endpoint.Start(s.activeControlEndpoint.port,s.activeControlEndpoint.bindAddress,s.Bindings())))
+            throw std::runtime_error("control endpoint startup failed");
         if(!s.options.startupPreferences.empty())
             s.control->WriteReceiverSettings(s.options.startupPreferences,std::nullopt,storeRevision);
         s.started=true;return true;
@@ -1224,6 +1242,7 @@ void UnifiedCastHost::Stop() {
 std::shared_ptr<control::UnifiedRuntimeControl::Runtime> UnifiedCastHost::Runtime()const{return impl_->runtime;}
 control::UnifiedControlService* UnifiedCastHost::Control()const{return impl_->control.get();}
 std::uint16_t UnifiedCastHost::ControlPort()const{return impl_->endpoint.LocalPort();}
+const std::string& UnifiedCastHost::ControlBindAddress()const{return impl_->activeControlEndpoint.bindAddress;}
 sources::UnifiedHidReceiverHost* UnifiedCastHost::Hid()const{return impl_->hid.get();}
 airplay::AirPlayReceiverProvider* UnifiedCastHost::AirPlayProvider()const{return impl_->air.get();}
 airplay::AirPlayProtocolService* UnifiedCastHost::AirPlayService()const{return impl_->service.get();}

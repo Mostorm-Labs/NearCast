@@ -14,8 +14,8 @@ struct UnifiedCastHostOptions {
     control::ControlJson startupPreferences=control::ControlJson::object();
     std::optional<control::SettingsStoreObservation> initialSettings;
     std::string installationEndpoint;
-    std::uint16_t controlPort=7020;
-    std::string controlBindAddress="127.0.0.1";
+    std::optional<std::uint16_t> controlPort;
+    std::optional<std::string> controlBindAddress;
     // visible permits automatic display on admission/auth; Start is hidden.
     bool controls=true,visible=true,syntheticOutput=false,mediaDiagnostics=false;
     bool internalDebug=false; // Local diagnostic panel only; does not gate WS control.
@@ -42,6 +42,7 @@ public:
     std::shared_ptr<control::UnifiedRuntimeControl::Runtime> Runtime()const;
     control::UnifiedControlService* Control()const;
     std::uint16_t ControlPort()const;
+    const std::string& ControlBindAddress()const;
     sources::UnifiedHidReceiverHost* Hid()const;
     airplay::AirPlayReceiverProvider* AirPlayProvider()const;
     airplay::AirPlayProtocolService* AirPlayService()const;

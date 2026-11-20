@@ -8,6 +8,8 @@ pub struct RestartPlan {
     executable: String,
     port: u16,
     binding: String,
+    #[serde(default)]
+    local_only: bool,
     receipt_hash: String,
     command_line: String,
 }
@@ -17,6 +19,8 @@ pub struct RestartPlan {
 pub struct RestartResult {
     process_id: u32,
     command_line: String,
+    address: String,
+    port: u16,
 }
 
 fn validate_endpoint(address: &str, port: u16) -> Result<(), String> {
@@ -64,10 +68,14 @@ fn run<T: DeserializeOwned>(_request: serde_json::Value) -> Result<T, String> {
 }
 
 #[tauri::command]
-pub async fn receiver_restart_plan(address: String, port: u16) -> Result<RestartPlan, String> {
+pub async fn receiver_restart_plan(
+    address: String,
+    port: u16,
+    local_only: Option<bool>,
+) -> Result<RestartPlan, String> {
     validate_endpoint(&address, port)?;
     tauri::async_runtime::spawn_blocking(move || {
-        run(serde_json::json!({"action":"plan","address":address,"port":port}))
+        run(serde_json::json!({"action":"plan","address":address,"port":port,"localOnly":local_only.unwrap_or(false)}))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -81,7 +89,11 @@ pub async fn restart_receiver(
 ) -> Result<RestartResult, String> {
     validate_endpoint(&address, port)?;
     tauri::async_runtime::spawn_blocking(move || {
-        run(serde_json::json!({"action":"restart","address":address,"port":port,"expected":expected}))
+        let _operation = crate::local_tools::lock_operation()?;
+        let result: RestartResult =
+            run(serde_json::json!({"action":"restart","address":address,"port":port,"expected":expected}))?;
+        validate_endpoint(&result.address, result.port)?;
+        Ok(result)
     })
     .await
     .map_err(|error| error.to_string())?

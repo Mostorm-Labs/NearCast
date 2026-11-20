@@ -93,6 +93,9 @@ for ($i = 1; $i -lt $Arguments.Count; ++$i) {
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $installer = Join-Path $scriptDir 'Install-NearCast.ps1'
 $runner = Join-Path $scriptDir 'Run-NearCast.bat'
+if ([IO.Path]::GetFileName($scriptDir) -eq 'automation' -and !(Test-Path -LiteralPath $runner -PathType Leaf)) {
+    $runner = Join-Path (Split-Path -Parent $scriptDir) 'Run-NearCast.bat'
+}
 if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Installer helper was not found: $installer" }
 if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) { throw "Run-NearCast.bat was not found: $runner" }
 

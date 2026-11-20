@@ -49,7 +49,8 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
     const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1440,900);
     SetWindowPos(parent,HWND_TOP,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);
-    auto click=[&](POINT point){require(GetAncestor(WindowFromPoint(point),GA_ROOTOWNER)==parent,"input point belongs only to the fixture");require(SetCursorPos(point.x,point.y)!=FALSE,"owned pointer position");INPUT input[2]{};input[0].type=input[1].type=INPUT_MOUSE;input[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;input[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;require(SendInput(2,input,sizeof(INPUT))==2,"owned UI click");};
+    auto clickOwned=[&](HWND owner,POINT point){require(GetAncestor(WindowFromPoint(point),GA_ROOTOWNER)==owner,"input point belongs only to the fixture");require(SetCursorPos(point.x,point.y)!=FALSE,"owned pointer position");INPUT input[2]{};input[0].type=input[1].type=INPUT_MOUSE;input[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;input[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;require(SendInput(2,input,sizeof(INPUT))==2,"owned UI click");};
+    auto click=[&](POINT point){clickOwned(parent,point);};
     auto activate=[&]{require(host.Controls()->RaiseWindow(),"raise owned input window");if(GetAncestor(GetForegroundWindow(),GA_ROOT)!=parent){const auto d=GetDpiForWindow(parent)/96.0;POINT p{LONG(400*d),LONG(28*d)};ClientToScreen(parent,&p);click(p);}wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"owned window is actually foreground");SendMessageW(parent,WM_TIMER,1,0);Sleep(100);SendMessageW(parent,WM_TIMER,1,0);};
     activate();
     Microsoft::WRL::ComPtr<IUIAutomation> automation;require(SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&automation))),"real UI Automation client");
@@ -200,10 +201,22 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     }
     Sleep(20);inject(1,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
     wait([&]{return endpoint.contacts.size()==1;},"native Down traverses the actual R2 stream");
-    HWND peer=CreateWindowExW(0,L"STATIC",L"Owned pause peer",WS_OVERLAPPEDWINDOW,1700,20,400,260,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    MONITORINFO monitor{sizeof(monitor)};
+    require(GetMonitorInfoW(MonitorFromWindow(parent,MONITOR_DEFAULTTONEAREST),&monitor),"owned foreground peer monitor");
+    const auto& workArea=monitor.rcWork;
+    constexpr int peerWidth=360,peerHeight=240;
+    HWND peer=CreateWindowExW(0,L"STATIC",L"Owned pause peer",WS_OVERLAPPEDWINDOW,
+        workArea.right-peerWidth-16,workArea.top+16,peerWidth,peerHeight,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     require(peer!=nullptr,"owned foreground peer");struct PeerOwner {HWND hwnd;~PeerOwner(){DestroyWindow(hwnd);}} peerOwner{peer};
     ShowWindow(peer,SW_SHOW);SetForegroundWindow(peer);
-    wait([&]{const auto s=state();return GetAncestor(GetForegroundWindow(),GA_ROOT)==peer&&s.at("diagnosticReason")=="INPUT_WINDOW_INACTIVE";},"background window reports pause without revoking either gate");
+    if(GetAncestor(GetForegroundWindow(),GA_ROOT)!=peer){
+        require(SetWindowPos(peer,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)!=FALSE,"foreground peer is reachable");
+        POINT peerPoint{24,24};
+        require(ClientToScreen(peer,&peerPoint)!=FALSE,"foreground peer coordinates");
+        clickOwned(peer,peerPoint);
+    }
+    wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==peer;},"owned foreground peer actually takes focus");
+    wait([&]{return state().at("diagnosticReason")=="INPUT_WINDOW_INACTIVE";},"background window reports pause without revoking either gate");
     wait([&]{return endpoint.contacts.empty();},"pause Cancel reaches the peer while local capture is ineffective");
     const auto paused=state();require(paused.at("receiverOptIn").get<bool>()&&paused.at("controllerRequested").get<bool>()&&paused.at("lifecycleState")=="active"&&!paused.at("effectiveEnabled").get<bool>(),"paused control remains authorized with its original stream");
     inject(1,POINTER_FLAG_UP);ShowWindow(peer,SW_HIDE);activate();

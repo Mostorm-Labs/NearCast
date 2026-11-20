@@ -66,7 +66,7 @@ jobs:
 
     defaults:
       run:
-        shell: ${{ inputs.self_hosted && 'powershell' || 'pwsh' }}
+        shell: pwsh
 
     steps:
       - name: Checkout
@@ -77,6 +77,7 @@ jobs:
 
       - name: Checkout prerelease tooling
         if: inputs.development
+        shell: powershell
         run: |
           git worktree prune --expire now
           if ($LASTEXITCODE -ne 0) { throw 'Could not prune stale release tooling checkouts' }
@@ -743,7 +744,7 @@ jobs:
       contents: write
     defaults:
       run:
-        shell: ${{ inputs.self_hosted && 'powershell' || 'pwsh' }}
+        shell: pwsh
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Prepare the self-hosted Windows publishing environment
@@ -774,7 +775,7 @@ jobs:
       actions: read
     defaults:
       run:
-        shell: ${{ inputs.self_hosted && 'powershell' || 'pwsh' }}
+        shell: pwsh
     needs: [release, publish]
     if: ${{ !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
 

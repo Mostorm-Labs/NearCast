@@ -49,7 +49,7 @@ Set `self_hosted=true` to build, test, sign, and publish on the registered
 `nearcast-windows-signing` Windows host. The workflow runs the same checks
 and transfers artifacts between jobs when GitHub-hosted compute is unavailable.
 The runner account needs x64 MSVC 14.50 or newer, a Windows SDK, CMake, Ninja,
-Git for Windows, GitHub CLI, Bonjour, and an interactive session for UI tests.
+Git for Windows, GitHub CLI, PowerShell 7, Bonjour, and an interactive session for UI tests.
 The workflow installs Node. Put the x64 MSVC Rust toolchain and Cargo under
 the host's `NearCastReleaseCI\rustup` and `NearCastReleaseCI\cargo`
 directories when the ControlPlane debugger needs rebuilding. If the installed Visual

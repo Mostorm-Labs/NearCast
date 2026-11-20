@@ -248,11 +248,19 @@ jobs:
           cache-dependency-path: control-plane-ws-debugger/package-lock.json
 
       - name: Setup Rust
-        if: steps.resolve_debugger.outputs.should-build == 'true'
+        if: steps.resolve_debugger.outputs.should-build == 'true' && !inputs.self_hosted
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Check the installed Windows Rust toolchain
+        if: steps.resolve_debugger.outputs.should-build == 'true' && inputs.self_hosted
+        run: |
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { throw 'Install the x64 MSVC Rust toolchain for the Windows release runner.' }
+          cargo --version
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo is unavailable on the Windows release runner.' }
+
       - name: Cache ControlPlane debugger build
-        if: steps.resolve_debugger.outputs.should-build == 'true'
+        if: steps.resolve_debugger.outputs.should-build == 'true' && !inputs.self_hosted
         uses: actions/cache@v4
         with:
           path: |
@@ -656,6 +664,9 @@ jobs:
     needs: [release, sign]
     permissions:
       contents: write
+    defaults:
+      run:
+        shell: ${{ inputs.self_hosted && 'powershell' || 'pwsh' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Prepare the self-hosted Windows publishing environment
@@ -667,7 +678,6 @@ jobs:
           name: nearcast-signed-${{ needs.release.outputs.tag }}
           path: dist
       - name: Verify checksums and publish exact signed assets
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
@@ -675,7 +685,9 @@ jobs:
           SOURCE_COMMIT: ${{ github.sha }}
           PRERELEASE: ${{ needs.release.outputs.prerelease }}
           MAKE_LATEST: ${{ needs.release.outputs.make-latest }}
-        run: bash scripts/publish-windows-release.sh
+        run: |
+          bash scripts/publish-windows-release.sh
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }
 
   upload_windows_artifacts_to_mosapi:
     name: Upload Windows Artifacts To Mosapi CMS
@@ -683,6 +695,9 @@ jobs:
     permissions:
       contents: read
       actions: read
+    defaults:
+      run:
+        shell: ${{ inputs.self_hosted && 'powershell' || 'pwsh' }}
     needs: [release, publish]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
 
@@ -707,43 +722,48 @@ jobs:
 
       - name: Validate and download exact release assets
         id: prepare_upload
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           node --test scripts/prepare-mosapi-release.test.mjs
-          node scripts/prepare-mosapi-release.mjs "$RELEASE_TAG" dist
+          if ($LASTEXITCODE -ne 0) { throw 'Mosapi verification tests failed.' }
+          node scripts/prepare-mosapi-release.mjs $env:RELEASE_TAG dist
 
-      - name: Read verified release notes
-        id: generate_changelog
-        shell: bash
-        run: |
-          {
-            echo "changelog<<NEARCAST_CHANGELOG_EOF"
-            cat dist/mosapi-changelog.md
-            echo "NEARCAST_CHANGELOG_EOF"
-          } >> "$GITHUB_OUTPUT"
+      - name: Checkout the reviewed Mosapi uploader
+        if: steps.prepare_upload.outputs.already-uploaded != 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: Mostorm-Labs/mosapi-action
+          ref: 0c75fc1737a6f89ce544c82904b5ce1984c87a53 # v1.0.0
+          path: .mosapi-action
+          persist-credentials: false
 
       - name: Upload Windows artifacts to Mosapi CMS
         id: mosapi_upload
         if: steps.prepare_upload.outputs.already-uploaded != 'true'
-        uses: Mostorm-Labs/mosapi-action@0c75fc1737a6f89ce544c82904b5ce1984c87a53 # v1.0.0
-        with:
-          token: ${{ secrets.MOSAPI_TOKEN }}
-          folder-id: ${{ env.MOSAPI_FOLDER_ID }}
-          product-id: ${{ env.MOSAPI_PRODUCT_ID }}
-          version: ${{ env.RELEASE_TAG }}
-          state: ${{ env.MOSAPI_CHANNEL }}
-          product-slug: ${{ env.MOSAPI_PRODUCT_SLUG }}
-          project-name: NearCast
-          wechat-webhook-key: ${{ env.MOSAPI_CHANNEL == 'release' && secrets.WECOM_ROBOTS_KEY || '' }}
-          changelog: ${{ steps.generate_changelog.outputs.changelog }}
-          artifacts: |
+        env:
+          INPUT_TOKEN: ${{ secrets.MOSAPI_TOKEN }}
+          INPUT_FOLDER_ID: ${{ env.MOSAPI_FOLDER_ID }}
+          INPUT_PRODUCT_ID: ${{ env.MOSAPI_PRODUCT_ID }}
+          INPUT_VERSION: ${{ env.RELEASE_TAG }}
+          INPUT_STATE: ${{ env.MOSAPI_CHANNEL }}
+          INPUT_PRODUCT_SLUG: ${{ env.MOSAPI_PRODUCT_SLUG }}
+          INPUT_PROJECT_NAME: NearCast
+          INPUT_WECHAT_WEBHOOK_KEY: ${{ env.MOSAPI_CHANNEL == 'release' && secrets.WECOM_ROBOTS_KEY || '' }}
+          INPUT_ENDPOINT: https://mosapi-admin.auditoryworks.co/v1/upload
+          INPUT_IF_NO_FILES_FOUND: error
+          INPUT_RETRIES: '3'
+          INPUT_TYPE: optional
+          INPUT_ARTIFACTS: |
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
             dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip
             dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip.sha256
+        run: |
+          $env:INPUT_CHANGELOG = Get-Content -LiteralPath dist/mosapi-changelog.md -Encoding utf8 -Raw
+          npm --prefix .mosapi-action ci --omit=dev
+          if ($LASTEXITCODE -ne 0) { throw 'Mosapi uploader dependency restore failed.' }
+          node .mosapi-action/scripts/upload.js
 
       - name: Verify upload completion
-        shell: bash
-        run: node scripts/prepare-mosapi-release.mjs "$RELEASE_TAG" dist verify-only
+        run: node scripts/prepare-mosapi-release.mjs $env:RELEASE_TAG dist verify-only

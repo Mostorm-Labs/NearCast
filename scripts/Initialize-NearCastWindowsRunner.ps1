@@ -53,4 +53,8 @@ foreach ($dir in @('CMake/bin', 'Ninja')) {
     if (!(Test-Path -LiteralPath $path -PathType Container)) { throw "Install CMake C++ tools for Windows: $path" }
     $path | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 }
-'CMAKE_BUILD_PARALLEL_LEVEL=4' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+$cargoRoot = Join-Path $toolRoot 'cargo'
+$rustupRoot = Join-Path $toolRoot 'rustup'
+@("CARGO_HOME=$cargoRoot", "RUSTUP_HOME=$rustupRoot", 'CARGO_INCREMENTAL=0', 'CMAKE_BUILD_PARALLEL_LEVEL=4') |
+    Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+(Join-Path $cargoRoot 'bin') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8

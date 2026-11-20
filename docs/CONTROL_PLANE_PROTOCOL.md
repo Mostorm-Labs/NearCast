@@ -38,7 +38,12 @@ ControlPlane 兼容基线是 `v0.1.65` tag 和已安装 v0.1.65 的运行态行�
 ws://127.0.0.1:7020/
 ```
 
-ControlPlane 在 Legacy 和 Unified 中均默认只监听本机回环地址。远端控制 Unified 时可以显式启动 LAN 监听：
+ControlPlane 在 Legacy 和 Unified 中均默认只监听本机回环地址。
+Unified 可用 `cast.getReceiverSettings` 读取正在使用和下次启动的端口与监听范围。
+使用 `cast.setReceiverSettings` 持久化 `controlPort` 或 `controlListenOnLan`，重启后生效。
+读取、保存和恢复使用 [AXTP 接收端启动配置规范](../third_party/axent/third_party/axtp/specs/46-cast-settings.md#receiver-startup-preferences) 中注册的 JSON RPC。
+字段和恢复流程见 [RX 设备配置](contracts/RX_RECEIVER_SETTINGS.md)。
+也可通过显式启动参数为本次运行开启局域网监听。
 
 ```powershell
 .\nearcast.exe --profile unified --control-lan

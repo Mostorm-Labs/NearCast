@@ -74,7 +74,7 @@ namespace NearCast.Tools
                 else File.Move(temporary, path);
             } finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
-        public string[] Arguments(string extra, bool receiverOwnsSettings = false)
+        public string[] Arguments(string extra, bool receiverOwnsSettings = false, bool receiverOwnsControlEndpoint = false)
         {
             if (Profile != "unified" && Profile != "legacy") throw new ArgumentException("请选择 Unified 或 Legacy。");
             if (Array.IndexOf(new int[] { 0, 1, 2, 4, 9, 16 }, Capacity) < 0 || ControlPort < 1 || ControlPort > 65535) throw new ArgumentException("容量可选 1、2、4、9、16，端口范围为 1–65535。");
@@ -99,9 +99,11 @@ namespace NearCast.Tools
                 Add(values, "--presentation-focus-on-double-click", PresentationFocusOnDoubleClick ? "true" : "false");
                 Add(values, "--presentation-split-on-double-click", PresentationSplitOnDoubleClick ? "true" : "false");
             }
-            values.Add(LanControl ? "--control-lan" : "--control-bind");
-            if (!LanControl) values.Add("127.0.0.1");
-            Add(values, "--control-port", ControlPort.ToString(CultureInfo.InvariantCulture));
+            if (Profile == "legacy" || !receiverOwnsControlEndpoint) {
+                values.Add(LanControl ? "--control-lan" : "--control-bind");
+                if (!LanControl) values.Add("127.0.0.1");
+                Add(values, "--control-port", ControlPort.ToString(CultureInfo.InvariantCulture));
+            }
             if (useLaunchPresets) {
                 if (RandomAirPlayPassword) values.Add("--airplay-password");
                 if (!String.IsNullOrWhiteSpace(AirPlayName)) Add(values, "--airplay-name", AirPlayName.Trim());
@@ -119,9 +121,9 @@ namespace NearCast.Tools
                 throw new ArgumentException("启动参数不能包含换行或空字符。");
             return values.ToArray();
         }
-        public string CommandLine(string extra, bool receiverOwnsSettings = false)
+        public string CommandLine(string extra, bool receiverOwnsSettings = false, bool receiverOwnsControlEndpoint = false)
         {
-            return String.Join(" ", Array.ConvertAll(Arguments(extra, receiverOwnsSettings), Quote));
+            return String.Join(" ", Array.ConvertAll(Arguments(extra, receiverOwnsSettings, receiverOwnsControlEndpoint), Quote));
         }
         private static void Add(List<string> args, string key, string value) { args.Add(key); args.Add(value); }
         private static void Choice(List<string> args, string key, string value, string[] choices)

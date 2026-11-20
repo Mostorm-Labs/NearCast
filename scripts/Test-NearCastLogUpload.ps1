@@ -25,7 +25,7 @@ try {
     Set-Content -LiteralPath (Join-Path $fallbackLogDirectory 'nearcast-runtime-test.log') -Value 'NearCast runtime log upload test.' -Encoding UTF8
     $settingsFile = Join-Path $root 'receiver-settings.json'
     $env:NEARCAST_RX_SETTINGS_FILE = $settingsFile
-    [IO.File]::WriteAllText($settingsFile, '{"settingsSchemaVersion":3,"storeRevision":"9007199254740993","overrides":{"capacity":4,"enabledProtocols":["webcast"],"airplayName":"Diagnostic Room","airplayRandomPassword":true}}')
+    [IO.File]::WriteAllText($settingsFile, '{"settingsSchemaVersion":4,"storeRevision":"9007199254740993","overrides":{"capacity":4,"enabledProtocols":["webcast"],"airplayName":"Diagnostic Room","airplayRandomPassword":true,"controlPort":18724,"controlListenOnLan":false}}')
     [IO.File]::WriteAllText("$settingsFile.bak", '{"settingsSchemaVersion":2,"storeRevision":"6","overrides":{"capacity":2,"enabledProtocols":[]}}')
     @(
         'name=NearCast',
@@ -59,10 +59,11 @@ try {
             throw "Archive manifest contains the wrong application version: $($manifest.applicationVersion)"
         }
         $settings = Read-ArchiveJson $archive 'receiver-settings.json'
-        if ($settings.settingsSchemaVersion -ne 3 -or $settings.storeRevision -cne '9007199254740993' -or
+        if ($settings.settingsSchemaVersion -ne 4 -or $settings.storeRevision -cne '9007199254740993' -or
             $settings.overrides.capacity -ne 4 -or $settings.overrides.enabledProtocols -isnot [array] -or
             $settings.overrides.enabledProtocols[0] -cne 'webcast' -or $settings.overrides.airplayName -cne 'Diagnostic Room' -or
-            $settings.overrides.airplayRandomPassword -ne $true -or $manifest.receiverSettings.source -cne 'primary' -or
+            $settings.overrides.airplayRandomPassword -ne $true -or $settings.overrides.controlPort -ne 18724 -or
+            $settings.overrides.controlListenOnLan -ne $false -or $manifest.receiverSettings.source -cne 'primary' -or
             $names -contains 'receiver-settings.json.bak') {
             throw 'Diagnostic archive did not include the current saved receiver preferences.'
         }
@@ -90,7 +91,7 @@ try {
         }
     } finally { $archive.Dispose() }
 
-    [IO.File]::WriteAllText($settingsFile, '{"settingsSchemaVersion":4,"storeRevision":"10","overrides":{"token":"fixture-credential"}}')
+    [IO.File]::WriteAllText($settingsFile, '{"settingsSchemaVersion":5,"storeRevision":"10","overrides":{"token":"fixture-credential"}}')
     $json = & $scriptPath -InstallDir $root -DryRun -OutputZip $archivePath -JsonOnly -NoProgress | Out-String
     if ($LASTEXITCODE -ne 0) { throw "Logs should still collect with a newer settings schema: $json" }
     $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)

@@ -20,7 +20,8 @@ Workspace tabs support arrow keys, Home/End and Ctrl+1 through Ctrl+4.
 - **Local receiver** shows the installed version and the version, PID, and path
   of each running receiver. Start uses
   the version-matched launch files. Current receivers read saved preferences
-  from RX. Launch options include compatible presets for older receivers.
+  from RX. Launch options include compatible presets for older receivers and
+  a one-time WS endpoint override for current receivers.
 - **Versions & installation** queries Mosapi by channel and shows each release's
   state, publish date, package and SHA256 availability, and local status. Select
   a row to inspect the release and use that exact record for download or install.
@@ -48,6 +49,12 @@ requiring a WS connection.
   double-click Grid/Focus preferences. Entire withdrawal returns to Grid.
 - On receivers that own their settings, save capacity and enabled protocols for
   the next launch. Older receivers offer a startup command preview.
+- **Receiver settings → Next startup → Control endpoint** saves the WS port
+  and LAN listening preference. Restart from the desktop debugger to reconnect
+  at the new port. When LAN listening is on, **Restart with local control**
+  enables local editing for one run. With older receivers the panel shows the
+  defaults and explains why saving is unavailable. **Protocol Lab → Receiver
+  startup** has the matching read and save templates.
 - Inspect AirPlay name, discovery and authentication and WebCast cloud and local state.
   The local control connection can save the AirPlay name and the random-password
   policy for the next launch. Use the pairing section for current codes.

@@ -64,7 +64,9 @@ bool ValidCanvasDimension(const Json& value, std::uint32_t limit) {
     return dimension>=1 && dimension<=limit;
 }
 
-bool ValidSettings(const Json& settings, bool allowsAirPlay, bool readLegacyCanvas=false) {
+constexpr int kControlEndpointSettingsSchema = 4;
+
+bool ValidSettings(const Json& settings, int schema, bool readLegacyCanvas=false) {
     if(!settings.is_object())return false;
     for(const auto& [field,value]:settings.items()) {
         if(readLegacyCanvas && presentation::CanvasDimensionLimit(field)) {
@@ -72,7 +74,8 @@ bool ValidSettings(const Json& settings, bool allowsAirPlay, bool readLegacyCanv
             continue;
         }
         if(!IsPresentationSettingValue(field,value) &&
-           !(allowsAirPlay && IsAirPlayPreferenceValue(field,value)))return false;
+           !(schema>=3 && IsAirPlayPreferenceValue(field,value)) &&
+           !(schema>=kControlEndpointSettingsSchema && IsReceiverControlPreferenceValue(field,value)))return false;
     }
     const auto maxWidth=readLegacyCanvas?kLegacyCanvasDimensionLimit:presentation::kCanvasMaxWidth;
     const auto maxHeight=readLegacyCanvas?kLegacyCanvasDimensionLimit:presentation::kCanvasMaxHeight;
@@ -110,10 +113,10 @@ FileSnapshot ReadFileSnapshot(const std::filesystem::path& path) {
         if(!json.is_object() || !json.contains("settingsSchemaVersion") ||
             !json["settingsSchemaVersion"].is_number_integer())return snapshot;
         auto schema=json.at("settingsSchemaVersion");
-        if(schema>3){snapshot.newerSchema=true;return snapshot;}
+        if(schema>kControlEndpointSettingsSchema){snapshot.newerSchema=true;return snapshot;}
         if(schema<1 || json.size()!=3 ||
            !json.contains("storeRevision") || !json["storeRevision"].is_string() ||
-           !json.contains("overrides") || !ValidSettings(json["overrides"],schema==3,true))return snapshot;
+           !json.contains("overrides") || !ValidSettings(json["overrides"],schema.get<int>(),true))return snapshot;
         const auto revision=axent::control::parse_decimal_uint64(json["storeRevision"].get<std::string>());
         if(!revision)return snapshot;
         result.state="loaded";result.overrides=json["overrides"];result.revision=*revision;
@@ -218,7 +221,11 @@ private:
         if(restore==SettingsRestoreSource::Defaults)overrides=Json::object();
         else if(restore==SettingsRestoreSource::Backup)overrides=files.backup.observation.overrides;
         else overrides.update(patch);
-        if(!ValidSettings(overrides,true))return {SettingsSaveStatus::Failed,observed};
+        // Continue writing v3 until the store has a control endpoint override.
+        // Older RX builds treat v4 as newer instead of replacing it as corrupt.
+        const auto schema=overrides.contains("controlPort") || overrides.contains("controlListenOnLan")
+            ? kControlEndpointSettingsSchema : 3;
+        if(!ValidSettings(overrides,schema))return {SettingsSaveStatus::Failed,observed};
         if(overrides==observed.overrides && !observed.recoveredFromBackup && !files.primary.canvasNormalized &&
            (observed.state=="loaded" || observed.state=="absent"))
             return {SettingsSaveStatus::Unchanged,observed};
@@ -226,7 +233,7 @@ private:
         const auto previousRevision=std::max(observed.revision.value_or(0),files.backup.observation.revision.value_or(0));
         if(previousRevision==std::numeric_limits<std::uint64_t>::max())return {SettingsSaveStatus::Failed,observed};
         const auto revision=previousRevision+1;
-        const auto bytes=Json{{"settingsSchemaVersion",3},{"storeRevision",std::to_string(revision)},
+        const auto bytes=Json{{"settingsSchemaVersion",schema},{"storeRevision",std::to_string(revision)},
             {"overrides",overrides}}.dump(2)+"\n";
 
         // A staged file is never read as a settings source.
@@ -326,6 +333,15 @@ bool IsAirPlayPreferenceValue(const std::string& field,const Json& value) {
     const auto& name=value.get_ref<const std::string&>();
     return name.size()<=63 && std::none_of(name.begin(),name.end(),[](unsigned char c){return c<32 || c==127;}) &&
         (name.empty() || MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name.data(),static_cast<int>(name.size()),nullptr,0)>0);
+}
+bool IsReceiverControlPreferenceValue(const std::string& field,const Json& value) {
+    if(field=="controlPort")return value.is_number_integer() && value>=1 && value<=65535;
+    return field=="controlListenOnLan" && value.is_boolean();
+}
+ReceiverControlEndpoint ResolveReceiverControlEndpoint(const SettingsStoreObservation& stored,
+    std::optional<std::uint16_t> portOverride,const std::optional<std::string>& bindOverride) {
+    return {portOverride.value_or(stored.overrides.value("controlPort",kDefaultReceiverControlPort)),
+        bindOverride.value_or(stored.overrides.value("controlListenOnLan",false)?"0.0.0.0":"127.0.0.1")};
 }
 Json ResolveAirPlayPreferences(const SettingsStoreObservation& stored,const Json& startup,bool defaultRandomPassword) {
     Json values={{"airplayName",""},{"airplayRandomPassword",defaultRandomPassword}};

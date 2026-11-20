@@ -50,9 +50,9 @@ inline constexpr ControlRouteDefinition kCastSetVideoStreamParamsRoute{0x1614, "
 inline constexpr ControlRouteDefinition kCastSubscribeEventsRoute{0x7F23, "cast.subscribeEvents", true};
 inline constexpr ControlRouteDefinition kCastGetDevicesRoute{0x7F24, "cast.getDevices", true};
 inline constexpr ControlRouteDefinition kCastSelectDeviceRoute{0x7F25, "cast.selectDevice", true};
-inline constexpr ControlRouteDefinition kCastGetReceiverSettingsRoute{0x7F26, "cast.getReceiverSettings", true};
-inline constexpr ControlRouteDefinition kCastSetReceiverSettingsRoute{0x7F27, "cast.setReceiverSettings", true};
-inline constexpr ControlRouteDefinition kCastRestoreReceiverSettingsRoute{0x7F28, "cast.restoreReceiverSettings", true};
+inline constexpr ControlRouteDefinition kCastGetReceiverSettingsRoute{std::nullopt, "cast.getReceiverSettings"};
+inline constexpr ControlRouteDefinition kCastSetReceiverSettingsRoute{std::nullopt, "cast.setReceiverSettings"};
+inline constexpr ControlRouteDefinition kCastRestoreReceiverSettingsRoute{std::nullopt, "cast.restoreReceiverSettings"};
 
 inline constexpr ControlRouteDefinition kDeviceGetInfoRoute{std::nullopt, "device.getInfo"};
 inline constexpr ControlRouteDefinition kVideoRequestKeyFrameRoute{std::nullopt, "video.requestKeyFrame"};

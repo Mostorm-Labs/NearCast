@@ -24,9 +24,14 @@ try {
  });
  await page.goto('http://127.0.0.1:4183',{waitUntil:'domcontentloaded',timeout:30000});
  assert.equal(await page.title(),'NearHub Cast Debugger');
- await page.waitForFunction(()=>document.querySelector('.window-brand img')?.naturalWidth>0);
+ assert.equal(await page.locator('.app-header .window-brand').count(),0,'the native title bar is the only brand header');
  assert.deepEqual(await page.getByRole('tablist',{name:'Workspaces'}).getByRole('tab').allTextContents(),
   ['Receiver','Protocol Lab 0','Tools','Diagnostics'],'Diagnostics has its own workspace');
+ const mainTabs=page.getByRole('tablist',{name:'Workspaces'}).getByRole('tab');
+ for(const tab of await mainTabs.all()){
+  const box=await tab.boundingBox();
+  assert.ok(box.height>=48 && box.width>=116,'all four main tabs have large click targets');
+ }
  await page.getByRole('tab',{name:'Tools',exact:true}).click();
  const tools=page.getByRole('tabpanel',{name:'Tools',exact:true});
  assert.ok(await tools.getByRole('heading',{name:'Versions & installation'}).isVisible());

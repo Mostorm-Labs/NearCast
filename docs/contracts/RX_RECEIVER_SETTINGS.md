@@ -12,6 +12,8 @@ Unified RX 是接收端偏好的保存方。配置文件位于
 | 接收 - 协议 | HID + AirPlay | `--protocols "hid,airplay,webcast"`，`none` 表示全部关闭 | `cast.setPresentationSettings` 的 `enabledProtocols`，重启后生效 |
 | AirPlay - 名称 | 每次启动生成 `nearcast-xxxx` | `--airplay-name "会议室"` | `cast.setReceiverSettings` 的 `airplayName`。AirPlay 已启动时请求重新发布名称。空字符串恢复自动名称 |
 | AirPlay - 随机密码开关 | 关闭 | `--airplay-password` | `cast.setReceiverSettings` 的 `airplayRandomPassword`，重启后生效 |
+| 控制面 - WS 端口 | 7020 | `--control-port <1–65535>` | `cast.setReceiverSettings` 的 `controlPort`，只接受整数，重启后生效 |
+| 控制面 - 局域网监听 | 关闭，只监听 `127.0.0.1` | `--control-lan` 或 `--control-bind <地址>` | `cast.setReceiverSettings` 的 `controlListenOnLan`，接收布尔值，开启后下次启动监听 `0.0.0.0` |
 | 呈现 - 布局、音频与画布 | 见启动合同与能力回报 | 仍接受已有呈现参数，本次运行覆盖 | `cast.setPresentationSettings`，按能力中声明的即时或重启生效 |
 | 画布 - 基准与上限 | 基准 1280×720，上限 1920×1080 | 读取 RX 的画布偏好 | `cast.setPresentationSettings` 写入 `baseWidth`、`baseHeight`、`maxWidth` 或 `maxHeight` |
 | 窗口 - 顶部元素出现方式 | 点击画面后显示，空闲 4 秒后隐藏 | 读取 RX 的窗口偏好 | `topBarTrigger` - `canvas-click` 点击画面任意位置、`top-click` 点击画面顶部、`always` 常显、`none` 不显示，即时生效。两种点击模式都在空闲 4 秒后隐藏 |
@@ -30,6 +32,7 @@ Unified RX 是接收端偏好的保存方。配置文件位于
 AirPlay。后续只传 `-r` 即可复用已保存的密码开关。旧 Launcher 若显式提供参数，
 该参数继续生效并保存。旧 `--settings-file` 参数仅报告已退役。Legacy profile
 继续按其原有启动方式运行。Unified 的 `profileHint` 反映所选实现，不能通过配置切换。
+显式 WS 启动参数仅覆盖本次运行。持续使用的 WS 端口和监听范围由控制面保存。
 
 `--launch-check` 只读配置并预览解析结果。实际启动时，可从 Launcher 的结果文件
 查看生效值和 `settingsStorageState`。若本次参数已用于启动但未能落盘，通过
@@ -55,8 +58,11 @@ AirPlay。后续只传 `-r` 即可复用已保存的密码开关。旧 Launcher 
 重新连接后由 RX 回报保存值，Debugger 只在按下保存按钮时发送写入请求。
 
 Windows 桌面控制台的 Receiver settings 可预览并确认重启同机 RX。控制台从本机
-WS 监听端口识别进程及安装目录，用同一版本的启动脚本重启并重新连接。保存的配置
-由 RX 在启动时读取，现有投屏会随此前进程结束。
+WS 监听端口识别进程及安装目录，用同一版本的启动脚本重启，再连接已确认的新端口。
+在 **Receiver settings → Next startup → Control endpoint** 保存两项 WS 设置。
+界面分别显示正在监听的值和下次启动的配置，待应用标记会在重启后更新。
+已启用局域网监听时，从同机调试器连接回环地址并选 **Restart with local control**，
+以一次性回环监听启动。之后可以修改已保存的配置。重启会结束现有投屏。
 
 手动构造请求时，以 `cast.getStatus` 的 `presentationSettings.settingsRevision`
 填入 `expectedSettingsRevision`。同一客户端实例内，每次新修改使用新的
@@ -70,21 +76,24 @@ WS 监听端口识别进程及安装目录，用同一版本的启动脚本重�
 
 1. 调用 `cast.getReceiverSettings`，参数为 `{}`。回报包括 `runtimeInstanceId`、
    `storeRevision`、`storageState`、`supportsPersistence`、备份状态以及
-   AirPlay 的 `configured`、`applied`、`publishState`。文件中实际保存的
+   AirPlay 与 WS 监听的 `configured`、`applied`，以及 AirPlay 的 `publishState`。
+   支持 WS 启动偏好的 RX 在 `restartOnlyFields` 中声明 `controlPort`
+   和 `controlListenOnLan`。`pendingRestart` 列出与当前运行值不同的字段。
+   文件中实际保存的
    字段位于 `persistedOverrides`。名称为空的配置表示自动生成，此时
    `applied.airplayName` 仍包含本次名字。
    磁盘的 `storeRevision` 用于 `expectedStoreRevision`，体现持久化配置的版本。
    `expectedSettingsRevision` 使用呈现配置快照的版本，覆盖运行中的临时修改。
 2. 调用 `cast.setReceiverSettings` 并提供上一步的实例 ID 和十进制版本字符串。
-   一次提交一个 AirPlay 字段。名称限制为 63 个 UTF-8 字节，支持 Unicode。
-   下例关闭随机密码，并保持当前服务继续运行到下次启动。
+   一次提交一个字段。AirPlay 名称限制为 63 个 UTF-8 字节，支持 Unicode。
+   两个 WS 字段都要求 `persist:true`。下例保存端口 17020，当前监听继续运行到重启。
 
 ```json
 {
   "runtimeInstanceId": "<getReceiverSettings 返回的实例 ID>",
   "expectedStoreRevision": "<getReceiverSettings 返回的 storeRevision>",
   "persist": true,
-  "patch": { "airplayRandomPassword": false }
+  "patch": { "controlPort": 17020 }
 }
 ```
 
@@ -100,6 +109,8 @@ AirPlay 原有协议。
 再替换主文件。每次更新时保留上一份有效主文件为 `.bak`。主文件缺失或损坏时可
 读取有效备份，`recoveredFromBackup=true` 表示本次从备份加载。较新版本的
 文件会保留原状，写入被拒绝。首次没有任何有效文件时读取内置默认值。
+RX 读取已有的 v1–v3 配置。写入 WS 端口或局域网监听后使用 v4。
+较旧的 RX 会保护 v4 文件，回退到旧版运行时使用其可读配置和默认值。
 
 调用 `cast.restoreReceiverSettings`，提交 `runtimeInstanceId`、
 `expectedStoreRevision` 和 `source`（`defaults` 或 `backup`）。

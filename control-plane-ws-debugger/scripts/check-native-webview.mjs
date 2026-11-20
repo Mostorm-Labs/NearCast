@@ -18,7 +18,7 @@ const errors=[];page.on('pageerror',e=>errors.push(e.message));
 try{
  await page.waitForFunction(()=>document.querySelector('[data-workspace="protocol"]'),{},{timeout:20000});
  assert.equal(await page.title(),'NearHub Cast Debugger');
- await page.waitForFunction(()=>document.querySelector('.window-brand img')?.naturalWidth>0);
+ assert.equal(await page.getByRole('tablist',{name:'Workspaces'}).getByRole('tab').count(),4);
  assert.equal(await page.locator('#statusText').innerText(),'Disconnected','owned debugger never auto-connects to a real receiver');
  await page.locator('[data-workspace="tools"]').evaluate(e=>e.click());
  await page.waitForFunction(()=>document.querySelector('#toolsWorkspace [data-tools-status]')?.textContent==='Local receiver status refreshed.',{},{timeout:20000});

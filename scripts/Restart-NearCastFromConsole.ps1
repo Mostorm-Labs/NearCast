@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
-function Get-ReceiverRestartTarget($Address, [int]$Port) {
+function Get-ReceiverRestartTarget($Address, [int]$Port, [bool]$LocalOnly = $false) {
     $localBindings = switch ($Address) {
         '127.0.0.1' { @('127.0.0.1', '0.0.0.0') }
         '::1'       { @('::1', '::') }
@@ -54,19 +54,31 @@ function Get-ReceiverRestartTarget($Address, [int]$Port) {
     $powershell = Join-Path $PSHOME 'powershell.exe'
     $runner = Join-Path $root 'Run-NearCast.ps1'
     $binding = [string]$listener.LocalAddress
-    # Windows paths cannot contain a double quote. Binding and port come from the TCP table.
+    $usesSavedEndpoint = $receipt.controlEndpointOwner -ceq 'receiver'
+    if ($LocalOnly -and !$usesSavedEndpoint) {
+        throw 'This receiver version does not support editing a saved control endpoint.'
+    }
+    # Windows paths cannot contain a double quote. Older launchers still need the
+    # running endpoint passed explicitly. Current receivers read the saved endpoint.
     $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $runner +
-        '" -r -path "' + $executable + '" --control-bind ' + $binding + ' --control-port ' + $Port
+        '" -r -path "' + $executable + '"'
+    if (!$usesSavedEndpoint) {
+        $arguments += ' --control-bind ' + $binding + ' --control-port ' + $Port
+    } elseif ($LocalOnly) {
+        $arguments += ' --control-bind 127.0.0.1'
+    }
     return [pscustomobject]@{
         process = $process
         powershell = $powershell
         arguments = $arguments
+        usesSavedEndpoint = $usesSavedEndpoint
         plan = [ordered]@{
             processId = $process.Id
             startTicks = $process.StartTime.ToUniversalTime().Ticks.ToString()
             executable = $executable
             port = $Port
             binding = $binding
+            localOnly = $LocalOnly
             receiptHash = (Get-FileHash -LiteralPath $receiptPath).Hash
             commandLine = '"' + $powershell + '" ' + $arguments
         }
@@ -111,7 +123,7 @@ public static class NearCastConsoleExit {
 
 function Invoke-ReceiverRestart($Request) {
     if ($Request.action -eq 'plan') {
-        return (Get-ReceiverRestartTarget $Request.address $Request.port).plan
+        return (Get-ReceiverRestartTarget $Request.address $Request.port ($Request.localOnly -eq $true)).plan
     }
     if ($Request.action -ne 'restart' -or !$Request.expected.processId) { throw 'A verified restart plan is required.' }
     $mutex = [Threading.Mutex]::new($false, 'Local\NearCast.ConsoleRestart.' + [int]$Request.expected.processId)
@@ -119,7 +131,7 @@ function Invoke-ReceiverRestart($Request) {
     try {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { throw 'This receiver already has a restart in progress.' }
-        $target = Get-ReceiverRestartTarget $Request.address $Request.port
+        $target = Get-ReceiverRestartTarget $Request.address $Request.port ($Request.expected.localOnly -eq $true)
         foreach ($key in $target.plan.Keys) {
             if ([string]$target.plan[$key] -cne [string]$Request.expected.$key) {
                 throw 'The receiver or its launcher changed. Review a new restart plan.'
@@ -151,14 +163,20 @@ function Invoke-ReceiverRestart($Request) {
         }
         $report = Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json
         Remove-Item -LiteralPath $reportPath -ErrorAction SilentlyContinue
-        if ($report.status -ne 'controlReady' -or $report.controlPort -ne $Request.port -or $report.pid -eq $target.plan.processId) {
-            throw 'The restarted receiver did not confirm its control endpoint.'
+        $nextPort = [int]$report.controlPort
+        if ($report.status -ne 'controlReady' -or $nextPort -lt 1 -or $nextPort -gt 65535 -or
+            (!$target.usesSavedEndpoint -and $nextPort -ne $Request.port) -or $report.pid -eq $target.plan.processId) {
+            throw 'The restarted receiver did not confirm a control listener. Check the port or start with a temporary WS override in Tools.'
         }
-        $replacement = Get-ReceiverRestartTarget $Request.address $Request.port
+        if ($target.plan.localOnly -and $report.controlBindAddress -cne '127.0.0.1') {
+            throw 'The restarted receiver did not confirm the local-only binding.'
+        }
+        $nextAddress = if ($report.controlBindAddress -in @('::1','::')) {'::1'} else {'127.0.0.1'}
+        $replacement = Get-ReceiverRestartTarget $nextAddress $nextPort
         if ($replacement.plan.processId -ne $report.pid -or $replacement.plan.executable -ine $target.plan.executable) {
             throw 'The control port is not owned by the restarted receiver.'
         }
-        return [ordered]@{ processId = $report.pid; commandLine = $target.plan.commandLine }
+        return [ordered]@{ processId = $report.pid; commandLine = $target.plan.commandLine; address = $nextAddress; port = $nextPort }
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()

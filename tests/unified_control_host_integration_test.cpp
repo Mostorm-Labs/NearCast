@@ -650,7 +650,7 @@ void Run() {
     require(!appOptions.internalDebug,"formal App hides the internal panel by default");
     app.internalDebug=true;require(casting::MakeUnifiedAppOptions(app).internalDebug,"explicit App internal debug reaches the UI owner");
     require(casting::SelectUnifiedProfile(app) && appOptions.airplay.keyFile.empty(),"explicit Unified profile wins; disabled AirPlay does not touch product identity");
-    require(appOptions.controlBindAddress=="127.0.0.1","formal App preserves loopback by default");
+    require(!appOptions.controlBindAddress,"formal App leaves the default or saved endpoint binding to the Unified host");
     app.controlBindAddress=L"0.0.0.0";
     auto lanOptions=casting::MakeUnifiedAppOptions(app);
     require(lanOptions.controlBindAddress=="0.0.0.0","formal App forwards explicit LAN control bind");

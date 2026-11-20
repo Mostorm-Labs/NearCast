@@ -111,27 +111,6 @@ button {
   user-select: none;
 }
 
-.window-brand {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 9px;
-  padding: 0 12px;
-  color: #283849;
-  font-size: 12px;
-  font-weight: 800;
-}
-
-.window-brand span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.window-brand svg {
-  color: #176b87;
-}
-
 .window-controls {
   display: flex;
   align-self: stretch;
@@ -796,10 +775,6 @@ pre {
 @media (max-width: 720px) {
   .window-titlebar {
     flex-basis: 36px;
-  }
-
-  .window-brand span {
-    max-width: 52vw;
   }
 
   .window-control {

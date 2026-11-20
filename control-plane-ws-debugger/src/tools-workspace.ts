@@ -30,7 +30,8 @@ type Data = Record<string, unknown>;
 type Reply = { ok: boolean; data?: Data; output?: string; error?: string };
 type Progress = { type: string; message?: string; receivedBytes?: number; totalBytes?: number; percent?: number };
 type Request = { action: Action; target: string; directory: string; version: string; channel: string; updateId: string; listLimit: number;
-  force: boolean; useSystemProxy: boolean; email: string; message: string; keepArchive: boolean; extra: string; options: Data };
+  force: boolean; useSystemProxy: boolean; email: string; message: string; keepArchive: boolean; extra: string;
+  overrideControlEndpoint: boolean; options: Data };
 type View = "tools" | "diagnostics";
 type ToolPanel = {
   root: HTMLElement;
@@ -71,26 +72,31 @@ function pathField(view: View, field: "target" | "directory", label: string): st
 }
 
 function toolsMarkup(): string {
-  return `
-    <fieldset class="tools-grid" data-tools-fields aria-label="Local Windows tools">
-      <section class="panel tools-card" aria-labelledby="toolsReceiverHeading">
+  const localReceiver = `
+      <section class="panel tools-card local-receiver-card" aria-labelledby="toolsReceiverHeading">
         <header><h2 id="toolsReceiverHeading">Local receiver</h2>${button("inspect", "Refresh status")}</header>
         <dl class="tools-receiver-facts">
           <div><dt>Installed</dt><dd data-tools-installed>Checking…</dd></div>
           <div><dt>Running</dt><dd data-tools-running>Checking…</dd></div>
         </dl>
         ${pathField("tools", "target", "Receiver executable or installation folder")}
-        <div class="tools-actions">
-          ${button("run", "Start receiver")}${button("stop", "Stop receiver")}${button("openReceiver", "Open folder")}
+        <div class="tools-actions local-receiver-actions">
+          ${button("run", "Start receiver", true)}${button("stop", "Stop receiver")}${button("openReceiver", "Open folder")}
           <button type="button" class="secondary-action" data-tools-receiver-settings>Receiver settings</button>
         </div>
         <details class="tools-launch">
           <summary>Launch options</summary>
           <div class="tools-form">
             <label>Profile<select data-option="Profile"><option value="unified">Unified</option><option value="legacy">Legacy</option></select></label>
-            <label>WS port<input type="number" min="1" max="65535" data-option="ControlPort" value="7020"></label>
-            <label class="tools-check"><input type="checkbox" data-option="LanControl"> Listen on the local network</label>
             <label class="tools-wide">Extra arguments for this run<input data-tool-input="extra" maxlength="3072" spellcheck="false" placeholder="--internal-debug"></label>
+          </div>
+          <div class="tools-saved-endpoint" data-launch-saved-endpoint hidden>
+            <p class="source-note">Uses the WS endpoint saved under Receiver settings.</p>
+            <label class="tools-check"><input type="checkbox" data-tool-input="overrideControlEndpoint"> Override WS settings for this launch</label>
+          </div>
+          <div class="tools-form tools-launch-endpoint" data-launch-endpoint-fields>
+            <label>WS debugger port<input type="number" min="1" max="65535" data-option="ControlPort" value="7020"></label>
+            <label class="tools-check"><input type="checkbox" data-option="LanControl"> Listen on local network</label>
           </div>
           <details>
             <summary>Presets for older receivers</summary>
@@ -116,8 +122,10 @@ function toolsMarkup(): string {
           </details>
           <div class="tools-actions">${button("planLaunch", "Preview arguments")}${button("saveOptions", "Save launch options")}</div>
         </details>
-      </section>
-      <section class="panel tools-card" aria-labelledby="toolsVersionsHeading">
+      </section>`;
+  return `
+    <fieldset class="tools-grid" data-tools-fields aria-label="Local Windows tools">
+      <section class="panel tools-card release-card" aria-labelledby="toolsVersionsHeading">
         <header><h2 id="toolsVersionsHeading">Versions &amp; installation</h2>${button("queryVersions", "Query versions", true)}</header>
         ${releaseCatalogMarkup}
         <div class="release-detail-grid">
@@ -141,6 +149,7 @@ function toolsMarkup(): string {
           </section>
         </div>
       </section>
+      ${localReceiver}
     </fieldset>`;
 }
 
@@ -153,23 +162,28 @@ function diagnosticsMarkup(): string {
       </div>
       <section class="panel tools-card" aria-labelledby="gstreamerHeading">
         <h2 id="gstreamerHeading">GStreamer</h2>
-        <div class="tools-actions">
+        <div class="diagnostic-checks">
           ${button("gstRegistry", "Check plugin registration")}${button("gstCodecs", "Test H.264 / H.265")}
-          ${button("gstD3d11", "Inspect D3D11")}${button("gstRepair", "Repair plugin cache")}
+          ${button("gstD3d11", "Inspect D3D11")}
+        </div>
+        <div class="diagnostic-maintenance">
+          <h3>Plugin cache</h3>
+          ${button("gstRepair", "Repair plugin cache")}
         </div>
       </section>
       <section class="panel tools-card" aria-labelledby="logBundleHeading">
         <h2 id="logBundleHeading">Log bundle</h2>
+        <p class="source-note">Includes receiver logs and saved settings when available.</p>
         <label>Email<input type="email" data-tool-input="email" value="developer@auditoryworks.tech" maxlength="254"></label>
         <label>Message<textarea data-tool-input="message" rows="3" maxlength="4000">NearHub Cast diagnostic log upload.</textarea></label>
         <label class="tools-check"><input type="checkbox" data-tool-input="keepArchive"> Keep ZIP after upload</label>
-        <div class="tools-actions">${button("feedbackArchive", "Save diagnostic ZIP")}${button("feedbackUpload", "Upload feedback", true)}</div>
+        <div class="tools-actions feedback-actions">${button("feedbackArchive", "Save diagnostic ZIP")}${button("feedbackUpload", "Upload feedback", true)}</div>
       </section>
     </fieldset>`;
 }
 
 function markup(view: View): string {
-  return `
+  return `<div class="tools-content">
     <p data-tools-desktop-note class="source-note" hidden>Open the Windows desktop app to manage this computer.</p>
     <div class="tools-feedback" data-tools-confirm hidden role="group" aria-label="Confirm tool action">
       <span data-tools-confirm-text></span>
@@ -181,13 +195,15 @@ function markup(view: View): string {
       <progress data-tools-progress aria-label="Operation progress" hidden></progress>
       <details data-tools-output hidden><summary>Operation details</summary><pre tabindex="0"></pre></details>
     </section>
-    ${view === "tools" ? toolsMarkup() : diagnosticsMarkup()}`;
+    ${view === "tools" ? toolsMarkup() : diagnosticsMarkup()}
+  </div>`;
 }
 
 export class ToolsWorkspace {
   private readonly desktop = isTauri();
   private busy = false;
   private initialized = false;
+  private receiverOwnsControlEndpoint = false;
   private pending?: { request: Request; view: View; trigger: HTMLButtonElement };
   private readonly panels: Record<View, ToolPanel>;
   private readonly catalog: ReleaseCatalog;
@@ -196,10 +212,15 @@ export class ToolsWorkspace {
     this.panels = { tools: this.createPanel(tools, "tools"), diagnostics: this.createPanel(diagnostics, "diagnostics") };
     this.catalog = new ReleaseCatalog(tools, () => this.updateFields());
     tools.querySelector<HTMLButtonElement>("[data-tools-receiver-settings]")!.addEventListener("click", showReceiverSettings);
+    tools.querySelector("[data-option='Profile']")!.addEventListener("change", () => this.updateLaunchEndpoint());
+    this.input("overrideControlEndpoint").addEventListener("change", () => this.updateLaunchEndpoint());
     for (const view of ["tools", "diagnostics"] as const) {
       this.input("target", view).addEventListener("input", event => {
         this.setPath("target", (event.currentTarget as HTMLInputElement).value);
         tools.querySelector("[data-tools-installed]")!.textContent = "Refresh to check";
+        this.receiverOwnsControlEndpoint = false;
+        this.input("overrideControlEndpoint").checked = false;
+        this.updateLaunchEndpoint();
         this.catalog.clearInstalled();
       });
       this.input("directory", view).addEventListener("input", event => {
@@ -258,6 +279,15 @@ export class ToolsWorkspace {
     }
   }
 
+  private updateLaunchEndpoint(): void {
+    const root = this.panels.tools.root;
+    const unified = root.querySelector<HTMLSelectElement>('[data-option="Profile"]')!.value === "unified";
+    const usesSavedEndpoint = unified && this.receiverOwnsControlEndpoint;
+    root.querySelector<HTMLElement>("[data-launch-saved-endpoint]")!.hidden = !usesSavedEndpoint;
+    root.querySelector<HTMLElement>("[data-launch-endpoint-fields]")!.hidden =
+      usesSavedEndpoint && !this.input("overrideControlEndpoint").checked;
+  }
+
   private clearConfirmation(): typeof this.pending {
     const pending = this.pending;
     if (!pending) return;
@@ -279,7 +309,8 @@ export class ToolsWorkspace {
       ...versionTarget, channel: action === "queryVersions" ? this.input("channel").value : versionTarget.channel,
       listLimit: Number(this.input("listLimit").value), force: this.input("force").checked, useSystemProxy: this.input("useSystemProxy").checked,
       email: this.input("email", "diagnostics").value.trim(), message: this.input("message", "diagnostics").value,
-      keepArchive: this.input("keepArchive", "diagnostics").checked, extra: this.input("extra").value, options };
+      keepArchive: this.input("keepArchive", "diagnostics").checked, extra: this.input("extra").value,
+      overrideControlEndpoint: this.input("overrideControlEndpoint").checked, options };
     if (action === "queryVersions" && !this.input("listLimit").reportValidity()) return;
 
     let question = confirmation[action];
@@ -360,10 +391,12 @@ export class ToolsWorkspace {
     panel.output.toggleAttribute("open", !!reply.output || request.action === "feedbackArchive" || request.action.startsWith("gst"));
     panel.status.classList.toggle("tools-error", !reply.ok);
     panel.status.textContent = reply.error || text(data.message) || (reply.ok ? "Operation completed." : "Operation failed.");
+    if (request.action === "inspect" && reply.ok) panel.result.hidden = true;
   }
 
   private applyLocal(local: Data): void {
     const root = this.panels.tools.root;
+    this.receiverOwnsControlEndpoint = local.receiverOwnsControlEndpoint === true;
     root.querySelector("[data-tools-installed]")!.textContent = text(local.version) || "Receiver not found";
     const running = Array.isArray(local.running) ? local.running.map(item => {
       const entry = record(item);
@@ -377,5 +410,6 @@ export class ToolsWorkspace {
       if (typeof value === "boolean" && input.type === "checkbox") input.checked = value;
       else if (typeof value === "string" || typeof value === "number") input.value = String(value);
     });
+    this.updateLaunchEndpoint();
   }
 }

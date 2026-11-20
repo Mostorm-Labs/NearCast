@@ -1,7 +1,5 @@
 import { settingDefinitions } from "./control-console-model";
 
-const debuggerIcon = new URL("./assets/debugger-icon.svg", import.meta.url).href;
-
 type ShellIcon = 'appWindow' | 'plug' | 'unplug' | 'send' | 'refresh' | 'eye' | 'copy' | 'erase' | 'terminal' | 'list' | 'activity';
 
 /** Layout only; transport, identities and command ownership stay in main/state. */
@@ -11,12 +9,11 @@ export function workspaceMarkup(options: {
   const { endpoint, eventMasks, icon, filters } = options;
   return `<main class="app-shell"><section class="debug-window">
     <header class="app-header">
-      <div class="window-brand"><img src="${debuggerIcon}" width="18" height="18" alt=""><span>NearHub Cast Debugger</span></div>
       <nav class="workspace-tabs" role="tablist" aria-label="Workspaces">
-        <button id="receiverTab" data-workspace="receiver" role="tab" aria-controls="receiverWorkspace" aria-selected="true" tabindex="0">Receiver</button>
-        <button id="protocolTab" data-workspace="protocol" role="tab" aria-controls="protocolWorkspace" aria-selected="false" tabindex="-1">Protocol Lab <span id="trafficCount" class="tab-count">0</span></button>
-        <button id="toolsTab" data-workspace="tools" role="tab" aria-controls="toolsWorkspace" aria-selected="false" tabindex="-1">Tools</button>
-        <button id="diagnosticsTab" data-workspace="diagnostics" role="tab" aria-controls="diagnosticsWorkspace" aria-selected="false" tabindex="-1">Diagnostics</button>
+        <button id="receiverTab" data-workspace="receiver" role="tab" aria-controls="receiverWorkspace" aria-selected="true" tabindex="0">${icon('appWindow')}<span>Receiver</span></button>
+        <button id="protocolTab" data-workspace="protocol" role="tab" aria-controls="protocolWorkspace" aria-selected="false" tabindex="-1">${icon('terminal')}<span>Protocol Lab</span> <span id="trafficCount" class="tab-count">0</span></button>
+        <button id="toolsTab" data-workspace="tools" role="tab" aria-controls="toolsWorkspace" aria-selected="false" tabindex="-1">${icon('list')}<span>Tools</span></button>
+        <button id="diagnosticsTab" data-workspace="diagnostics" role="tab" aria-controls="diagnosticsWorkspace" aria-selected="false" tabindex="-1">${icon('activity')}<span>Diagnostics</span></button>
       </nav>
       <div class="connection-summary" role="status"><span class="status-dot" id="statusDot"></span><div><strong id="statusText">Disconnected</strong><span id="statusDetail">AXTP WebSocket JSON</span></div></div>
     </header>

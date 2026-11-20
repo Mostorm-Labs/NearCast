@@ -239,9 +239,16 @@ export class ReleaseCatalog {
       row.insertCell().textContent = this.localStatus(release) || "—";
       return row;
     });
+    const count = this.root.querySelector<HTMLElement>("[data-release-count]")!;
+    count.hidden = rows.length === 0;
+    count.textContent = `${rows.length} of ${this.releases.length} versions`;
     this.rows.replaceChildren(...rows);
-    this.root.querySelector("[data-release-count]")!.textContent = !this.queried ? "Query versions to load the catalog." :
-      rows.length === 0 ? "No versions match these filters." : `${rows.length} of ${this.releases.length} versions`;
+    if (rows.length === 0) {
+      const empty = this.rows.insertRow().insertCell();
+      empty.colSpan = 7;
+      empty.className = "release-empty";
+      empty.textContent = this.queried ? "No versions match these filters." : "Query versions to load the catalog.";
+    }
     this.renderSelection();
   }
 

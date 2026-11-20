@@ -149,11 +149,11 @@ struct AppOptions {
     AppSourceMode sourceMode = AppSourceMode::All;
     std::wstring uvcMatch;
     std::wstring uacMatch;
-    std::wstring controlBindAddress = L"127.0.0.1";
+    std::optional<std::wstring> controlBindAddress;
     VideoBackend videoBackend = VideoBackend::SourceReader;
     bool preferH264 = true;
     UINT32 targetVideoFps = 0;
-    UINT32 controlPort = 7020;
+    std::optional<UINT32> controlPort;
     PreviewSinkMode previewSinkMode = PreviewSinkMode::Default;
     bool enableOverlay = true;
     nearcast::identity::InstallationIdentityState installationIdentityState =

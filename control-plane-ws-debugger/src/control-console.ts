@@ -9,11 +9,15 @@ import { decimal, object, touchbackMethod, type JsonObject, type JsonValue, type
 
 const escape = (v: unknown) => String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 const saveChangesPreference = "nearcast.saveReceiverChanges";
+const receiverControlFields = [
+  ["controlPort", "WS debugger port", 7020],
+  ["controlListenOnLan", "Listen on local network", false],
+] as const;
 type ConsoleState = { unified: UnifiedDebugState; backend: WebCastBackendDebugState; connected: boolean;
   codes: CastCodes; refreshCodes: () => void;
   syncMessage?: string;
   endpoint?: string;
-  reconnectAfterRestart: (endpoint: string) => void;
+  reconnectAfterRestart: (endpoint: string, nextEndpoint: string) => void;
   send: (method: string, params: JsonObject) => number | undefined; refresh: () => void; error: (message: string, error: unknown) => void };
 
 const receiverModules = {
@@ -140,10 +144,13 @@ export class ControlConsole {
           ${panel("settings", "settings-workspace", `
             <p class="settings-help"></p>
             <section class="receiver-restart" hidden aria-label="Restart receiver">
-              <button class="secondary-action" data-plan-restart>Restart receiver…</button>
+              <div class="restart-actions">
+                <button class="secondary-action" data-plan-restart>Restart receiver…</button>
+                <button class="secondary-action" data-plan-local-restart hidden>Restart with local control…</button>
+              </div>
               <pre class="restart-command" data-restart-command tabindex="0" aria-label="Restart command" hidden></pre>
               <div class="restart-confirmation" data-restart-confirmation hidden>
-                <span>Active casts will end. Saved settings take effect on restart.</span>
+                <span data-restart-notice></span>
                 <button class="secondary-action" data-confirm-restart>Confirm restart</button>
                 <button class="secondary-action" data-cancel-restart>Cancel</button>
               </div>
@@ -153,6 +160,26 @@ export class ControlConsole {
               ${[...new Set(settingDefinitions.map(d => d.group))].map((group, i) =>
                 `<button data-group="${escape(group)}" aria-pressed="${i === 0}">${escape(group)}</button>`).join("")}
             </nav>
+            <div data-setting-group="Next startup" hidden>
+              <section class="receiver-control-settings" aria-label="Control endpoint">
+                <h3>Control endpoint</h3>
+                <p class="source-note" data-control-endpoint-status role="status" hidden></p>
+                <div class="setting-rows">
+                  ${receiverControlFields.map(([key,label])=>`
+                    <article class="console-setting" data-receiver-control="${key}">
+                      <div class="setting-title"><strong>${label}</strong><span>Startup only</span></div>
+                      <div class="setting-edit">
+                        ${key==="controlPort" ?
+                          `<input type="number" min="1" max="65535" step="1" required aria-label="${label}">` :
+                          `<select aria-label="${label}"><option value="" disabled>—</option><option value="false">Off · This computer</option><option value="true">On · Local network</option></select>`}
+                        <button type="button" class="secondary-action" data-save-receiver-control="${key}">Save for next launch</button>
+                      </div>
+                      <div class="setting-values"></div>
+                      <div class="setting-flags" role="status"></div>
+                    </article>`).join("")}
+                </div>
+              </section>
+            </div>
             <div class="setting-rows">
               ${settingDefinitions.map(d => `
                 <article class="console-setting" data-field="${d.key}" data-setting-group="${escape(d.group)}"
@@ -207,6 +234,11 @@ export class ControlConsole {
       try{const params=this.state.unified.prepare(this.inputMethod("cast.setInputMode"),{gestureSettings:{...settings}},entry.key);this.sendLegacy(this.inputMethod("cast.setInputMode"),params);}
       catch(error){this.state.error("Gesture settings were not sent",error);}
     }});
+    root.addEventListener("input", e => {
+      const editor = e.target as HTMLInputElement | HTMLSelectElement;
+      const field = editor.closest<HTMLElement>("[data-receiver-control]")?.dataset.receiverControl;
+      if (field) this.drafts.set(field,editor.value);
+    });
     root.addEventListener("change", e => {
       const element = e.target as HTMLInputElement | HTMLSelectElement;
       if(element.matches("[data-touchback-input-mode]")&&this.state){
@@ -275,6 +307,14 @@ export class ControlConsole {
           this.writeReceiverSettings("cast.restoreReceiverSettings",{source:button.dataset.rxRestore});
           return;
         }
+        const controlField = button.dataset.saveReceiverControl;
+        if(controlField){
+          const editor = button.parentElement!.querySelector<HTMLInputElement | HTMLSelectElement>("input,select")!;
+          if(!editor.reportValidity() || !editor.value)return;
+          const value = controlField==="controlPort" ? Number(editor.value) : editor.value==="true";
+          this.writeReceiverSettings("cast.setReceiverSettings",{persist:true,patch:{[controlField]:value}});
+          return;
+        }
         const global=button.dataset.globalAction;
         if(global){
           if(global==="stop-all"&&this.confirmStop!=="@all"){this.confirmStop="@all";this.update(this.state);return;}
@@ -330,16 +370,25 @@ export class ControlConsole {
     if(resetDrafts){
       this.nameDirty=false;
       this.passwordDirty=false;
+      for (const [key] of receiverControlFields) this.drafts.delete(key);
     }
   }
-  private writeReceiverSettings(method: string, params: JsonObject) {
+  prepareReceiverSettingsWrite(method: string, params: JsonObject): JsonObject {
+    const state=this.state;
     const settings=this.receiverSettings;
-    const methods=this.state?.unified.capabilities?.methods;
-    if(!settings || settings.supportsPersistence!==true || settings.runtimeInstanceId!==this.epoch ||
-       !Array.isArray(methods) || !methods.includes(method))
+    const methods=state?.unified.capabilities?.methods;
+    if(!state?.connected || state.unified.stale || !settings || settings.supportsPersistence!==true ||
+       settings.runtimeInstanceId!==this.epoch || !Array.isArray(methods) || !methods.includes(method))
       throw new Error("Refresh writable receiver settings before saving");
+    const patch=object(params.patch), fields=settings.restartOnlyFields;
+    if(patch && receiverControlFields.some(([key])=>Object.hasOwn(patch,key) &&
+       (!Array.isArray(fields) || !fields.includes(key))))
+      throw new Error("This receiver does not support saving this control endpoint setting.");
     decimal(settings.storeRevision);
-    this.sendLegacy(method,{...params,runtimeInstanceId:settings.runtimeInstanceId,expectedStoreRevision:settings.storeRevision});
+    return {...params,runtimeInstanceId:settings.runtimeInstanceId,expectedStoreRevision:settings.storeRevision};
+  }
+  private writeReceiverSettings(method: string, params: JsonObject) {
+    this.sendLegacy(method,this.prepareReceiverSettingsWrite(method,params));
   }
   invalidateMaster(){this.master=undefined;this.masterQuery=undefined;this.masterFailed=false;this.masterError="";}
   acceptLegacyResponse(id:number,ok:boolean,result?:JsonObject,statusCode?:number){
@@ -363,6 +412,8 @@ export class ControlConsole {
     this.legacyPending=undefined;
     if(ok&&this.state)this.state.unified.stale=true;
     if(ok && (this.legacyMethod==="cast.setReceiverSettings" || this.legacyMethod==="cast.restoreReceiverSettings")){
+      if(this.legacyMethod==="cast.restoreReceiverSettings")
+        for (const [key] of receiverControlFields) this.drafts.delete(key);
       const apply=result?.applicationStatus==="pendingRestart"?"Restart pending":displayValue(result?.applicationStatus);
       this.legacyMessage=`Save: ${displayValue(result?.persistenceStatus)} · Apply: ${apply}`;
       return;
@@ -460,8 +511,6 @@ export class ControlConsole {
     ].map(([title,value])=>`<div><span>${escape(title)}</span><strong>${fresh?escape(value):"—"}</strong></div>`).join("");
     const supported=Array.isArray(caps?.methods)?caps.methods:[];
     const managed=this.supportsReceiverSettings(), settings=object(snapshot?.presentationSettings);
-    this.receiverRestart.update({endpoint: state.endpoint?.trim() ?? "", runtime: String(caps?.runtimeInstanceId ?? ""),
-      enabled: managed && !locked, reconnect: state.reconnectAfterRestart});
     const storeVersion=settings?.storeRevision ?? "0";
     const canPersist=object(caps?.presentationSettings)?.supportsPersistence===true;
     if(fresh && managed && this.receiverSettingsRead===undefined && this.receiverSettingsVersion!==storeVersion){
@@ -474,6 +523,36 @@ export class ControlConsole {
     }
     const receiverSettings=managed && this.receiverSettingsVersion===storeVersion?this.receiverSettings:undefined;
     const canWriteReceiverSettings=!locked && receiverSettings?.supportsPersistence===true;
+    const controlFields = Array.isArray(receiverSettings?.restartOnlyFields) ? receiverSettings.restartOnlyFields : [];
+    const hasControlSettings = receiverControlFields.some(([key])=>controlFields.includes(key));
+    const configuredControl = object(receiverSettings?.configured);
+    const activeControl = object(receiverSettings?.applied);
+    this.receiverRestart.update({endpoint: state.endpoint?.trim() ?? "", runtime: String(caps?.runtimeInstanceId ?? ""),
+      storeRevision: storeVersion, enabled: managed && !locked,
+      canEditLocally: hasControlSettings && activeControl?.controlListenOnLan===true, reconnect: state.reconnectAfterRestart});
+    const endpointStatus=this.root.querySelector<HTMLElement>("[data-control-endpoint-status]")!;
+    endpointStatus.textContent=!connected ? "Connect to a receiver to read its WS endpoint settings." :
+      this.receiverSettingsError || ((caps && !managed) || (receiverSettings && !hasControlSettings)
+        ? "This receiver does not support saved WS endpoint settings. Connect to an updated RX."
+        : !hasControlSettings ? "Reading receiver settings…" : "");
+    endpointStatus.hidden=!endpointStatus.textContent;
+    for(const [key,,defaultValue] of receiverControlFields){
+      const row = this.root.querySelector<HTMLElement>(`[data-receiver-control="${key}"]`)!;
+      const available = controlFields.includes(key);
+      const canSave = available && canWriteReceiverSettings && supported.includes("cast.setReceiverSettings");
+      const editor = row.querySelector<HTMLInputElement | HTMLSelectElement>("input,select")!;
+      const nextValue = configuredControl?.[key];
+      if(this.drafts.get(key)===String(nextValue))this.drafts.delete(key);
+      if(document.activeElement!==editor || !canSave)
+        editor.value = String(this.drafts.get(key) ?? nextValue ?? "");
+      editor.disabled = !canSave;
+      row.querySelector<HTMLButtonElement>("[data-save-receiver-control]")!.disabled = !canSave;
+      row.querySelector(".setting-values")!.textContent = available
+        ? `Active: ${displayValue(activeControl?.[key])} · Next launch: ${displayValue(nextValue)}`
+        : `Default: ${displayValue(defaultValue)}`;
+      const pending = receiverSettings?.pendingRestart;
+      row.querySelector(".setting-flags")!.textContent = Array.isArray(pending) && pending.includes(key) ? "Restart pending" : "";
+    }
     if(fresh&&touchbackMethod(caps,"cast.getTouchbackMaster")&&!this.master&&!this.masterQuery&&!this.masterFailed){
       this.masterQuery=-1;
       this.masterQuery=state.send(this.inputMethod("cast.getTouchbackMaster"),{});

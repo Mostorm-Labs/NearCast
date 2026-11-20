@@ -15,6 +15,7 @@ namespace NearCast.Tools
         public string Version;
         public bool Declared;
         public bool ReceiverOwnsSettings;
+        public bool ReceiverOwnsControlEndpoint;
     }
 
     // Selects files, not receiver policy. Never probes an old EXE with a new switch.
@@ -136,10 +137,15 @@ namespace NearCast.Tools
         }
         private static LaunchBundle DescribeBundle(string root, string version, bool declared)
         {
+            var receipt = declared ? Json(Path.Combine(root, "nearcast-launch-package.json")) : null;
             object owner;
-            bool managed = declared && Json(Path.Combine(root, "nearcast-launch-package.json")).TryGetValue("settingsOwner", out owner) &&
+            bool managed = receipt != null && receipt.TryGetValue("settingsOwner", out owner) &&
                 String.Equals(Convert.ToString(owner), "receiver", StringComparison.Ordinal);
-            return new LaunchBundle { Root = root, Version = version, Declared = declared, ReceiverOwnsSettings = managed };
+            object endpointOwner;
+            bool managedEndpoint = managed && receipt.TryGetValue("controlEndpointOwner", out endpointOwner) &&
+                Convert.ToString(endpointOwner) == "receiver";
+            return new LaunchBundle { Root = root, Version = version, Declared = declared,
+                ReceiverOwnsSettings = managed, ReceiverOwnsControlEndpoint = managedEndpoint };
         }
         private static void ValidateCachedFiles(string directory, Dictionary<string, object> marker)
         {

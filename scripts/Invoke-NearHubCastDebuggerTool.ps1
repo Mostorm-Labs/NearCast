@@ -89,12 +89,13 @@ function Get-RunningReceivers {
 
 function Get-LocalToolFacts($Target, [switch]$IncludeOptions) {
     Initialize-LaunchContracts
-    $facts = @{version='';receiverOwnsSettings=$false;running=@(Get-RunningReceivers)}
+    $facts = @{version='';receiverOwnsSettings=$false;receiverOwnsControlEndpoint=$false;running=@(Get-RunningReceivers)}
     if ([IO.File]::Exists($Target.exe)) {
         $facts.version = [NearCast.Tools.VersionedLaunch]::InstalledVersionFromReceipt($Target.root,$Target.exe)
         if ($facts.version) {
             $receipt = Get-Content -LiteralPath (Join-Path $Target.root 'nearcast-launch-package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
             $facts.receiverOwnsSettings = $receipt.settingsOwner -ceq 'receiver'
+            $facts.receiverOwnsControlEndpoint = $facts.receiverOwnsSettings -and $receipt.controlEndpointOwner -ceq 'receiver'
         } else {
             $versionFile = Join-Path $Target.root 'VERSION.txt'
             if ([IO.File]::Exists($versionFile)) {
@@ -182,7 +183,8 @@ function Invoke-ReceiverStart($Target) {
         $download.result.zipPath
     })
     $options = [NearCast.Tools.LaunchOptions]::FromJson(($script:Request.options | ConvertTo-Json -Compress))
-    $arguments = $options.Arguments([string]$script:Request.extra,$bundle.ReceiverOwnsSettings)
+    $savedEndpoint = $bundle.ReceiverOwnsControlEndpoint -and $script:Request.overrideControlEndpoint -ne $true
+    $arguments = $options.Arguments([string]$script:Request.extra,$bundle.ReceiverOwnsSettings,$savedEndpoint)
     $warning = ''
     if (!$bundle.Declared) { $arguments = [NearCast.Tools.VersionedLaunch]::AdaptHistorical($arguments,[ref]$warning) }
     $env:NEARCAST_GUI_USER_ARGS_FILE = Join-Path $PSScriptRoot 'launch-arguments.txt'
@@ -245,7 +247,8 @@ function Invoke-DebuggerTool {
         'planLaunch' {
             $facts = Get-LocalToolFacts $target
             $options = [NearCast.Tools.LaunchOptions]::FromJson(($script:Request.options | ConvertTo-Json -Compress))
-            $output = $options.CommandLine([string]$script:Request.extra,$facts.receiverOwnsSettings)
+            $savedEndpoint = $facts.receiverOwnsControlEndpoint -and $script:Request.overrideControlEndpoint -ne $true
+            $output = $options.CommandLine([string]$script:Request.extra,$facts.receiverOwnsSettings,$savedEndpoint)
             return @{ok=$true;output=$output;data=@{message='Launch arguments verified.'}}
         }
         'run' { return Invoke-ReceiverStart $target }

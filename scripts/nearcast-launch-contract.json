@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "launchApiVersion": "1.3",
+  "launchApiVersion": "1.4",
   "entrypoint": "Run-NearCast.bat",
   "argumentOwnership": "PowerShell adapter; RX owns defaults and saved preferences",
   "defaults": {
@@ -25,6 +25,8 @@
     },
     "contentAdaptation": "auto-fit",
     "layoutMode": "presentation",
+    "controlPort": 7020,
+    "controlListenOnLan": false,
     "window": {
       "topBarTrigger": "canvas-click",
       "topBarShowLayout": true,
@@ -38,6 +40,7 @@
   },
   "settingsPersistence": true,
   "settingsOwner": "receiver",
+  "controlEndpointOwner": "receiver",
   "settingsFile": "%PROGRAMDATA%\\NearCast\\Settings\\receiver-settings.json",
   "rememberedStartupOptions": ["--capacity", "--protocols", "--airplay-name", "--airplay-password"],
   "nonLaunchingProbe": "--launch-check",

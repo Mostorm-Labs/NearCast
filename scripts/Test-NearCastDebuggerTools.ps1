@@ -46,8 +46,21 @@ try {
     }
     & (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $install -Version '1.2.3.4'
     $managed = Invoke-ToolTest @{action='planLaunch';target=$install;options=$options;extra='--internal-debug'}
-    if (!$managed.ok -or $managed.output -match '--capacity' -or $managed.output -notmatch '--control-port 7020 --internal-debug') {
+    if (!$managed.ok -or $managed.output -match '--capacity|--control-' -or $managed.output -notmatch '--internal-debug') {
         throw 'Receiver-owned settings were overridden by a launcher preset.'
+    }
+    $override = Invoke-ToolTest @{action='planLaunch';target=$install;options=$options;overrideControlEndpoint=$true}
+    if (!$override.ok -or $override.output -notmatch '--control-bind 127\.0\.0\.1 --control-port 7020') {
+        throw 'The explicit one-time network override was dropped.'
+    }
+    $receiptPath = Join-Path $install 'nearcast-launch-package.json'
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+    $receipt.PSObject.Properties.Remove('controlEndpointOwner')
+    [IO.File]::WriteAllText($receiptPath,($receipt | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+    $historicalEndpoint = Invoke-ToolTest @{action='planLaunch';target=$install;options=$options}
+    if (!$historicalEndpoint.ok -or $historicalEndpoint.output -match '--capacity' -or
+        $historicalEndpoint.output -notmatch '--control-port 7020') {
+        throw 'A historical managed receiver lost its launch-time endpoint options.'
     }
 
     $result = Invoke-ToolTest @{

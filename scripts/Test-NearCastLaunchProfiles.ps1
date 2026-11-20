@@ -152,6 +152,9 @@ if($Executable) {
     $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
     if($process.ExitCode){throw "Non-launch EXE defaults probe failed: $errors"}
     $actual=$json|ConvertFrom-Json
+    if($actual.controlPort -ne $contract.defaults.controlPort -or $actual.controlBindAddress -cne '127.0.0.1'){
+        throw 'Control endpoint defaults drifted from the machine contract'
+    }
     foreach($pair in @(@('layoutMode','layoutMode'),@('capacity','capacity'),@('contentAdaptation','contentAdaptation'),@('audioControlMode','audioControl'),@('audioMixMode','audioMix'),@('profileHint','profile'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.($pair[1])){throw 'Machine contract drifted from EXE defaults'}}
     foreach($pair in @(@('presentationAutoEnter','autoEnter'),@('presentationMode','mode'),@('presentationSidebar','sidebar'),@('presentationAudioFollow','audioFollow'),@('presentationFocusOnDoubleClick','focusOnDoubleClick'),@('presentationGridOnDoubleClick','gridOnDoubleClick'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.presentation.($pair[1])){throw 'Presentation launch contract default drift'}}
     foreach($setting in $contract.defaults.window.PSObject.Properties) {
@@ -194,12 +197,12 @@ if($Executable) {
     if($process.ExitCode -eq 0 -or ($json|ConvertFrom-Json).valid) { throw 'An unsupported fixed password must not silently become unauthenticated' }
     New-Item -ItemType Directory -Path $settingsRoot | Out-Null
     try {
-        $seed='{"settingsSchemaVersion":3,"storeRevision":"7","overrides":{"capacity":4,"enabledProtocols":["webcast"],"airplayName":"Saved Room","airplayRandomPassword":true}}'
+        $seed='{"settingsSchemaVersion":4,"storeRevision":"7","overrides":{"capacity":4,"enabledProtocols":["webcast"],"airplayName":"Saved Room","airplayRandomPassword":true,"controlPort":18724,"controlListenOnLan":true}}'
         [IO.File]::WriteAllText($settingsFile,$seed,[Text.UTF8Encoding]::new($false))
         foreach($probe in @(
-            @{arguments='--launch-check';capacity=4;protocols='webcast';name='Saved Room'},
-            @{arguments='--launch-check --capacity 3';capacity=4;protocols='webcast';name='Saved Room'},
-            @{arguments='--launch-check --presentation-capacity 2 --protocols "hid,airplay" --airplay-name "Override Room"';capacity=2;protocols='airplay,hid';name='Override Room'}
+            @{arguments='--launch-check';capacity=4;protocols='webcast';name='Saved Room';port=18724;bind='0.0.0.0'},
+            @{arguments='--launch-check --capacity 3';capacity=4;protocols='webcast';name='Saved Room';port=18724;bind='0.0.0.0'},
+            @{arguments='--launch-check --presentation-capacity 2 --protocols "hid,airplay" --airplay-name "Override Room" --control-bind local --control-port 7020';capacity=2;protocols='airplay,hid';name='Override Room';port=7020;bind='127.0.0.1'}
         )){
             $start.Arguments=$probe.arguments
             $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
@@ -207,7 +210,8 @@ if($Executable) {
             $actual=$json|ConvertFrom-Json
             if($actual.startup.capacity -ne $probe.capacity -or ($actual.startup.enabledProtocols -join ',') -ne $probe.protocols -or
                 $actual.airplayName -ne $probe.name -or $actual.airplayAuthentication -ne 'randomPerConnection' -or
-                $actual.settingsStorageState -ne 'loaded'){throw 'Saved/default/explicit startup priority is incorrect'}
+                $actual.settingsStorageState -ne 'loaded' -or $actual.controlPort -ne $probe.port -or
+                $actual.controlBindAddress -cne $probe.bind){throw 'Saved/default/explicit startup priority is incorrect'}
         }
         if([IO.File]::ReadAllText($settingsFile) -cne $seed -or (Test-Path -LiteralPath ($settingsFile+'.lock'))){
             throw 'A launch probe modified the file or acquired a writer lease'

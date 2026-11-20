@@ -217,7 +217,8 @@ function Test-ReceiverSettingsOverrides {
     $booleans = @('presentationAutoEnter', 'presentationAudioFollow',
         'presentationFocusOnDoubleClick', 'presentationGridOnDoubleClick',
         'topBarShowLayout', 'topBarShowDebug', 'topBarShowMinimize', 'topBarShowMaximize', 'topBarShowCastCode', 'topBarShowBackground')
-    if ($SchemaVersion -eq 3) { $booleans += 'airplayRandomPassword' }
+    if ($SchemaVersion -ge 3) { $booleans += 'airplayRandomPassword' }
+    if ($SchemaVersion -ge 4) { $booleans += 'controlListenOnLan' }
     $dimensions = @{ baseWidth = 1280; baseHeight = 720; maxWidth = 16384; maxHeight = 16384 }
     foreach ($field in $Overrides.PSObject.Properties) {
         $name = $field.Name
@@ -228,6 +229,8 @@ function Test-ReceiverSettingsOverrides {
             $valid = $value -is [bool]
         } elseif ($name -ceq 'capacity') {
             $valid = ($value -is [int] -or $value -is [long]) -and $value -in @(1, 2, 4, 9, 16)
+        } elseif ($name -ceq 'controlPort' -and $SchemaVersion -ge 4) {
+            $valid = ($value -is [int] -or $value -is [long]) -and $value -ge 1 -and $value -le 65535
         } elseif ($dimensions.Keys -ccontains $name) {
             $valid = ($value -is [int] -or $value -is [long]) -and $value -ge 1 -and $value -le 16384
             $dimensions[$name] = $value
@@ -235,7 +238,7 @@ function Test-ReceiverSettingsOverrides {
             $valid = $value -is [array] -and
                 @($value | Where-Object { $_ -isnot [string] -or $_ -cnotin @('hid', 'airplay', 'webcast') }).Count -eq 0 -and
                 @($value | Sort-Object -Unique).Count -eq $value.Count
-        } elseif ($name -ceq 'airplayName' -and $SchemaVersion -eq 3) {
+        } elseif ($name -ceq 'airplayName' -and $SchemaVersion -ge 3) {
             $valid = $value -is [string] -and $value -notmatch '[\x00-\x1f\x7f]' -and
                 [Text.Encoding]::UTF8.GetByteCount($value) -le 63
         } else {
@@ -285,7 +288,7 @@ function Read-ReceiverSettingsSnapshot {
     if ($names -cnotcontains 'settingsSchemaVersion') { return $invalid }
     $schema = $document.settingsSchemaVersion
     if ($schema -isnot [int] -and $schema -isnot [long]) { return $invalid }
-    if ($schema -gt 3) { return @{ state = 'unsupportedSchema' } }
+    if ($schema -gt 4) { return @{ state = 'unsupportedSchema' } }
     if ($schema -lt 1 -or $names.Count -ne 3 -or
         $names -cnotcontains 'storeRevision' -or $names -cnotcontains 'overrides') { return $invalid }
     $revision = [uint64]0

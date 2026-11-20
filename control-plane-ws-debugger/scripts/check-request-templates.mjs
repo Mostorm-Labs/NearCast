@@ -62,6 +62,13 @@ assert.equal(settings.length, 13);
 assert.deepEqual(settings.flatMap((item) => Object.keys(item.params.patch)).sort(),
   ["contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","layoutMode","presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"].sort());
 for (const item of settings) { assert.equal(Object.keys(item.params.patch).length, 1); assert.equal(item.params.persist, false); }
+const endpointRead = requestTemplates.find((item) => item.method === "cast.getReceiverSettings");
+assert.deepEqual(endpointRead?.params, {}, "Protocol Lab can read the installed control endpoint settings");
+const endpointWrites = requestTemplates.filter((item) => item.method === "cast.setReceiverSettings");
+assert.deepEqual(endpointWrites.map((item) => item.params), [
+  { persist: true, patch: { controlPort: 7020 } },
+  { persist: true, patch: { controlListenOnLan: false } }
+], "protocol templates expose both restart-only endpoint fields");
 assert.doesNotMatch(source, /shouldAutoSendTemplate/, "Selecting any template only prepares the editor");
 assert.match(source, /sendEditedButton\.addEventListener\("click"/, "Manual request sending remains explicit");
 

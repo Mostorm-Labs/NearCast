@@ -44,3 +44,15 @@ published AXTP version. Read release notes for known issues before testing.
 Development builds use the Windows Server 2025 / Visual Studio 2026 runner to
 match the tested local compiler; VS 2022 rejects current embedded UI string
 literals with C2026. Formal builds retain their existing Windows 2022 runner.
+
+Set `self_hosted=true` to build, test, sign, and publish on the registered
+`nearcast-windows-signing` Windows host. The workflow runs the same checks
+and transfers artifacts between jobs when GitHub-hosted compute is unavailable.
+The runner account needs x64 MSVC 14.50 or newer, a Windows SDK, CMake, Ninja,
+Git for Windows, GitHub CLI, Bonjour, and an interactive session for UI tests.
+The workflow installs Node and the Rust toolchain. If the installed Visual
+Studio provides an older compiler, the runner can use an x64 MSVC toolset under
+`%LOCALAPPDATA%\NearCastReleaseCI\MSVC` with the installed Windows SDK.
+A local dependency archive named `<locked-sha256>.zip` under
+`%LOCALAPPDATA%\NearCastReleaseCI\dependencies` is optional. The release
+checks the archive against the locked SHA-256.

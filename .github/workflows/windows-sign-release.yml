@@ -14,25 +14,9 @@ permissions:
   contents: read
 
 jobs:
-  authorize:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Verify release caller before assigning a signing runner
-        env:
-          CALLER: ${{ github.workflow_ref }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
-        run: |
-          case "$GITHUB_EVENT_NAME:$CALLER" in
-            workflow_dispatch:Mostorm-Labs/NearCast/.github/workflows/windows-release.yml@refs/heads/main|\
-            workflow_dispatch:Mostorm-Labs/NearCast/.github/workflows/windows-release.yml@refs/heads/codex-develop) ;;
-            *) echo 'Dispatch Windows Release from main or codex-develop.'; exit 1 ;;
-          esac
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-
   sign:
     name: Sign Windows packages
-    needs: authorize
+    if: ${{ github.event_name == 'workflow_dispatch' && contains(fromJSON('["Mostorm-Labs/NearCast/.github/workflows/windows-release.yml@refs/heads/main", "Mostorm-Labs/NearCast/.github/workflows/windows-release.yml@refs/heads/codex-develop"]'), github.workflow_ref) }}
     runs-on:
       group: nearcast-windows-signing
       labels: [self-hosted, Windows, X64]
@@ -44,6 +28,15 @@ jobs:
       DOTNET_ROLL_FORWARD: Major
       NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ vars.WINDOWS_SIGNING_TOOL_DIR }}
     steps:
+      - name: Verify release inputs before accessing the signing tools
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' -or
+              $env:SOURCE_COMMIT -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'The signer requires an exact four-part release tag and 40-character source commit.'
+          }
       - name: Checkout reviewed signing tooling
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:

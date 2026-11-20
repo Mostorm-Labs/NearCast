@@ -27,6 +27,10 @@ on:
         description: Reviewed receiver test fixture commit for an older development snapshot
         type: string
         default: ""
+      self_hosted:
+        description: Use the configured Windows host for the entire release
+        type: boolean
+        default: false
 
 concurrency:
   # A tag is immutable, but this also prevents an accidental duplicate run
@@ -49,9 +53,9 @@ env:
 
 jobs:
   release:
-    if: ${{ inputs.existing_tag == '' }}
+    if: ${{ inputs.existing_tag == '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
     name: Build and validate Windows x64
-    runs-on: ${{ inputs.development && 'windows-2025-vs2026' || 'windows-2022' }}
+    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || (inputs.development && 'windows-2025-vs2026' || 'windows-2022') }}
     permissions:
       contents: write
     outputs:
@@ -62,7 +66,7 @@ jobs:
 
     defaults:
       run:
-        shell: pwsh
+        shell: ${{ inputs.self_hosted && 'powershell' || 'pwsh' }}
 
     steps:
       - name: Checkout
@@ -78,6 +82,15 @@ jobs:
           ref: ${{ github.sha }}
           path: .release-tooling
           fetch-depth: 0
+
+      - name: Prepare the self-hosted Windows build environment
+        if: inputs.self_hosted
+        shell: powershell
+        env:
+          RELEASE_TOOLING: ${{ inputs.development && '.release-tooling' || '.' }}
+        run: |
+          $tooling = Join-Path $env:RELEASE_TOOLING 'scripts/Initialize-NearCastWindowsRunner.ps1'
+          & $tooling -NativeBuild
 
       - name: Setup build counter runtime
         uses: actions/setup-node@v4
@@ -291,16 +304,14 @@ jobs:
       - name: Checkout build submodules
         run: |
           $ErrorActionPreference = "Stop"
-          git config --global core.longpaths true
           $previousErrorActionPreference = $ErrorActionPreference
           $ErrorActionPreference = "Continue"
-          git submodule update --init --recursive third_party/axent third_party/uxplay
+          git -c core.longpaths=true submodule update --init --recursive third_party/axent third_party/uxplay
           $exitCode = $LASTEXITCODE
           $ErrorActionPreference = $previousErrorActionPreference
           if ($exitCode -ne 0) {
             Write-Warning "Default submodule checkout failed; retrying UxPlay through the GitHub CI mirror."
-            git config --global url."https://github.com/Mostorm-Labs/NearCast-UxPlay.git".insteadOf "https://gitee.com/auditoryworks_hamedal/UxPlay.git"
-            git submodule update --init --recursive --force third_party/axent third_party/uxplay
+            git -c core.longpaths=true -c 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git' submodule update --init --recursive --force third_party/axent third_party/uxplay
             $exitCode = $LASTEXITCODE
           }
           if ($exitCode -ne 0) {
@@ -370,7 +381,15 @@ jobs:
       - name: Restore AirPlay dependencies
         run: |
           $ErrorActionPreference = "Stop"
-          .\scripts\Restore-AirPlayDependencies.ps1 -RequireSha256
+          $options = @{}
+          if ('${{ inputs.self_hosted }}' -eq 'true' -and $env:NEARCAST_AIRPLAY_DEPS_SHA256 -match '^[a-f0-9]{64}$') {
+            $hash = $env:NEARCAST_AIRPLAY_DEPS_SHA256.ToLowerInvariant()
+            $cachedArchive = Join-Path $env:LOCALAPPDATA "NearCastReleaseCI/dependencies/$hash.zip"
+            if (Test-Path -LiteralPath $cachedArchive -PathType Leaf) {
+              $options.ArchivePath = $cachedArchive
+            }
+          }
+          .\scripts\Restore-AirPlayDependencies.ps1 -RequireSha256 @options
 
       - name: Prepare Bonjour for native discovery tests
         run: ./scripts/Initialize-NearCastCiDiscovery.ps1
@@ -387,7 +406,10 @@ jobs:
       - name: Configure
         run: |
           $ErrorActionPreference = "Stop"
-          cmake -S . -B build -A x64 `
+          $generator = if ('${{ inputs.self_hosted }}' -eq 'true') {
+            @('-G', 'Ninja Multi-Config', '-DCMAKE_TRY_COMPILE_CONFIGURATION=Release')
+          } else { @('-A', 'x64') }
+          cmake -S . -B build @generator `
             -DNEARCAST_BUILD_VERSION="$env:NEARCAST_RELEASE_VERSION" `
             -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `
             -DNEARCAST_ENABLE_HID_GSTREAMER=ON `
@@ -397,9 +419,10 @@ jobs:
       - name: Build
         run: |
           $ErrorActionPreference = "Stop"
-          cmake --build build --config Release --parallel
+          $parallel = if ('${{ inputs.self_hosted }}' -eq 'true') { @('--parallel', '4') } else { @('--parallel') }
+          cmake --build build --config Release @parallel
           if ($LASTEXITCODE -ne 0) { throw "Native build failed" }
-          cmake --build build --config Release --target nearcast_script_tools_axtpctl --parallel
+          cmake --build build --config Release --target nearcast_script_tools_axtpctl @parallel
           if ($LASTEXITCODE -ne 0) { throw "axtpctl build failed" }
           .\scripts\Build-NearCastFeedbackUploader.ps1 `
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe"
@@ -417,7 +440,10 @@ jobs:
         run: |
           .\scripts\Test-UnifiedDependencyPolicy.ps1
           $sdk = (Resolve-Path third_party/prebuilt/airplay/gstreamer/1.0/msvc_x86_64).Path
-          cmake -S tests/native_audio_alignment -B build-audio -A x64 "-DGSTREAMER_ROOT=$sdk"
+          $generator = if ('${{ inputs.self_hosted }}' -eq 'true') {
+            @('-G', 'Ninja Multi-Config', '-DCMAKE_TRY_COMPILE_CONFIGURATION=Release')
+          } else { @('-A', 'x64') }
+          cmake -S tests/native_audio_alignment -B build-audio @generator "-DGSTREAMER_ROOT=$sdk"
           if ($LASTEXITCODE -ne 0) { throw "Audio fixture configure failed" }
           cmake --build build-audio --config Release
           if ($LASTEXITCODE -ne 0) { throw "Audio fixture build failed" }
@@ -703,17 +729,22 @@ jobs:
 
   publish:
     name: Publish signed GitHub Release
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || 'ubuntu-latest' }}
     needs: [release, sign]
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Prepare the self-hosted Windows publishing environment
+        if: inputs.self_hosted
+        shell: powershell
+        run: ./scripts/Initialize-NearCastWindowsRunner.ps1
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: nearcast-signed-${{ needs.release.outputs.tag }}
           path: dist
       - name: Verify checksums and publish exact signed assets
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
@@ -725,12 +756,12 @@ jobs:
 
   upload_windows_artifacts_to_mosapi:
     name: Upload Windows Artifacts To Mosapi CMS
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || 'ubuntu-latest' }}
     permissions:
       contents: read
       actions: read
     needs: [release, publish]
-    if: ${{ !cancelled() && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
+    if: ${{ !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
 
     env:
       RELEASE_TAG: ${{ inputs.existing_tag || needs.release.outputs.tag }}
@@ -742,12 +773,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Prepare the self-hosted Windows publishing environment
+        if: inputs.self_hosted
+        shell: powershell
+        run: ./scripts/Initialize-NearCastWindowsRunner.ps1
+
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
 
       - name: Validate and download exact release assets
         id: prepare_upload
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -756,6 +793,7 @@ jobs:
 
       - name: Read verified release notes
         id: generate_changelog
+        shell: bash
         run: |
           {
             echo "changelog<<NEARCAST_CHANGELOG_EOF"
@@ -766,7 +804,7 @@ jobs:
       - name: Upload Windows artifacts to Mosapi CMS
         id: mosapi_upload
         if: steps.prepare_upload.outputs.already-uploaded != 'true'
-        uses: Mostorm-Labs/mosapi-action@v1.0.0
+        uses: Mostorm-Labs/mosapi-action@0c75fc1737a6f89ce544c82904b5ce1984c87a53 # v1.0.0
         with:
           token: ${{ secrets.MOSAPI_TOKEN }}
           folder-id: ${{ env.MOSAPI_FOLDER_ID }}
@@ -784,4 +822,5 @@ jobs:
             dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip.sha256
 
       - name: Verify upload completion
+        shell: bash
         run: node scripts/prepare-mosapi-release.mjs "$RELEASE_TAG" dist verify-only

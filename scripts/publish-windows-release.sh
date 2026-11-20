@@ -63,13 +63,17 @@ if [[ "$draft" == 'true' ]]; then
   gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
 fi
 release_id=$(gh release view "$RELEASE_TAG" --json databaseId --jq .databaseId)
-remote_assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100")
-[[ "$(jq length <<< "$remote_assets")" -eq "${#assets[@]}" ]]
+remote_assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
+  --jq '.[] | [.name, .state, .digest] | @tsv')
+declare -A remote_digests
+while IFS=$'\t' read -r name state digest; do
+  [[ -n "$name" && "$state" == 'uploaded' && -n "$digest" ]]
+  remote_digests[$name]=$digest
+done <<< "$remote_assets"
+[[ "${#remote_digests[@]}" -eq "${#assets[@]}" ]]
 for asset in "${assets[@]}"; do
   name=${asset##*/}
-  expected=${expected_digests[$name]}
-  remote_digest=$(jq -r --arg name "$name" '.[] | select(.name == $name and .state == "uploaded") | .digest' <<< "$remote_assets")
-  [[ "$remote_digest" == "$expected" ]] || { echo "Release asset differs: $asset" >&2; exit 1; }
+  [[ "${remote_digests[$name]-}" == "${expected_digests[$name]}" ]] || { echo "Release asset differs: $asset" >&2; exit 1; }
 done
 
 if [[ "$draft" == 'true' ]]; then

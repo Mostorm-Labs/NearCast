@@ -5,7 +5,7 @@ Its default remains a current-main formal release using published protocol input
 
 ```powershell
 $sourceCommit = (git rev-parse origin/codex/touchback-rx-joint-debug).Trim()
-gh workflow run windows-release.yml --ref codex/touchback-rx-joint-debug `
+gh workflow run windows-release.yml --ref codex-develop `
   -f version=1.0.12 -f development=true `
   -f source_branch=codex/touchback-rx-joint-debug `
   -f source_commit=$sourceCommit
@@ -16,10 +16,10 @@ The source must equal the exact remote side-branch tip at dispatch and again bef
 tagging. The tag targets that product source, not the tooling commit. Never move
 an existing tag or rerun a build; dispatch a new run for a new build number.
 
-The development release tooling is now integrated into the product branch, so
-dispatch from that branch directly. The two checkouts can use the same commit;
-the provenance still records both identities. Actions' branch column identifies
-the workflow ref, while its run title identifies the product source explicitly.
+Dispatch the workflow from `codex-develop`. Actions' branch column identifies
+the workflow ref, and the run title and release tag identify the product source.
+The signing runner uses the reviewed tooling revision pinned in
+`windows-sign-release.yml` on main.
 
 Development mode verifies all local AXTP snapshot files, the snapshot fingerprint,
 the generated manifest identity, generated artifact byte equality and protocol
@@ -27,9 +27,10 @@ metadata. It does not restore or modify released bindings. Existing Windows nati
 ControlPlane, package integration and dependency checks remain mandatory.
 
 The runtime ZIP and MSI contain `build-provenance.json`, including exact source,
-tooling, protocol identity and `development-prerelease` channel. The GitHub Release
-is a prerelease with `make_latest=false`; Mosapi upload is skipped. The version is
-`X.Y.Z.Build`, where Build is the unique existing Windows Release run number.
+tooling, protocol identity and `development-prerelease` channel. The workflow
+signs the EXEs and MSI, checks the GitHub prerelease assets and uploads the
+verified MSI and script-tools pairs to Mosapi alpha. The version is
+`X.Y.Z.Build`, where Build is reserved on the `build-counter` branch.
 
 Use matching development TX/NA20 firmware. These packages do not establish a
 published AXTP version. Read release notes for known issues before testing.

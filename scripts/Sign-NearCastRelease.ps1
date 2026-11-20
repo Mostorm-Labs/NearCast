@@ -13,6 +13,7 @@ $runtime = "NearCast-$Tag-windows-x64"
 $symbols = "$runtime-symbols"
 $tools = "NearCast-$Tag-script-tools"
 $sign = Join-Path $PSScriptRoot 'Invoke-NearCastAuthenticode.ps1'
+$icon = (Get-Item -LiteralPath (Join-Path $InputRoot 'nearcast-app.ico')).FullName
 $temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
 $tempRoot = (Get-Item -LiteralPath $temp).FullName
 $stage = [IO.Path]::GetFullPath((Join-Path $tempRoot ('nearcast-release-' + [guid]::NewGuid())))
@@ -38,7 +39,8 @@ try {
     $symbolsRoot = Join-Path $stage $symbols
     $executable = Join-Path $packageRoot 'nearcast.exe'
     $provenance = Get-Content -LiteralPath (Join-Path $packageRoot 'build-provenance.json') -Raw | ConvertFrom-Json
-    $receipt = Get-Content -LiteralPath (Join-Path $packageRoot 'nearcast-launch-package.json') -Raw | ConvertFrom-Json
+    $receiptPath = Join-Path $packageRoot 'nearcast-launch-package.json'
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $unsignedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $executable).Hash
     if ($provenance.sourceCommit -ne $SourceCommit -or $provenance.sourceDirty -ne $false -or
         $receipt.packageVersion -ne $version -or $receipt.executableSha256 -ine $unsignedHash) {
@@ -59,8 +61,8 @@ try {
         }
         $lines -ireplace "=$unsignedHash$", "=$signedHash" | Set-Content -LiteralPath $manifest -Encoding ASCII
     }
-    & (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $packageRoot `
-        -Version $version -SourceRevision $receipt.sourceRevision
+    $receipt.executableSha256 = $signedHash.ToLowerInvariant()
+    [IO.File]::WriteAllText($receiptPath, ($receipt | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
 
     New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
     foreach ($package in $runtime, $tools, $symbols) {
@@ -72,7 +74,7 @@ try {
         -ToolsArchive (Join-Path $OutputRoot "$tools.zip")
 
     & (Join-Path $PSScriptRoot 'Build-NearCastMsi.ps1') -PackageRoot $packageRoot `
-        -OutputRoot $OutputRoot -Version $Tag
+        -OutputRoot $OutputRoot -Version $Tag -IconPath $icon
     $msi = Join-Path $OutputRoot "NearCast-$version-windows-x64.msi"
     & $sign -Path $msi
     Write-Checksum $msi

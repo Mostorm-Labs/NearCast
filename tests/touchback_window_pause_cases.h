@@ -69,7 +69,14 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     };
     wait([&]{return clickNamed(L"Receiver settings");},"open real receiver settings");
     wait([&]{return clickNamed(L"Remote control");},"select real Remote control tab");
-    wait([&]{return state().at("controllerRequested").get<bool>()||clickNamed(L"Enable control");},"local user consent reaches the product owner");
+    // UI Automation can accept an Invoke before the WebView handles that click.
+    ULONGLONG nextConsentClick=0;
+    wait([&]{
+        if(state().at("controllerRequested").get<bool>())return true;
+        const auto now=GetTickCount64();
+        if(now>=nextConsentClick&&clickNamed(L"Enable control"))nextConsentClick=now+500;
+        return false;
+    },"local user consent reaches the product owner");
     try{wait([&]{const auto s=state();return s.at("controllerRequested").get<bool>()&&s.at("lifecycleState")=="active";},"actual R2 input context opens after local consent");}
     catch(...){std::cerr<<"consent state="<<state().dump()<<'\n';throw;}
     activate();

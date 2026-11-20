@@ -52,6 +52,7 @@ jobs:
     env:
       NEARCAST_RELEASE_WORKSPACE: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}
       NEARCAST_UI_ARTIFACTS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}/artifacts/tool-ui
+      NODE_OPTIONS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
 
     defaults:
       run:
@@ -95,7 +96,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Shared build counter is missing' }
           [IO.File]::WriteAllText((Join-Path $PWD 'build-version.json'), ($counter -join [Environment]::NewLine))
           $reserved = node scripts/build-version.mjs reserve $logical | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw 'Could not reserve file build counter' }
+          if ($LASTEXITCODE -ne 0 -or $reserved.logicalVersion -ne $logical -or !$reserved.build) {
+            throw 'Could not reserve a valid file build counter'
+          }
           $build = $reserved.build
           $tag = "v$logical.$build"
           $existing = @(git ls-remote --tags --refs origin 'refs/tags/v*')

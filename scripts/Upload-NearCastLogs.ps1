@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
-Collects NearCast runtime logs and submits a diagnostic feedback to Mosapi.
+Collects NearCast runtime logs and saved receiver preferences for Mosapi feedback.
 
 .DESCRIPTION
 The default sources are the NearCast installation directory and its logs
 subdirectory, plus the application's non-writable-directory fallback at
 %LOCALAPPDATA%\nearcast\logs. Sources are merged and de-duplicated by absolute
-path so installation logs cannot suppress runtime logs. The archive is uploaded to
+path so installation logs cannot suppress runtime logs. The archive also includes
+a snapshot of the saved RX preferences when available. It is uploaded to
 /v1/upload and the returned file id is attached to /v1/feedbacks.
 
 .EXAMPLE
@@ -87,7 +88,11 @@ function Get-NearCastLogFiles {
 
     # Bound archive work after a crash loop; keep old logs on disk.
     if (-not ('NearCastLogCandidateCollector' -as [type])) {
-        Add-Type -TypeDefinition @'
+        # The managed helper does not need native library search paths.
+        $inheritedLib = $env:LIB
+        try {
+            $env:LIB = $null
+            Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -118,6 +123,9 @@ public static class NearCastLogCandidateCollector {
     }
 }
 '@
+        } finally {
+            $env:LIB = $inheritedLib
+        }
     }
     $selection = [NearCastLogCandidateCollector]::Collect([string[]]@(Get-LogDirectories -ApplicationDirectory $ApplicationDirectory), 1000)
     $script:NearCastLogCandidatesOmitted = $selection.Omitted
@@ -190,6 +198,134 @@ function Get-ApplicationVersion {
     return 'unknown'
 }
 
+function Test-ReceiverSettingsOverrides {
+    param([pscustomobject]$Overrides, [int]$SchemaVersion)
+
+    # Keep the attachment limited to the RX store's known, non-secret fields.
+    $choices = @{
+        layoutMode = @('grid', 'presentation')
+        contentAdaptation = @('fixed', 'auto-fit')
+        audioControlMode = @('manual', 'automatic')
+        audioMixMode = @('exclusive', 'mix')
+        profileHint = @('legacy', 'unified')
+        presentationMode = @('manual', 'automatic')
+        presentationSidebar = @('left', 'right')
+        canvasMode = @('adaptive', 'fixed')
+    }
+    $booleans = @('presentationAutoEnter', 'presentationAudioFollow',
+        'presentationFocusOnDoubleClick', 'presentationGridOnDoubleClick')
+    if ($SchemaVersion -eq 3) { $booleans += 'airplayRandomPassword' }
+    $dimensions = @{ baseWidth = 1280; baseHeight = 720; maxWidth = 16384; maxHeight = 16384 }
+    foreach ($field in $Overrides.PSObject.Properties) {
+        $name = $field.Name
+        $value = $field.Value
+        if ($choices.Keys -ccontains $name) {
+            $valid = $value -is [string] -and $choices[$name] -ccontains $value
+        } elseif ($booleans -ccontains $name) {
+            $valid = $value -is [bool]
+        } elseif ($name -ceq 'capacity') {
+            $valid = ($value -is [int] -or $value -is [long]) -and $value -in @(1, 2, 4, 9, 16)
+        } elseif ($dimensions.Keys -ccontains $name) {
+            $valid = ($value -is [int] -or $value -is [long]) -and $value -ge 1 -and $value -le 16384
+            $dimensions[$name] = $value
+        } elseif ($name -ceq 'enabledProtocols') {
+            $valid = $value -is [array] -and
+                @($value | Where-Object { $_ -isnot [string] -or $_ -cnotin @('hid', 'airplay', 'webcast') }).Count -eq 0 -and
+                @($value | Sort-Object -Unique).Count -eq $value.Count
+        } elseif ($name -ceq 'airplayName' -and $SchemaVersion -eq 3) {
+            $valid = $value -is [string] -and $value -notmatch '[\x00-\x1f\x7f]' -and
+                [Text.Encoding]::UTF8.GetByteCount($value) -le 63
+        } else {
+            $valid = $false
+        }
+        if (-not $valid) { return $false }
+    }
+    return $dimensions.baseWidth -le $dimensions.maxWidth -and $dimensions.baseHeight -le $dimensions.maxHeight
+}
+
+function Read-ReceiverSettingsSnapshot {
+    param([string]$Path)
+
+    try {
+        $attributes = [IO.File]::GetAttributes($Path)
+        if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+            return @{ state = 'invalid' }
+        }
+        # Respect the RX writer's atomic replacement. A read sees one file generation.
+        $share = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+        try {
+            $size = $stream.Length
+            if ($size -le 0 -or $size -gt 64KB) { return @{ state = 'invalid' } }
+            $reader = [IO.BinaryReader]::new($stream)
+            try { $bytes = $reader.ReadBytes([int]$size) } finally { $reader.Dispose() }
+            if ($bytes.Length -ne $size) { return @{ state = 'unavailable' } }
+        } finally { $stream.Dispose() }
+    } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+        return @{ state = 'missing' }
+    } catch {
+        return @{ state = 'unavailable' }
+    }
+
+    try {
+        $utf8 = [Text.UTF8Encoding]::new($false, $true)
+        $json = $utf8.GetString($bytes).TrimStart([char]0xFEFF)
+        $parseOptions = @{}
+        if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $parseOptions.DateKind = 'String' }
+        $document = ConvertFrom-Json -InputObject $json @parseOptions
+    } catch {
+        return @{ state = 'invalid' }
+    }
+    $invalid = @{ state = 'invalid' }
+    if ($document -isnot [pscustomobject]) { return $invalid }
+    $names = @($document.PSObject.Properties | ForEach-Object { $_.Name })
+    if ($names -cnotcontains 'settingsSchemaVersion') { return $invalid }
+    $schema = $document.settingsSchemaVersion
+    if ($schema -isnot [int] -and $schema -isnot [long]) { return $invalid }
+    if ($schema -gt 3) { return @{ state = 'unsupportedSchema' } }
+    if ($schema -lt 1 -or $names.Count -ne 3 -or
+        $names -cnotcontains 'storeRevision' -or $names -cnotcontains 'overrides') { return $invalid }
+    $revision = [uint64]0
+    if ($document.storeRevision -isnot [string] -or $document.storeRevision -cnotmatch '\A(?:0|[1-9][0-9]*)\z' -or
+        -not [uint64]::TryParse($document.storeRevision, [ref]$revision) -or
+        $document.overrides -isnot [pscustomobject] -or
+        -not (Test-ReceiverSettingsOverrides -Overrides $document.overrides -SchemaVersion $schema)) { return $invalid }
+
+    # Serialize the validated object rather than copying unexpected raw bytes.
+    $content = ConvertTo-Json -InputObject $document -Depth 5
+    return @{ state = 'captured'; bytes = $utf8.GetBytes($content + [Environment]::NewLine) }
+}
+
+function Add-ReceiverSettingsToArchive {
+    param([string]$Staging)
+
+    $info = [ordered]@{ primaryState = 'unavailable'; backupState = 'notChecked'; source = $null; archiveEntry = $null; bytes = 0 }
+    $path = $env:NEARCAST_RX_SETTINGS_FILE
+    if ([string]::IsNullOrEmpty($path)) {
+        $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+        if ([string]::IsNullOrEmpty($programData)) { return $info }
+        $path = Join-Path $programData 'NearCast\Settings\receiver-settings.json'
+    }
+    # Same absolute-path override used by the receiver's isolated runs.
+    if ($path -notmatch '^(?:[A-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])') { return $info }
+
+    $snapshot = Read-ReceiverSettingsSnapshot -Path $path
+    $info.primaryState = $snapshot.state
+    $source = 'primary'
+    if ($snapshot.state -notin @('captured', 'unsupportedSchema')) {
+        $snapshot = Read-ReceiverSettingsSnapshot -Path ($path + '.bak')
+        $info.backupState = $snapshot.state
+        $source = 'backup'
+    }
+    if ($snapshot.state -eq 'captured') {
+        $info.source = $source
+        $info.archiveEntry = 'receiver-settings.json'
+        $info.bytes = $snapshot.bytes.Length
+        [IO.File]::WriteAllBytes((Join-Path $Staging $info.archiveEntry), $snapshot.bytes)
+    }
+    return $info
+}
+
 function New-DiagnosticArchive {
     param(
         [string]$ApplicationDirectory,
@@ -201,12 +337,13 @@ function New-DiagnosticArchive {
     $staging = Join-Path $root 'logs'
     New-Item -ItemType Directory -Force -Path $staging | Out-Null
     try {
+        $receiverSettings = Add-ReceiverSettingsToArchive -Staging $staging
         $files = @(Get-NearCastLogFiles -ApplicationDirectory $ApplicationDirectory)
-        if ($files.Count -eq 0) {
-            throw "No nearcast-*.log files were found under '$ApplicationDirectory' or the local NearCast log directory."
+        if ($files.Count -eq 0 -and $receiverSettings.bytes -eq 0) {
+            throw "No nearcast-*.log files or saved receiver settings were found for '$ApplicationDirectory'."
         }
 
-        $remaining = $ByteLimit
+        $remaining = $ByteLimit - $receiverSettings.bytes
         $manifestFiles = @()
         $index = 0
         foreach ($file in $files) {
@@ -239,6 +376,7 @@ function New-DiagnosticArchive {
             applicationVersion = Get-ApplicationVersion -ApplicationDirectory $ApplicationDirectory
             maxBytes = $ByteLimit
             olderFilesOmittedByCount = $script:NearCastLogCandidatesOmitted
+            receiverSettings = $receiverSettings
             files = @($manifestFiles)
         }
         $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $staging 'manifest.json') -Encoding UTF8
@@ -253,8 +391,9 @@ function New-DiagnosticArchive {
         return [pscustomobject]@{
             archivePath = $ArchivePath
             fileCount = @($manifestFiles | Where-Object { -not $_.omitted }).Count
-            totalBytes = [int64](($manifestFiles | Measure-Object -Property bytes -Sum).Sum)
+            totalBytes = $ByteLimit - $remaining
             truncatedCount = @($manifestFiles | Where-Object { $_.truncated }).Count
+            receiverSettings = $receiverSettings
         }
     } finally {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
@@ -509,7 +648,7 @@ try {
     } else {
         $archivePath = Resolve-FullPath $OutputZip
     }
-    Write-ProgressLine ("Collecting logs from {0}." -f $applicationDirectory)
+    Write-ProgressLine ("Collecting logs and saved receiver settings for {0}." -f $applicationDirectory)
     $archiveInfo = New-DiagnosticArchive -ApplicationDirectory $applicationDirectory -ArchivePath $archivePath -ByteLimit $MaxBytes
     $archiveWasPreserved = $KeepArchive.IsPresent -or $DryRun.IsPresent -or
         -not [string]::IsNullOrWhiteSpace($OutputZip)
@@ -523,6 +662,7 @@ try {
         fileCount = $archiveInfo.fileCount
         totalBytes = $archiveInfo.totalBytes
         truncatedCount = $archiveInfo.truncatedCount
+        receiverSettings = $archiveInfo.receiverSettings
         email = $Email
     }
 

@@ -1,6 +1,8 @@
 #include "control/PresentationSettingsStore.h"
 #include "axent/control/control_contract.hpp"
+#include "presentation/PresentationCanvasLimits.h"
 #include <windows.h>
+#include <shlobj.h>
 #include <bcrypt.h>
 #include <algorithm>
 #include <array>
@@ -12,6 +14,7 @@
 namespace nearcast::control {
 namespace {
 using Json = nlohmann::json;
+constexpr std::uint32_t kLegacyCanvasDimensionLimit = 16384;
 std::string Fingerprint(const std::string& bytes) {
     BCRYPT_ALG_HANDLE algorithm = nullptr;
     BCRYPT_HASH_HANDLE hash = nullptr;
@@ -28,88 +31,230 @@ std::string Fingerprint(const std::string& bytes) {
     for(auto b:result){text.push_back(digits[b>>4]);text.push_back(digits[b&15]);}return text;
 }
 
+struct FileSnapshot {
+    SettingsStoreObservation observation;
+    std::string bytes;
+    bool newerSchema = false;
+    bool canvasNormalized = false;
+};
+
+std::filesystem::path BackupPath(std::filesystem::path path) {
+    path+=L".bak";
+    return path;
+}
+
+bool RegularFile(HANDLE file) {
+    FILE_ATTRIBUTE_TAG_INFO attributes{};
+    return GetFileInformationByHandleEx(file,FileAttributeTagInfo,&attributes,sizeof(attributes)) &&
+        !(attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+}
+bool PlainSettingsPath(const std::filesystem::path& path) {
+    if(!path.is_absolute())return false;
+    for(auto dir=path.parent_path();dir!=dir.root_path();dir=dir.parent_path()) {
+        const auto attributes=GetFileAttributesW(dir.c_str());
+        if(attributes!=INVALID_FILE_ATTRIBUTES &&
+           (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)))return false;
+    }
+    return true;
+}
+
+bool ValidCanvasDimension(const Json& value, std::uint32_t limit) {
+    if(!value.is_number_unsigned() && (!value.is_number_integer() || value.get<std::int64_t>()<1))return false;
+    const auto dimension=value.get<std::uint64_t>();
+    return dimension>=1 && dimension<=limit;
+}
+
+bool ValidSettings(const Json& settings, bool allowsAirPlay, bool readLegacyCanvas=false) {
+    if(!settings.is_object())return false;
+    for(const auto& [field,value]:settings.items()) {
+        if(readLegacyCanvas && presentation::CanvasDimensionLimit(field)) {
+            if(!ValidCanvasDimension(value,kLegacyCanvasDimensionLimit))return false;
+            continue;
+        }
+        if(!IsPresentationSettingValue(field,value) &&
+           !(allowsAirPlay && IsAirPlayPreferenceValue(field,value)))return false;
+    }
+    const auto maxWidth=readLegacyCanvas?kLegacyCanvasDimensionLimit:presentation::kCanvasMaxWidth;
+    const auto maxHeight=readLegacyCanvas?kLegacyCanvasDimensionLimit:presentation::kCanvasMaxHeight;
+    return settings.value("baseWidth",presentation::kDefaultCanvasWidth)<=settings.value("maxWidth",maxWidth) &&
+        settings.value("baseHeight",presentation::kDefaultCanvasHeight)<=settings.value("maxHeight",maxHeight);
+}
+
+FileSnapshot ReadFileSnapshot(const std::filesystem::path& path) {
+    FileSnapshot snapshot;
+    auto& result=snapshot.observation;
+    if(path.empty()) {result.state="unavailable";return snapshot;}
+    const auto file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,
+        OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(file==INVALID_HANDLE_VALUE) {
+        const auto error=GetLastError();
+        result.state=error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND?"absent":"unavailable";
+        result.identity=result.state;
+        return snapshot;
+    }
+    LARGE_INTEGER size{};
+    if(!RegularFile(file) || !GetFileSizeEx(file,&size) || size.QuadPart>65536 || size.QuadPart<0) {
+        CloseHandle(file);result.state="invalid";result.identity="invalid-file";return snapshot;
+    }
+    snapshot.bytes.resize(static_cast<std::size_t>(size.QuadPart));
+    DWORD read=0;
+    const bool ok=ReadFile(file,snapshot.bytes.data(),static_cast<DWORD>(snapshot.bytes.size()),&read,nullptr) &&
+        read==snapshot.bytes.size();
+    CloseHandle(file);
+    if(!ok){result.state="unavailable";result.identity="unavailable";return snapshot;}
+    result.identity=Fingerprint(snapshot.bytes);
+    if(result.identity.empty()){result.state="unavailable";return snapshot;}
+    result.state="invalid";
+    try {
+        const auto json=Json::parse(snapshot.bytes);
+        if(!json.is_object() || !json.contains("settingsSchemaVersion") ||
+            !json["settingsSchemaVersion"].is_number_integer())return snapshot;
+        auto schema=json.at("settingsSchemaVersion");
+        if(schema>3){snapshot.newerSchema=true;return snapshot;}
+        if(schema<1 || json.size()!=3 ||
+           !json.contains("storeRevision") || !json["storeRevision"].is_string() ||
+           !json.contains("overrides") || !ValidSettings(json["overrides"],schema==3,true))return snapshot;
+        const auto revision=axent::control::parse_decimal_uint64(json["storeRevision"].get<std::string>());
+        if(!revision)return snapshot;
+        result.state="loaded";result.overrides=json["overrides"];result.revision=*revision;
+        // Older stores may carry a larger canvas. Retain the file and its
+        // revision until an explicit save, while loading usable preferences.
+        for(auto& [field,value]:result.overrides.items()) {
+            const auto limit=presentation::CanvasDimensionLimit(field);
+            if(limit && value.get<std::uint64_t>()>limit) {
+                value=limit;
+                snapshot.canvasNormalized=true;
+            }
+        }
+    } catch(const Json::exception&) {}
+    return snapshot;
+}
+
+struct StoreSnapshot {
+    FileSnapshot primary, backup;
+    SettingsStoreObservation Observation(bool ownsLease) const {
+        auto result=primary.observation;
+        const bool canUseBackup=!primary.newerSchema && backup.observation.state=="loaded";
+        if(canUseBackup && (result.state=="absent" || result.state=="invalid")) {
+            result=backup.observation;
+            result.recoveredFromBackup=true;
+        }
+        if(canUseBackup)result.identity=primary.observation.identity+":"+backup.observation.identity;
+        result.backupAvailable=canUseBackup;
+        result.writable=ownsLease && !primary.newerSchema && !backup.newerSchema && result.state!="unavailable";
+        return result;
+    }
+};
+
+StoreSnapshot ReadStore(const std::filesystem::path& path) {
+    if(!PlainSettingsPath(path))return {ReadFileSnapshot({}),{}};
+    return {ReadFileSnapshot(path),ReadFileSnapshot(BackupPath(path))};
+}
+
+// The temporary file and destination are siblings on the same volume.
+bool StageFile(const std::filesystem::path& path, const std::string& bytes) {
+    const auto file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file==INVALID_HANDLE_VALUE)return false;
+    DWORD written=0;
+    const bool ok=WriteFile(file,bytes.data(),static_cast<DWORD>(bytes.size()),&written,nullptr) &&
+        written==bytes.size() && FlushFileBuffers(file);
+    CloseHandle(file);
+    if(!ok)DeleteFileW(path.c_str());
+    return ok;
+}
+
+bool ReplaceStagedFile(const std::filesystem::path& temporary, const std::filesystem::path& destination) {
+    if(MoveFileExW(temporary.c_str(),destination.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return true;
+    DeleteFileW(temporary.c_str());
+    return false;
+}
+
 class FileStore final : public IPresentationSettingsStore {
 public:
     explicit FileStore(std::filesystem::path path):path_(std::move(path)) {
+        if(!PlainSettingsPath(path_))return;
         std::error_code error;
         std::filesystem::create_directories(path_.parent_path(),error);
         if(error)return;
         auto lock=path_;lock+=L".lock";
-        lease_=CreateFileW(lock.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
+        lease_=CreateFileW(lock.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        if(lease_!=INVALID_HANDLE_VALUE && !RegularFile(lease_)) {
+            CloseHandle(lease_);lease_=INVALID_HANDLE_VALUE;
+        }
+        if(OwnsLease()) {
+            auto temporary=path_;temporary+=L".pending";DeleteFileW(temporary.c_str());
+            temporary=BackupPath(path_);temporary+=L".pending";DeleteFileW(temporary.c_str());
+        }
     }
     ~FileStore() override {if(lease_!=INVALID_HANDLE_VALUE)CloseHandle(lease_);}
     SettingsStoreObservation Read() override {
-        std::lock_guard<std::mutex> lock(mutex_);return ReadLocked();
+        std::lock_guard<std::mutex> lock(mutex_);
+        return ReadStore(path_).Observation(OwnsLease());
     }
     SettingsSaveResult Save(const std::string& field,const Json& value,const std::string& expected) override {
+        return SavePatch(Json{{field,value}},expected);
+    }
+    SettingsSaveResult SavePatch(const Json& patch,const std::string& expected) override {
+        return Write(patch,std::nullopt,expected);
+    }
+    SettingsSaveResult Restore(SettingsRestoreSource source,const std::string& expected) override {
+        return Write(Json::object(),source,expected);
+    }
+private:
+    bool OwnsLease() const {return lease_!=INVALID_HANDLE_VALUE;}
+    SettingsSaveResult Write(const Json& patch,std::optional<SettingsRestoreSource> restore,const std::string& expected) {
         std::lock_guard<std::mutex> lock(mutex_);
-        auto observed=ReadLocked();
-        if(lease_==INVALID_HANDLE_VALUE)return {SettingsSaveStatus::Busy,observed};
+        const auto files=ReadStore(path_);
+        auto observed=files.Observation(OwnsLease());
+        if(!OwnsLease())return {SettingsSaveStatus::Busy,observed};
         if(observed.identity!=expected)return {SettingsSaveStatus::ExternalChanged,observed};
-        if((observed.state!="absent" && observed.state!="loaded") || !IsPresentationSettingValue(field,value))
+        if(!observed.writable || (!restore && observed.state!="absent" && observed.state!="loaded") ||
+            (!restore && (!patch.is_object() || patch.empty())) ||
+            (restore==SettingsRestoreSource::Backup && !observed.backupAvailable))
             return {SettingsSaveStatus::Failed,observed};
-        if(observed.overrides.contains(field) && observed.overrides.at(field)==value)
+
+        auto overrides=observed.overrides;
+        if(restore==SettingsRestoreSource::Defaults)overrides=Json::object();
+        else if(restore==SettingsRestoreSource::Backup)overrides=files.backup.observation.overrides;
+        else overrides.update(patch);
+        if(!ValidSettings(overrides,true))return {SettingsSaveStatus::Failed,observed};
+        if(overrides==observed.overrides && !observed.recoveredFromBackup && !files.primary.canvasNormalized &&
+           (observed.state=="loaded" || observed.state=="absent"))
             return {SettingsSaveStatus::Unchanged,observed};
-        if(observed.revision==std::numeric_limits<std::uint64_t>::max())return {SettingsSaveStatus::Failed,observed};
-        auto overrides=observed.overrides;overrides[field]=value;
-        const auto revision=observed.revision.value_or(0)+1;
-        const bool meeting=overrides.contains("presentationAutoEnter")||overrides.contains("presentationMode")||
-            overrides.contains("presentationSidebar")||overrides.contains("presentationAudioFollow")||overrides.contains("presentationFocusOnDoubleClick")||overrides.contains("presentationGridOnDoubleClick");
-        const auto bytes=Json{{"settingsSchemaVersion",meeting?2:1},{"storeRevision",std::to_string(revision)},
+
+        const auto previousRevision=std::max(observed.revision.value_or(0),files.backup.observation.revision.value_or(0));
+        if(previousRevision==std::numeric_limits<std::uint64_t>::max())return {SettingsSaveStatus::Failed,observed};
+        const auto revision=previousRevision+1;
+        const auto bytes=Json{{"settingsSchemaVersion",3},{"storeRevision",std::to_string(revision)},
             {"overrides",overrides}}.dump(2)+"\n";
+
+        // A staged file is never read as a settings source.
         auto temporary=path_;temporary+=L".pending";
-        HANDLE file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
-        if(file==INVALID_HANDLE_VALUE)return {SettingsSaveStatus::Failed,observed};
-        DWORD written=0;
-        const bool writtenOk=WriteFile(file,bytes.data(),static_cast<DWORD>(bytes.size()),&written,nullptr) &&
-            written==bytes.size() && FlushFileBuffers(file);
-        CloseHandle(file);
-        // Recheck after slow I/O; a non-cooperating editor must not have its
-        // newer content overwritten by a transaction admitted earlier.
-        const auto latest=ReadLocked();
-        if(latest.identity!=expected) {DeleteFileW(temporary.c_str());return {SettingsSaveStatus::ExternalChanged,latest};}
-        if(!writtenOk || !MoveFileExW(temporary.c_str(),path_.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
-            DeleteFileW(temporary.c_str());return {SettingsSaveStatus::Failed,observed};
+        if(!StageFile(temporary,bytes))return {SettingsSaveStatus::Failed,observed};
+
+        const auto latest=ReadStore(path_).Observation(true);
+        if(latest.identity!=expected) {
+            DeleteFileW(temporary.c_str());return {SettingsSaveStatus::ExternalChanged,latest};
         }
-        auto saved=ReadLocked();
-        if(saved.state!="loaded" || saved.revision!=revision || saved.overrides!=overrides)
+        if(files.primary.observation.state=="loaded") {
+            const auto backup=BackupPath(path_);
+            auto backupTemporary=backup;backupTemporary+=L".pending";
+            if(!StageFile(backupTemporary,files.primary.bytes) || !ReplaceStagedFile(backupTemporary,backup)) {
+                DeleteFileW(temporary.c_str());return {SettingsSaveStatus::Failed,observed};
+            }
+        }
+        // Recheck the primary after the backup I/O before committing.
+        if(ReadFileSnapshot(path_).observation.identity!=files.primary.observation.identity) {
+            DeleteFileW(temporary.c_str());
+            return {SettingsSaveStatus::ExternalChanged,ReadStore(path_).Observation(true)};
+        }
+        if(!ReplaceStagedFile(temporary,path_))return {SettingsSaveStatus::Failed,ReadStore(path_).Observation(true)};
+        auto saved=ReadStore(path_).Observation(true);
+        if(saved.state!="loaded" || saved.recoveredFromBackup || saved.revision!=revision || saved.overrides!=overrides)
             return {SettingsSaveStatus::ExternalChanged,saved};
         saved.state="saved";
         return {SettingsSaveStatus::Stored,saved};
-    }
-private:
-    SettingsStoreObservation ReadLocked() {
-        SettingsStoreObservation result;result.writable=lease_!=INVALID_HANDLE_VALUE;
-        const auto file=CreateFileW(path_.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,
-            nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
-        if(file==INVALID_HANDLE_VALUE) {
-            result.state=GetLastError()==ERROR_FILE_NOT_FOUND?"absent":"unavailable";
-            result.identity=result.state=="absent"?"absent":"unavailable";return result;
-        }
-        LARGE_INTEGER size{};
-        if(!GetFileSizeEx(file,&size) || size.QuadPart>65536 || size.QuadPart<0) {
-            CloseHandle(file);result.state="invalid";result.identity="oversize";return result;
-        }
-        std::string bytes(static_cast<std::size_t>(size.QuadPart),'\0');DWORD read=0;
-        const bool ok=ReadFile(file,bytes.data(),static_cast<DWORD>(bytes.size()),&read,nullptr) && read==bytes.size();
-        CloseHandle(file);
-        if(!ok){result.state="unavailable";result.identity="unavailable";return result;}
-        result.identity=Fingerprint(bytes);
-        if(result.identity.empty()){result.state="unavailable";return result;}
-        result.state="invalid";
-        try {
-            const auto json=Json::parse(bytes);
-            if(!json.is_object() || !json.contains("settingsSchemaVersion") || !json["settingsSchemaVersion"].is_number_integer() || (json["settingsSchemaVersion"]!=1&&json["settingsSchemaVersion"]!=2) ||
-                !json.contains("storeRevision") || !json["storeRevision"].is_string() ||
-                !json.contains("overrides") || !json["overrides"].is_object())return result;
-            for(const auto& item:json.items())
-                if(item.key()!="settingsSchemaVersion" && item.key()!="storeRevision" && item.key()!="overrides")return result;
-            const auto revision=axent::control::parse_decimal_uint64(json["storeRevision"].get<std::string>());
-            if(!revision)return result;
-            for(const auto& item:json["overrides"].items())if(!IsPresentationSettingValue(item.key(),item.value()))return result;
-            result.state="loaded";result.overrides=json["overrides"];result.revision=*revision;
-        } catch(...) {}
-        return result;
     }
     std::filesystem::path path_;
     HANDLE lease_=INVALID_HANDLE_VALUE;
@@ -141,13 +286,47 @@ bool IsPresentationSettingValue(const std::string& field,const Json& value) {
         return true;
     }
     if(field=="canvasMode")return value=="adaptive"||value=="fixed";
-    if(field=="baseWidth"||field=="baseHeight"||field=="maxWidth"||field=="maxHeight") {
-        if(!value.is_number_unsigned() && (!value.is_number_integer() || value.get<std::int64_t>()<1))return false;
-        const auto n=value.get<std::uint64_t>();return n>=1&&n<=16384;
-    }
+    if(const auto limit=presentation::CanvasDimensionLimit(field))return ValidCanvasDimension(value,limit);
     return false;
 }
 std::shared_ptr<IPresentationSettingsStore> OpenPresentationSettingsStore(const std::filesystem::path& path) {
+    if(path.empty())return {};
     return std::make_shared<FileStore>(path);
+}
+SettingsStoreObservation ReadPresentationSettingsFile(const std::filesystem::path& path) {
+    return ReadStore(path).Observation(false);
+}
+std::filesystem::path ReceiverSettingsFilePath() {
+    // Isolate development runs and integration tests from the installed RX.
+    std::wstring overridePath(32768,L'\0');
+    const auto length=GetEnvironmentVariableW(L"NEARCAST_RX_SETTINGS_FILE",overridePath.data(),static_cast<DWORD>(overridePath.size()));
+    if(length) {
+        if(length>=overridePath.size())return {};
+        overridePath.resize(length);
+        const std::filesystem::path path(overridePath);
+        return path.is_absolute()?path:std::filesystem::path{};
+    }
+    PWSTR raw=nullptr;
+    if(FAILED(SHGetKnownFolderPath(FOLDERID_ProgramData,0,nullptr,&raw)) || !raw) {
+        CoTaskMemFree(raw);return {};
+    }
+    const std::filesystem::path root(raw);
+    CoTaskMemFree(raw);
+    return root/L"NearCast"/L"Settings"/L"receiver-settings.json";
+}
+bool IsAirPlayPreferenceValue(const std::string& field,const Json& value) {
+    if(field=="airplayRandomPassword")return value.is_boolean();
+    if(field!="airplayName" || !value.is_string())return false;
+    const auto& name=value.get_ref<const std::string&>();
+    return name.size()<=63 && std::none_of(name.begin(),name.end(),[](unsigned char c){return c<32 || c==127;}) &&
+        (name.empty() || MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name.data(),static_cast<int>(name.size()),nullptr,0)>0);
+}
+Json ResolveAirPlayPreferences(const SettingsStoreObservation& stored,const Json& startup,bool defaultRandomPassword) {
+    Json values={{"airplayName",""},{"airplayRandomPassword",defaultRandomPassword}};
+    for(auto& [field,value]:values.items()) {
+        if(stored.overrides.contains(field))value=stored.overrides.at(field);
+        if(startup.contains(field))value=startup.at(field);
+    }
+    return values;
 }
 } // namespace nearcast::control

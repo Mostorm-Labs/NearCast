@@ -406,10 +406,14 @@ Force a direct connection when the machine has a stale system proxy:
 Upload-NearCastLogs.bat -NoProxy
 ```
 
-The upload includes only the collected log archive and a small manifest. Review
-the logs before uploading if the machine may contain sensitive diagnostic data.
+The ZIP includes the collected logs, a manifest, and a snapshot of the saved RX
+preferences at %PROGRAMDATA%\NearCast\Settings\receiver-settings.json when
+available. If RX can recover from a backup, the manifest identifies the backup
+as the source. The settings snapshot contains the stored device name and
+configuration flags. Use the local ZIP option to review the attachment.
 
-The same workflow is available as the single-file `NearCastFeedbackUploader.exe`.
+The same workflow is available as the single-file `NearCastFeedbackUploader.exe` and
+the Tools Manager upload action.
 '@
 Write-ToolFile -Path (Join-Path $toolsRoot "Upload-NearCastLogs-USAGE.md") -Value $uploadLogsUsage
 
@@ -451,13 +455,13 @@ Run-NearCast.bat -r -protocols hid
 Run-NearCast.bat -r -protocols none
 ```
 
-Use -path to choose a local build. Omitted receivers do not start. The debugger
-reads capabilities and an atomic combined snapshot; select an occupied exact
-target for per-route stop/audio/focus. The primary console exposes all twelve settings
-with typed controls, current/applied/saved/startup values and explicit Save each
-change. Apply sends one field; Stop requires confirmation. Advanced templates and
-raw frames remain in the collapsed inspector. Query the original asynchronous result. Capacity/protocol/profile settings are next-start changes;
-the debugger never restarts the receiver or replays writes on reconnect.
+Use -path to choose a local build. The debugger reads receiver capabilities and
+shows current, applied, saved and startup settings. On the local control
+connection, save capacity and protocols for the next launch. The AirPlay panel
+saves the name and random-password policy. Use Restore backup or Restore
+defaults to change the next launch. Save each change keeps edits to live
+presentation settings. Older receivers keep the launch preview and temporary
+AirPlay rename. Protocol Lab contains request templates and raw frames.
 
 Control defaults to loopback in both profiles. To control Unified from another
 computer, add `-lan` to Run-NearCast.bat, or pass `--control-lan` / explicit
@@ -482,13 +486,14 @@ manager binary, so the tooling can upgrade itself in a later cycle.
 NearCastToolsManager.exe
 ```
 
-Use Startup configuration to select Unified/Legacy, receiver protocols, source
-capacity, layout/audio overrides and local/LAN control with its port. Startup preferences are remembered by Launcher only; receiver runtime settings
-are volatile. Defaults match the EXE and are documented in STARTUP_CONTRACT.md. The
-argument preview is read-only. Advanced extra arguments cannot duplicate managed
-options and are never saved. Only nonsecret GUI choices are remembered under
-%LOCALAPPDATA%/NearCastToolsManager/launch-options.json. Editing does not operate
-a running receiver. Presentation preferences are live in the ControlPlane console.
+The manager uses the script version that matches the selected receiver. Current
+Unified RX stores device settings in
+%PROGRAMDATA%\NearCast\Settings\receiver-settings.json. When the package
+declares settingsOwner=receiver, routine starts use the RX settings. Change
+them through the local WS control console or pass explicit launch arguments to
+Run-NearCast.bat. Startup configuration keeps historical launch presets under
+%LOCALAPPDATA%\NearCastToolsManager\launch-options.json for older receivers
+and keeps process options such as the control bind address and port.
 
 The online version query includes all Mosapi states by default. The underlying
 scripts also accept `-ReleaseFilter all|release|alpha|beta` when a narrower

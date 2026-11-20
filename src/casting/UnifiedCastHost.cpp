@@ -85,6 +85,8 @@ public:
 
 struct UnifiedCastHost::Impl {
     UnifiedCastHostOptions options;
+    Json airplayPreferences;
+    std::string automaticAirPlayName;
     std::shared_ptr<gst::HidConcurrentPresentationRuntime> runtime;
     std::unique_ptr<ui::PresentationControlsHost> ui;
     LocalObserver observer;
@@ -655,6 +657,76 @@ struct UnifiedCastHost::Impl {
         }
         return outcome;
     }
+    bool AllowsWsPreferenceWrites()const {
+        return options.controlBindAddress=="127.0.0.1" || options.controlBindAddress=="::1";
+    }
+    Json ReceiverSettings() {
+        const auto stored=control->StoredSettings();
+        const auto airplay=AirPlayState();
+        const Json applied={{"airplayName",airplay.at("displayName")},
+            {"airplayRandomPassword",options.airplay.randomPassword}};
+        auto pending=Json::array();
+        if(airplayPreferences.at("airplayRandomPassword")!=applied.at("airplayRandomPassword"))
+            pending.push_back("airplayRandomPassword");
+        return {{"runtimeInstanceId",control->RuntimeInstanceId()},
+            {"storeRevision",std::to_string(stored.revision.value_or(0))},
+            {"storageState",stored.state},{"backupAvailable",stored.backupAvailable},
+            {"recoveredFromBackup",stored.recoveredFromBackup},
+            {"supportsPersistence",stored.writable && AllowsWsPreferenceWrites()},
+            {"configured",airplayPreferences},{"applied",applied},{"airplayEnabled",Enabled("airplay")},
+            {"publishState",airplay.at("publishState")},{"pendingRestart",pending},
+            {"persistedOverrides",stored.overrides}};
+    }
+    axent::control::ControlResult ReceiverSettingsCall(const std::string& method,const Json& params) {
+        using Result=axent::control::ControlResult;
+        if(method=="cast.getReceiverSettings")
+            return params.empty()?Result{Status::success(),ReceiverSettings()}:Result{Status::invalid_argument(),Json::object()};
+        if(!AllowsWsPreferenceWrites())
+            return {Status::invalid_state(),{{"reason","SETTINGS_REQUIRE_LOCAL_CONTROL"}}};
+        if(!params.contains("runtimeInstanceId") || !params.at("runtimeInstanceId").is_string() ||
+           !params.contains("expectedStoreRevision") || !params.at("expectedStoreRevision").is_string())
+            return {Status::invalid_argument(),Json::object()};
+        const auto expected=axent::control::parse_decimal_uint64(params.at("expectedStoreRevision").get_ref<const std::string&>());
+        if(!expected)return {Status::invalid_argument(),Json::object()};
+        if(params.at("runtimeInstanceId")!=control->RuntimeInstanceId())
+            return {Status::invalid_state(),{{"reason","RUNTIME_INSTANCE_CHANGED"}}};
+        if(method=="cast.restoreReceiverSettings") {
+            if(params.size()!=3 || !params.contains("source") || (params.at("source")!="backup" && params.at("source")!="defaults"))
+                return {Status::invalid_argument(),Json::object()};
+            const auto source=params.at("source")=="backup"?control::SettingsRestoreSource::Backup:control::SettingsRestoreSource::Defaults;
+            auto saved=control->WriteReceiverSettings(Json::object(),source,*expected);
+            if(!saved.status.ok())return saved;
+            saved.body["settings"]=ReceiverSettings();
+            saved.body["applicationStatus"]="pendingRestart";
+            return saved;
+        }
+        if(params.size()!=4 || !params.contains("persist") || !params.at("persist").is_boolean() ||
+           !params.contains("patch") || !params.at("patch").is_object() || params.at("patch").size()!=1)
+            return {Status::invalid_argument(),Json::object()};
+        const auto& patch=params.at("patch");
+        const auto field=patch.begin().key();
+        const auto& value=patch.begin().value();
+        if(!control::IsAirPlayPreferenceValue(field,value))return {Status::invalid_argument(),Json::object()};
+        Result result{Status::success(),{{"persistenceStatus","notRequested"}}};
+        if(params.at("persist").get<bool>()) {
+            result=control->WriteReceiverSettings(patch,std::nullopt,*expected);
+            if(!result.status.ok())return result;
+        } else if(control->StoredSettings().revision.value_or(0)!=*expected) {
+            return {Status::invalid_state(),{{"reason","SETTINGS_STORE_CHANGED"}}};
+        }
+        airplayPreferences[field]=value;
+        std::string application="pendingRestart";
+        if(field=="airplayName" && Enabled("airplay") && service && service->running()) {
+            const auto name=value==""?automaticAirPlayName:value.get<std::string>();
+            if(!service->requestRename(name))application="failed";
+            else application=service->discoveryState().publishState=="republishing"?"pending":"applied";
+        } else if(field=="airplayRandomPassword" && value==options.airplay.randomPassword) {
+            application="unchanged";
+        }
+        result.body["applicationStatus"]=application;
+        result.body["settings"]=ReceiverSettings();
+        return result;
+    }
     control::ControlPlaneServices Bindings() {
         control::ControlPlaneServices bindings;
         bindings.ownsPinCodeEvents=true;
@@ -670,6 +742,7 @@ struct UnifiedCastHost::Impl {
             return OnOwner([this,name]{
                 if(!Enabled("airplay")||!service||!service->running())return axent::control::ControlResult{Status::unavailable(),Json::object()};
                 if(!service->requestRename(name))return axent::control::ControlResult{Status::busy(),Json::object()};
+                airplayPreferences["airplayName"]=name;
                 const auto state=service->discoveryState();return axent::control::ControlResult{Status::success(),{{"displayName",state.name},{"apply","immediate"},{"publishState",state.publishState}}};
             });
         };
@@ -692,7 +765,17 @@ struct UnifiedCastHost::Impl {
         bindings.getBackendStatus=[this](const Json&){auto p=Snapshot();return p.status.ok()?axent::control::ControlResult{Status::success(),control::LegacyUnifiedStatus(p.body).at("backend")}:p;};
         bindings.getFlowControlState=unsupported;bindings.getDevices=unsupported;bindings.selectDevice=unsupported;
         bindings.installationSourceEndpoint=[this]{return options.installationEndpoint;};
-        bindings.unifiedControl=[this](const std::string& method,const Json& params){return control->Call(method,params);};
+        bindings.unifiedControl=[this](const std::string& method,const Json& params){
+            if(method=="cast.getReceiverSettings" || method=="cast.setReceiverSettings" || method=="cast.restoreReceiverSettings")
+                return OnOwner([this,method,params]{return ReceiverSettingsCall(method,params);});
+            if(method=="cast.setPresentationSettings" && params.contains("persist") && params.at("persist")==true &&
+               !AllowsWsPreferenceWrites())
+                return axent::control::ControlResult{Status::invalid_state(),{{"reason","SETTINGS_REQUIRE_LOCAL_CONTROL"}}};
+            auto result=control->Call(method,params);
+            if(method=="cast.getControlCapabilities" && result.status.ok() && !AllowsWsPreferenceWrites())
+                result.body["presentationSettings"]["supportsPersistence"]=false;
+            return result;
+        };
         bindings.getStatus=[this](const Json& params){
             if(params.contains("controlVersion"))return control->Call("cast.getStatus",params);
             if(params.contains("include"))for(const auto& section:params["include"])if(section=="unifiedControl"||section=="presentationSettings"||section=="webcastBackend"||section=="airplay")return control->Call("cast.getStatus",params);
@@ -825,7 +908,8 @@ struct UnifiedCastHost::Impl {
             if(!command.settingField.empty()){
                 method="cast.setPresentationSettings";params.erase("target");
                 params["expectedSettingsRevision"]=command.expectedSettingsRevision;
-                params["patch"]={{command.settingField,Json::parse(command.settingValue)}};params["persist"]=static_cast<bool>(store);
+                params["patch"]={{command.settingField,Json::parse(command.settingValue)}};
+                params["persist"]=options.initialSettings.has_value() || static_cast<bool>(store);
             }else if(command.action==presentation::PresentationControlAction::SetPrimary||command.action==presentation::PresentationControlAction::EndPrimary||command.action==presentation::PresentationControlAction::SetFocusView){
                 method="cast.setPresentationFocus";params["expectedMeetingRevision"]=std::to_string(command.expectedMeetingRevision.value_or(0));
                 params["display"]=command.action==presentation::PresentationControlAction::SetPrimary?"sidebar":command.action==presentation::PresentationControlAction::SetFocusView?"focus":"grid";
@@ -936,21 +1020,22 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         auto config=control::DefaultUnifiedControlOptions();
         config.runtimeInstanceId = control::NewControlUuid();
         s.options.webcast.runtimeInstanceId = config.runtimeInstanceId;
-        s.store=s.options.settingsStore;
-        // A store may be injected by isolated contract fixtures only. The
-        // shipping host never opens settingsPath: Launcher owns persistence.
-        auto observed=s.store?s.store->Read():control::SettingsStoreObservation{};
-        if(!s.store)observed.state="unavailable"; // No receiver storage owner; do not invent saved defaults.
-        s.startup=config.defaults;
-        if(observed.state=="loaded" || observed.state=="saved")for(const auto& item:observed.overrides.items())s.startup[item.key()]=item.value();
-        for(const auto& item:s.options.startupOverrides.items()) {
-            if(!control::IsPresentationSettingValue(item.key(),item.value()))throw std::invalid_argument("invalid startup setting");
-            s.startup[item.key()]=item.value();
+        s.store=std::move(s.options.settingsStore);
+        auto observed=s.options.initialSettings?*s.options.initialSettings:
+            s.store?s.store->Read():control::SettingsStoreObservation{};
+        if(!s.store)observed.state="unavailable";
+        if(s.options.initialSettings) {
+            config.lockedFields.push_back("profileHint");
+            observed.overrides.erase("profileHint");
         }
-        // App selected this implementation before constructing us. There is no
-        // implicit disk configuration; Launcher supplies startup preferences.
+        s.startup=control::ResolvePresentationSettings(config.defaults,observed,s.options.startupOverrides);
         s.startup["profileHint"]="unified";
-        std::sort(s.startup["enabledProtocols"].begin(),s.startup["enabledProtocols"].end());
+        s.automaticAirPlayName=s.options.airplay.name;
+        s.airplayPreferences=control::ResolveAirPlayPreferences(observed,s.options.startupPreferences,s.options.airplay.randomPassword);
+        if(s.airplayPreferences.at("airplayName")!="")
+            s.options.airplay.name=s.airplayPreferences.at("airplayName").get<std::string>();
+        s.options.airplay.randomPassword=s.airplayPreferences.at("airplayRandomPassword").get<bool>();
+        if(s.options.initialSettings)s.options.webcast.name=s.options.airplay.name;
         media::gstreamer::RuntimeConfig bootstrap;
         const std::filesystem::path root=s.options.gstreamerRoot.empty()?std::filesystem::path(NEARCAST_UNIFIED_GST_ROOT):std::filesystem::path(s.options.gstreamerRoot);
         bootstrap.runtimeBinDirectory=(root/"bin").u8string();bootstrap.pluginPath=(root/"lib/gstreamer-1.0").u8string();
@@ -1077,12 +1162,16 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         config.webcastBackendCapability=control::WebCastBackendCapability();
         config.airplayCapability={{"supportsEvents",true},{"supportsLiveRename",true},{"passwordPolicy","startup-only"}};
         config.legacyMethods=Json::array({"cast.getSession","cast.stopSession","cast.getAudio","cast.setAudio","cast.setMuted",
-            "cast.getAirPlayName","cast.setAirPlayName","cast.getPinCodeConfig","cast.getWindowState","cast.setWindowState","cast.getBackendStatus"});
+            "cast.getAirPlayName","cast.setAirPlayName","cast.getPinCodeConfig","cast.getWindowState","cast.setWindowState","cast.getBackendStatus",
+            "cast.getReceiverSettings","cast.setReceiverSettings","cast.restoreReceiverSettings"});
+        const auto storeRevision=observed.revision.value_or(0);
+        config.settingsCapability["supportsPersistence"]=static_cast<bool>(s.store) && observed.writable;
         config.startup=s.startup;config.store=s.store;config.initialStore=std::move(observed);
-        config.settingsCapability["supportsPersistence"]=static_cast<bool>(s.store);
         s.control=std::make_unique<control::UnifiedControlService>(std::move(config),std::move(callbacks));
         s.uiClient=control::NewControlUuid();s.control->Poll();
         if(FAILED(s.endpoint.Start(s.options.controlPort,s.options.controlBindAddress,s.Bindings())))throw std::runtime_error("control endpoint startup failed");
+        if(!s.options.startupPreferences.empty())
+            s.control->WriteReceiverSettings(s.options.startupPreferences,std::nullopt,storeRevision);
         s.started=true;return true;
     } catch(const std::exception& e) {if(error.empty())error=e.what();Stop();return false;}
 }

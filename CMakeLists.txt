@@ -684,7 +684,7 @@ add_library(nearcast_unified_control STATIC
 target_include_directories(nearcast_unified_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(nearcast_unified_control PUBLIC cxx_std_17)
 target_compile_definitions(nearcast_unified_control PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(nearcast_unified_control PUBLIC axent::control_contract PRIVATE ole32 bcrypt)
+target_link_libraries(nearcast_unified_control PUBLIC axent::control_contract PRIVATE ole32 bcrypt shell32)
 add_executable(UnifiedControlServiceTest tests/unified_control_service_test.cpp)
 target_link_libraries(UnifiedControlServiceTest PRIVATE nearcast_unified_control)
 add_executable(TouchbackControlTest tests/touchback_control_test.cpp)

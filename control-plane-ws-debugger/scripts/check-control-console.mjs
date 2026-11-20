@@ -11,10 +11,14 @@ for (const [field,value] of Object.entries({layoutMode:'"grid"',contentAdaptatio
   assert.deepEqual(decodeSettingDraft(field,value),JSON.parse(value));
   assert.throws(()=>decodeSettingDraft(field,'"wrong"'));
 }
-for (const [field,value] of Object.entries({canvasMode:'"fixed"',baseWidth:'1920',baseHeight:'1080',maxWidth:'3840',maxHeight:'2160'})) {
+for (const [field,value] of Object.entries({canvasMode:'"fixed"',baseWidth:'1920',baseHeight:'1080',maxWidth:'1920',maxHeight:'1080'})) {
   assert.deepEqual(decodeSettingDraft(field,value),JSON.parse(value));
 }
-for (const [field,value] of [["baseWidth","0"],["baseWidth","16385"],["baseHeight","0"],["maxWidth","99999"]]) assert.throws(()=>decodeSettingDraft(field,value));
+for (const [field,value] of [["baseWidth","0"],["baseWidth","1921"],["baseHeight","1081"],["maxWidth","1921"],["maxHeight","1081"]]) {
+  assert.throws(()=>decodeSettingDraft(field,value));
+}
+const legacyCanvas={presentationSettings:{canvasMaxWidth:16384,canvasMaxHeight:16384}};
+assert.equal(decodeSettingDraft("maxWidth","3840",legacyCanvas),3840,"the debugger follows the connected receiver's advertised capability");
 assert.equal(decodeSettingDraft("capacity","4"),4);
 for(const value of ["0","3","8","17","4.5","4e0","04",""])assert.throws(()=>decodeSettingDraft("capacity",value));
 assert.deepEqual(decodeSettingDraft("enabledProtocols",[]),[],"all receivers off is an explicit supported selection");

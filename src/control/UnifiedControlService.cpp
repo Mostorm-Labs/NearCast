@@ -1,5 +1,6 @@
 #include "control/UnifiedControlService.h"
 #include "control/WebCastBackendState.h"
+#include "presentation/PresentationCanvasLimits.h"
 #include <windows.h>
 #include <objbase.h>
 #include <algorithm>
@@ -80,7 +81,11 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
     UnifiedControlOptions options;
     options.defaults={{"layoutMode","presentation"},{"contentAdaptation","auto-fit"},{"audioControlMode","manual"},{"audioMixMode","exclusive"},
         {"capacity",1},{"enabledProtocols",Json::array({"airplay","hid"})},{"profileHint","unified"}};
-    options.defaults["canvasMode"]="adaptive";options.defaults["baseWidth"]=1280;options.defaults["baseHeight"]=720;options.defaults["maxWidth"]=16384;options.defaults["maxHeight"]=16384;
+    options.defaults["canvasMode"]="adaptive";
+    options.defaults["baseWidth"]=presentation::kDefaultCanvasWidth;
+    options.defaults["baseHeight"]=presentation::kDefaultCanvasHeight;
+    options.defaults["maxWidth"]=presentation::kCanvasMaxWidth;
+    options.defaults["maxHeight"]=presentation::kCanvasMaxHeight;
     options.startup=options.defaults;
     const Json meetingDefaults={{"presentationAutoEnter",true},{"presentationMode","automatic"},{"presentationSidebar","right"},{"presentationAudioFollow",true},{"presentationFocusOnDoubleClick",true},{"presentationGridOnDoubleClick",false}};
     for(const auto& pair:meetingDefaults.items())options.defaults[pair.key()]=pair.value();
@@ -90,7 +95,8 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
         {"liveFields",Json::array({"layoutMode","contentAdaptation","audioControlMode","audioMixMode"})},
         {"restartOnlyFields",Json::array({"capacity","enabledProtocols","profileHint"})},{"supportsPersistence",true},
         {"capacityChoices",Json::array({1,2,4,9,16})},{"layoutModes",Json::array({"grid","presentation"})},{"contentAdaptations",Json::array({"fixed","auto-fit"})},
-        {"canvasModes",Json::array({"adaptive","fixed"})},{"canvasMaxWidth",16384},{"canvasMaxHeight",16384},
+        {"canvasModes",Json::array({"adaptive","fixed"})},
+        {"canvasMaxWidth",presentation::kCanvasMaxWidth},{"canvasMaxHeight",presentation::kCanvasMaxHeight},
         {"profileHints",Json::array({"legacy","unified"})},{"minEnabledProtocols",0}};
     options.presentationCapability={{"protocols",Json::array({"hid","airplay","webcast"})},
         {"supportsAtomicSnapshot",true},{"supportsStrictTargets",true},{"maxPresentationCapacity",16},
@@ -148,8 +154,9 @@ struct UnifiedControlService::Impl {
     }
     std::optional<Json> StoredValues()const {
         if(stored.state!="absent" && stored.state!="loaded" && stored.state!="saved")return std::nullopt;
-        Json values=options.defaults;for(const auto& item:stored.overrides.items())values[item.key()]=item.value();
-        if(values.contains("enabledProtocols"))std::sort(values["enabledProtocols"].begin(),values["enabledProtocols"].end());
+        auto values=ResolvePresentationSettings(options.defaults,stored);
+        for(const auto& field:options.lockedFields)
+            if(values.contains(field))values[field]=options.startup.at(field);
         return values;
     }
     Json Settings()const {
@@ -182,6 +189,43 @@ struct UnifiedControlService::Impl {
         Publish({{"cast.presentationSettingsChanged",{{"settingsContext",{{"controlVersion",1},
             {"runtimeInstanceId",options.runtimeInstanceId},{"settingsRevision",state.at("settingsRevision")},
             {"settingsEventSequence",state.at("settingsEventSequence")}}},{"settings",state}}}});
+    }
+    Result WriteReceiverSettings(const Json& patch,std::optional<SettingsRestoreSource> restore,
+        std::uint64_t expectedRevision) {
+        std::shared_ptr<IPresentationSettingsStore> store;
+        SettingsStoreObservation current;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if(sealed)return Error(Status::unavailable(),"SETTINGS_STORE_UNAVAILABLE");
+            if(!options.store) {
+                const auto before=Settings();
+                persistError="SETTINGS_STORE_UNAVAILABLE";PublishSettings(before);
+                return Error(Status::unavailable(),persistError.c_str());
+            }
+            if(writing)return Error(Status::busy(),"SETTINGS_STORE_BUSY");
+            if(stored.revision.value_or(0)!=expectedRevision)
+                return Error(Status::invalid_state(),"SETTINGS_STORE_CHANGED");
+            store=options.store;
+            current=stored;
+        }
+        auto result=restore?store->Restore(*restore,current.identity):store->SavePatch(patch,current.identity);
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto before=Settings();
+        if(result.status==SettingsSaveStatus::Unchanged && stored.state=="saved" &&
+           stored.identity==result.observation.identity)result.observation.state="saved";
+        stored=std::move(result.observation);
+        switch(result.status) {
+        case SettingsSaveStatus::ExternalChanged:
+            persistError="SETTINGS_STORE_CHANGED";PublishSettings(before);
+            return Error(Status::invalid_state(),persistError.c_str());
+        case SettingsSaveStatus::Failed:
+        case SettingsSaveStatus::Busy:
+            persistError="SETTINGS_PERSIST_FAILED";PublishSettings(before);
+            return Error(result.status==SettingsSaveStatus::Busy?Status::busy():Status::unavailable(),persistError.c_str());
+        default:
+            persistError.clear();PublishSettings(before);
+            return {Status::success(),{{"persistenceStatus",result.status==SettingsSaveStatus::Stored?"stored":"unchanged"}}};
+        }
     }
     void PublishGroup(std::vector<UnifiedControlEvent> events) {
         if(events.empty())return;
@@ -372,7 +416,7 @@ struct UnifiedControlService::Impl {
         if(field.rfind("presentation",0)==0){if(!IsPresentationSettingValue(field,value))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");}
         else if(field=="capacity") {if(!Has(options.settingsCapability.at("capacityChoices"),value))return Error(range,"SETTINGS_OUT_OF_RANGE");}
         else if(field=="canvasMode") {if(!Has(options.settingsCapability.at("canvasModes"),value))return Error(Status::not_supported(),"SETTINGS_MODE_UNSUPPORTED");}
-        else if(field=="baseWidth"||field=="baseHeight"||field=="maxWidth"||field=="maxHeight") {if(!IsPresentationSettingValue(field,value))return Error(range,"SETTINGS_OUT_OF_RANGE");}
+        else if(presentation::CanvasDimensionLimit(field)) {if(!IsPresentationSettingValue(field,value))return Error(range,"SETTINGS_OUT_OF_RANGE");}
         else if(field=="enabledProtocols") {
             std::set<std::string> seen;
             for(const auto& item:value)if(!item.is_string() || !seen.insert(item.get<std::string>()).second)
@@ -582,4 +626,24 @@ Result UnifiedControlService::Call(const std::string& method,const Json& params)
 void UnifiedControlService::Poll(){impl_->Poll();}
 void UnifiedControlService::Shutdown(){impl_->Shutdown();}
 std::string UnifiedControlService::RuntimeInstanceId()const{return impl_->options.runtimeInstanceId;}
+SettingsStoreObservation UnifiedControlService::StoredSettings()const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->stored;
+}
+Result UnifiedControlService::WriteReceiverSettings(const Json& patch,std::optional<SettingsRestoreSource> restore,
+    std::uint64_t expectedStoreRevision) {
+    return impl_->WriteReceiverSettings(patch,restore,expectedStoreRevision);
+}
+Json ResolvePresentationSettings(const Json& defaults,const SettingsStoreObservation& stored,const Json& startupOverrides) {
+    auto values=defaults;
+    for(const auto& [field,value]:stored.overrides.items())
+        if(values.contains(field))values[field]=value;
+    for(const auto& [field,value]:startupOverrides.items()) {
+        if(!values.contains(field) || !IsPresentationSettingValue(field,value))
+            throw std::invalid_argument("invalid startup setting");
+        values[field]=value;
+    }
+    if(values.contains("enabledProtocols"))std::sort(values["enabledProtocols"].begin(),values["enabledProtocols"].end());
+    return values;
+}
 } // namespace nearcast::control

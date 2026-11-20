@@ -58,7 +58,7 @@ real shared runtime and GStreamer graph.
 | Larger source is opened | Increase both canvas dimensions with one scale preserving the configured base aspect, subject to both limits; rebuild once and reattach all branches under the same clock. |
 | Smaller source follows a larger source | Keep the larger canvas until the presentation session restarts. |
 | Shared graph rebuild | Recreate the same output caps and per-pad contain policy before presentation resumes. |
-| Invalid canvas | Reject zero dimensions or dimensions beyond the compositor's 16384-pixel per-axis limit; no silent fallback. |
+| Invalid canvas | Reject zero dimensions or output sizes above the RX limit of 1920 pixels wide and 1080 pixels high. The original source can exceed the output canvas. |
 
 For square input pixels, the explanatory contain transform is:
 

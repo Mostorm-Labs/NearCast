@@ -24,6 +24,17 @@ try {
  });
  await page.goto('http://127.0.0.1:4183',{waitUntil:'domcontentloaded',timeout:30000});
  assert.equal(await page.locator('[data-workspace="protocol"]').count(),1,'Protocol Lab is a first-class entry, never buried in a details element');
+ const moduleTabs=page.getByRole('tablist',{name:'Receiver modules'});
+ assert.equal(await moduleTabs.count(),1,'receiver modules have their own navigation');
+ const overview=moduleTabs.getByRole('tab',{name:'Overview',exact:true});
+ assert.equal(await overview.getAttribute('aria-selected'),'true','receiver starts at its overview');
+ assert.ok(await page.getByRole('tabpanel',{name:'Overview',exact:true}).isVisible());
+ await overview.press('End');
+ assert.equal(await moduleTabs.getByRole('tab',{name:'Receiver settings'}).getAttribute('aria-selected'),'true');
+ assert.ok(await page.getByRole('tabpanel',{name:'Receiver settings'}).isVisible());
+ assert.ok(!(await page.locator('#receiver-overview-panel').isVisible()),'other modules leave the viewport');
+ await moduleTabs.getByRole('tab',{name:'Receiver settings'}).press('Home');
+ assert.equal(await overview.getAttribute('aria-selected'),'true');
  const initialHeader=await page.locator('.app-header').boundingBox();
  assert.ok((await page.locator('.connect-strip').boundingBox()).height<=64,'connection uses one compact row');
  await page.locator('[data-workspace="protocol"]').click();
@@ -79,7 +90,17 @@ try {
   await page.setViewportSize({width,height});
   for(const tab of ['receiver','protocol']){
    await page.locator(`[data-workspace="${tab}"]`).click();
-   const panel=page.locator(tab==='receiver'?'.console-columns':`[data-workspace-panel="${tab}"]`);await panel.evaluate(e=>e.scrollTop=e.scrollHeight);
+   if (tab==='receiver') {
+    await moduleTabs.getByRole('tab',{name:'Receiver settings'}).click();
+    const title=page.locator('#receiver-settings-panel h2');
+    const before=await title.boundingBox();
+    const scroll=page.locator('#receiver-settings-panel .receiver-module-content');
+    await scroll.evaluate(panel=>panel.scrollTop=panel.scrollHeight);
+    assert.equal((await title.boundingBox()).y,before.y,'receiver module heading stays in view while settings scroll');
+    assert.ok(await moduleTabs.isVisible(),'receiver navigation stays in view while settings scroll');
+   } else {
+    await page.locator('[data-workspace-panel="protocol"]').evaluate(panel=>panel.scrollTop=panel.scrollHeight);
+   }
    const header=await page.locator('.app-header').boundingBox();assert.equal(header.y,initialHeader.y,'workspace scroll never moves the app header');
    assert.ok((await page.locator('.connect-strip').boundingBox()).y>=header.height-1);
    const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth||document.documentElement.scrollHeight>window.innerHeight);
@@ -94,6 +115,6 @@ try {
  }
  assert.equal(frames.length,countBeforeLayout,'resizing and switching workspaces never sends');
  const out=process.env.NEARCAST_WORKSPACE_SCREENSHOTS;
- if(out){await mkdir(out,{recursive:true});await page.setViewportSize({width:1280,height:800});await page.screenshot({path:path.join(out,'protocol-lab.png')});await page.locator('[data-workspace="receiver"]').click();await page.screenshot({path:path.join(out,'receiver.png')});}
- console.log('PASS: compact fixed shell, explicit manual/custom/raw sending, independent drafts, inline errors, search/filter/held inspection and three viewport sizes; synthetic peer only.');
+ if(out){await mkdir(out,{recursive:true});await page.setViewportSize({width:1280,height:800});await page.screenshot({path:path.join(out,'protocol-lab.png')});await page.locator('[data-workspace="receiver"]').click();await overview.click();await page.screenshot({path:path.join(out,'receiver.png')});}
+ console.log('PASS: receiver module navigation and scrolling, explicit manual/custom/raw sending, independent drafts, inline errors, traffic inspection and three viewport sizes; synthetic peer only.');
 }finally{await browser?.close();await server.close();}

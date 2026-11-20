@@ -23,7 +23,7 @@ Json Projection() {
         {"receivers",Json::array()},{"sessions",Json::array()},
         {"presentation",{{"started",true},{"lifecycleGeneration","1"},{"configuredCapacity",2},{"validationAvailable",false},
             {"effectiveCapacity",0},{"appliedCapacity",2},{"layoutMode","grid"},{"contentAdaptation","fixed"},
-            {"canvasMode","adaptive"},{"baseWidth",1280},{"baseHeight",720},{"maxWidth",16384},{"maxHeight",16384},
+            {"canvasMode","adaptive"},{"baseWidth",1280},{"baseHeight",720},{"maxWidth",1920},{"maxHeight",1080},
             {"layoutSettling",false},{"slots",Json::array()}}},
         {"audioPolicy",{{"controlMode","automatic"},{"mixMode","exclusive"},{"masterMuted",false},{"enabledSessions",Json::array({Ref("a")})},{"effectiveAudioSessions",Json::array({Ref("a")})}}},
         {"window",{{"hasWindow",true},{"visible",true},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
@@ -221,6 +221,23 @@ void Settings() {
         Require(axent::control::validate_payload(event.name,axent::control::PayloadRole::Event,event.data),"PS11 generated event structure");
     }
 }
+void CanvasLimits() {
+    Fixture f;
+    const auto capability = f.service->Call("cast.getControlCapabilities", Json::object()).body.at("presentationSettings");
+    Require(capability.at("canvasMaxWidth") == 1920 && capability.at("canvasMaxHeight") == 1080,
+        "RX advertises its 1920x1080 canvas limits");
+    const auto defaults = DefaultUnifiedControlOptions().defaults;
+    Require(defaults.at("maxWidth") == 1920 && defaults.at("maxHeight") == 1080 &&
+        defaults.at("baseWidth") == 1280 && defaults.at("baseHeight") == 720,
+        "hard limits change independently of the base canvas");
+    const Json limits={{"baseWidth",1920},{"maxWidth",1920},{"baseHeight",1080},{"maxHeight",1080}};
+    for (const auto& [field, limit] : limits.items()) {
+        Require(IsPresentationSettingValue(field, limit), "axis endpoint is a valid setting");
+        const auto result = f.service->Call("cast.setPresentationSettings", f.Settings(field, limit.get<unsigned>() + 1));
+        Require(result.status == Status::from_protocol_code(0x000B) && result.body.at("reason") == "SETTINGS_OUT_OF_RANGE",
+            "over-limit canvas writes are rejected at the control boundary");
+    }
+}
 void Files() {
     const auto root=std::filesystem::temp_directory_path()/std::filesystem::path("nearcast-control-"+NewControlUuid());
     const auto path=root/"settings.json";auto store=OpenPresentationSettingsStore(path);
@@ -229,6 +246,21 @@ void Files() {
     const auto saved=store->Read();auto other=OpenPresentationSettingsStore(path);
     Require(other->Save("capacity",2,saved.identity).status==SettingsSaveStatus::Busy,"PS09 cross-instance writer lease");
     Require(store->Save("capacity",4,saved.identity).status==SettingsSaveStatus::Unchanged,"same durable override no rewrite");
+    const auto oldCanvasPath = root / "old-canvas.json";
+    {
+        std::ofstream file(oldCanvasPath);
+        file << R"({"settingsSchemaVersion":3,"storeRevision":"6","overrides":{"baseWidth":3840,"baseHeight":2160,"maxWidth":16384,"maxHeight":16384,"capacity":4,"airplayName":"Saved room"}})";
+    }
+    auto oldCanvas = OpenPresentationSettingsStore(oldCanvasPath);
+    const auto migrated = oldCanvas->Read();
+    Require(migrated.state == "loaded" && migrated.overrides.at("baseWidth") == 1920 &&
+        migrated.overrides.at("baseHeight") == 1080 && migrated.overrides.at("maxWidth") == 1920 &&
+        migrated.overrides.at("maxHeight") == 1080 && migrated.overrides.at("capacity") == 4 &&
+        migrated.overrides.at("airplayName") == "Saved room",
+        "legacy canvas values are capped while unrelated receiver settings survive");
+    const auto rewritten = oldCanvas->Save("maxWidth",1920,migrated.identity);
+    Require(rewritten.status == SettingsSaveStatus::Stored && rewritten.observation.revision == 7,
+        "an explicit save writes normalized canvas dimensions");
     {std::ofstream file(path);file<<"{\"settingsSchemaVersion\":9,\"storeRevision\":\"2\",\"overrides\":{}}";}
     result=store->Save("capacity",2,saved.identity);
     Require(result.status==SettingsSaveStatus::ExternalChanged && result.observation.state=="invalid","PS08 external newer schema preserved");
@@ -253,6 +285,15 @@ void Files() {
     const auto afterNoop=actualFile.Snapshot()["presentationSettings"];
     Require(unchanged["settingsResult"]["persistenceStatus"]=="unchanged" && afterNoop["storageState"]=="saved" && beforeNoop["settingsRevision"]==afterNoop["settingsRevision"] &&
         beforeNoop["storeRevision"]==afterNoop["storeRevision"],"PS07 real unchanged store observation does not fabricate a settings revision");
+    const auto recoveryPath=root/"recovery.json";
+    const auto recovery=OpenPresentationSettingsStore(recoveryPath);
+    Require(recovery->Save("capacity",4,recovery->Read().identity).status==SettingsSaveStatus::Stored,"recovery fixture first save");
+    Require(recovery->Save("capacity",9,recovery->Read().identity).status==SettingsSaveStatus::Stored,"recovery fixture second save");
+    {std::ofstream file(recoveryPath);file<<"interrupted write";}
+    auto recovered=recovery->Read();
+    Require(recovered.state=="loaded" && recovered.overrides.at("capacity")==4,"corrupt primary loads the previous valid receiver settings");
+    {std::ofstream file(recoveryPath);file<<R"({"settingsSchemaVersion":999,"storeRevision":"3","overrides":{}})";}
+    Require(recovery->Read().state=="invalid","future schema must not activate the older backup");
     std::cout<<"Isolated settings evidence: "<<root.string()<<'\n';
 }
 void EncodingAndPrivacy() {
@@ -511,5 +552,5 @@ void MeetingContracts(){
     std::cout<<"Meeting exact target, dedup, revision and field persistence passed\n";
 }
 }
-int main(){try{LegacySourceProjection();P0();WebCastBackendContracts();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();MeetingContracts();std::cout<<"Unified control service and real store tests passed\n";return 0;}
+int main(){try{LegacySourceProjection();P0();WebCastBackendContracts();CanvasLimits();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();MeetingContracts();std::cout<<"Unified control service and real store tests passed\n";return 0;}
 catch(const std::exception& error){std::cout<<"FAIL: "<<error.what()<<'\n';return 1;}}

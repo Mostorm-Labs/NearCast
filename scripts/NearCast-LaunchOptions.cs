@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace NearCast.Tools
 {
-    // Launcher is the only durable owner of nonsecret startup preferences.
+    // Keeps launch presets for historical receivers and process options.
     internal sealed class LaunchOptions
     {
         public int SchemaVersion = 2;
@@ -67,13 +67,14 @@ namespace NearCast.Tools
                 else File.Move(temporary, path);
             } finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
-        public string[] Arguments(string extra)
+        public string[] Arguments(string extra, bool receiverOwnsSettings = false)
         {
             if (Profile != "unified" && Profile != "legacy") throw new ArgumentException("请选择 Unified 或 Legacy。");
             if (Array.IndexOf(new int[] { 0, 1, 2, 4, 9, 16 }, Capacity) < 0 || ControlPort < 1 || ControlPort > 65535) throw new ArgumentException("容量可选 1、2、4、9、16，端口范围为 1–65535。");
             List<string> values = new List<string>();
             values.Add("--profile"); values.Add(Profile);
-            if (Profile == "unified") {
+            bool useLaunchPresets = !receiverOwnsSettings || Profile == "legacy";
+            if (Profile == "unified" && useLaunchPresets) {
                 if (Protocols != null) {
                     string[] protocols = Protocols.Split(',');
                     HashSet<string> unique = new HashSet<string>(StringComparer.Ordinal);
@@ -94,8 +95,10 @@ namespace NearCast.Tools
             values.Add(LanControl ? "--control-lan" : "--control-bind");
             if (!LanControl) values.Add("127.0.0.1");
             Add(values, "--control-port", ControlPort.ToString(CultureInfo.InvariantCulture));
-            if (RandomAirPlayPassword) values.Add("--airplay-password");
-            if (!String.IsNullOrWhiteSpace(AirPlayName)) Add(values, "--airplay-name", AirPlayName.Trim());
+            if (useLaunchPresets) {
+                if (RandomAirPlayPassword) values.Add("--airplay-password");
+                if (!String.IsNullOrWhiteSpace(AirPlayName)) Add(values, "--airplay-name", AirPlayName.Trim());
+            }
 
             HashSet<string> reserved = new HashSet<string>(new string[] { "--profile", "--presentation-profile", "--protocols", "--capacity", "--presentation-capacity", "--layout", "--presentation-layout", "--audio-control", "--presentation-audio-control", "--audio-mix", "--presentation-audio-mix", "--control-bind", "--control-lan", "--control-port", "--airplay-password", "--airplay-name", "--presentation-enabled", "--presentation-auto-enter", "--presentation-mode", "--presentation-sidebar", "--presentation-audio-follow", "--presentation-focus-on-double-click", "--presentation-split-on-double-click", "--presentation-grid-on-double-click", "--content-adaptation", "-legacy", "-unified", "-protocols", "-lan", "-path", "-r", "-d" }, StringComparer.OrdinalIgnoreCase);
             foreach (string arg in DownloaderForm.SplitCommandLine(extra)) {
@@ -107,9 +110,9 @@ namespace NearCast.Tools
                 throw new ArgumentException("启动参数不能包含换行或空字符。");
             return values.ToArray();
         }
-        public string CommandLine(string extra)
+        public string CommandLine(string extra, bool receiverOwnsSettings = false)
         {
-            return String.Join(" ", Array.ConvertAll(Arguments(extra), Quote));
+            return String.Join(" ", Array.ConvertAll(Arguments(extra, receiverOwnsSettings), Quote));
         }
         private static void Add(List<string> args, string key, string value) { args.Add(key); args.Add(value); }
         private static void Choice(List<string> args, string key, string value, string[] choices)
@@ -142,6 +145,8 @@ namespace NearCast.Tools
             if (expected.Length != parsed.Length) return false;
             for (int i = 0; i < expected.Length; i++) if (expected[i] != parsed[i]) return false;
             if (Array.IndexOf(parsed, "4") < 0 || Array.IndexOf(parsed, "--control-lan") < 0 || Array.IndexOf(parsed, "airplay,webcast") < 0) return false;
+            string[] managed = saved.Arguments("--internal-debug", true);
+            if (String.Join(" ", managed) != "--profile unified --control-lan --control-port 7020 --internal-debug") return false;
             saved.Protocols = "none"; if (Array.IndexOf(saved.Arguments(String.Empty), "none") < 0) return false;
             saved.Profile = "legacy"; string[] legacy = saved.Arguments(String.Empty);
             if (Array.IndexOf(legacy, "--capacity") >= 0 || Array.IndexOf(legacy, "--protocols") >= 0) return false;

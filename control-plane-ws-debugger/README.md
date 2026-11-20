@@ -23,14 +23,13 @@ Workspace tabs support arrow keys and Home/End; Ctrl+1/Ctrl+2 switch workspaces.
 - Show the receiver, apply independent master mute or confirm Stop all. Stopping
   all includes existing waiting-for-password/share connections, not listeners.
 - Inspect/select/stop exact source targets. Global mute preserves source intent.
-- Configure twelve advertised fields. Layout and content adaptation are distinct;
-  Presentation includes primary selection, preview position, audio follow and
+- Configure advertised fields. Presentation includes primary selection, preview position, audio follow and
   double-click Grid/Focus preferences. Entire withdrawal returns to Grid.
-- Capacity, enabled protocols and profile are startup-only: Preview command
-  produces an explicit launch command; it never restarts the receiver.
-- Inspect AirPlay name/discovery/authentication and WebCast cloud/local state.
-  AirPlay random-password protection is startup-only. Credentials remain in the
-  receiver's local password prompt; no fixed-PIN success is fabricated.
+- On receivers that own their settings, save capacity and enabled protocols for
+  the next launch. Older receivers offer a startup command preview.
+- Inspect AirPlay name, discovery and authentication and WebCast cloud and local state.
+  The local control connection can save the AirPlay name and the random-password
+  policy for the next launch. Use the pairing section for current codes.
 - In **Remote control**, read/change the receiver input master switch and each
   target's input interpretation. Gesture mode exposes right-click gestures,
   hold time, scroll direction/speed and feedback. Controls follow the connected
@@ -40,9 +39,10 @@ Workspace tabs support arrow keys and Home/End; Ctrl+1/Ctrl+2 switch workspaces.
   Read failures and missing capabilities are shown beside the controls, with
   **重新读取反控设置** for an explicit retry. A failed source-policy query is not
   treated as proof that the shared source is unsupported.
-- Configured/applied/startup/saved values, locks and pending/unsaved/unapplied
-  facts remain distinct. Saving is explicit and available only if advertised.
-  The shipping stateless host leaves startup memory to Launcher.
+- The settings panel shows configured, applied, startup and saved values.
+  Save each change keeps live edits. Restore defaults and Restore backup update
+  the saved preferences for the next launch. Persistent writes use the local
+  control connection.
 
 ### Protocol Lab
 
@@ -81,10 +81,10 @@ Run-NearCast.bat -r --capacity 4 --protocols "hid,airplay,webcast" --airplay-pas
 Run-NearCast.bat -r -path C:\path\to\package --capacity 4 --protocols "airplay,webcast"
 ```
 
-Current fixed defaults: Unified, HID+AirPlay, capacity 1, Grid, Auto-fit content,
-manual audio selection and exclusive output. Startup is determined by arguments,
-not inherited saved receiver settings. Refer to the matching
-[startup contract](../scripts/STARTUP_CONTRACT.md) rather than old examples.
+Initial defaults are Unified, HID+AirPlay, capacity 1, Presentation, Auto-fit content,
+manual audio selection and exclusive output. Startup uses explicit arguments,
+then saved device preferences, then built-in defaults. Refer to the matching
+[startup contract](../scripts/STARTUP_CONTRACT.md).
 
 Default control endpoint is `ws://127.0.0.1:7020/`. LAN binding requires explicit
 `--control-lan` or `--control-bind 0.0.0.0`; clients use the actual host IP rather

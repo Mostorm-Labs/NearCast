@@ -1,4 +1,100 @@
 // Included by the real WebSocket/Unified host integration fixture.
+void CheckReceiverSettingsPersistence(){
+    const auto path=std::filesystem::temp_directory_path()/("nearcast-rx-settings-"+control::NewControlUuid())/"receiver-settings.json";
+    casting::UnifiedCastHost host;
+    const auto start=[&](const Json& preferences){
+        casting::UnifiedCastHostOptions options;
+        options.controls=false;options.syntheticOutput=true;options.controlPort=0;
+        options.settingsStore=control::OpenPresentationSettingsStore(path);
+        options.initialSettings=options.settingsStore->Read();
+        options.startupPreferences=preferences;
+        for(const auto* field:{"capacity","enabledProtocols"})
+            if(preferences.contains(field))options.startupOverrides[field]=preferences.at(field);
+        options.airplay.name="nearcast-test";
+        std::string error;
+        const bool started=host.Start(std::move(options),error);
+        require(started,("isolated receiver settings startup: "+error).c_str());
+    };
+    start({{"enabledProtocols",Json::array()},{"capacity",4},{"airplayName","Launcher Room"},{"airplayRandomPassword",true}});
+    {
+        Rpc rpc(host);
+        const auto settings=[&]{return rpc.Success("cast.getReceiverSettings",Json::object());};
+        const auto fence=[&]{
+            const auto state=settings();
+            return Json{{"runtimeInstanceId",state.at("runtimeInstanceId")},{"expectedStoreRevision",state.at("storeRevision")}};
+        };
+        const auto set=[&](Json patch,bool persist){
+            auto params=fence();params["patch"]=std::move(patch);params["persist"]=persist;
+            return rpc.Success("cast.setReceiverSettings",params);
+        };
+        auto state=settings();
+        require(state.at("storeRevision")=="1" && state.at("persistedOverrides").at("capacity")==4 &&
+            state.at("applied").at("airplayName")=="Launcher Room" && state.at("applied").at("airplayRandomPassword")==true,
+            "explicit Launcher values are saved together and applied at first startup");
+
+        auto capacity=rpc.Params();
+        capacity["expectedSettingsRevision"]=rpc.Snapshot().at("presentationSettings").at("settingsRevision");
+        capacity["persist"]=false;capacity["patch"]={{"capacity",9}};
+        rpc.Success("cast.setPresentationSettings",capacity);
+        const auto temporaryCapacity=rpc.Done(capacity);
+        require(temporaryCapacity.at("state")=="applied" &&
+            settings().at("persistedOverrides").at("capacity")==4,"temporary capacity never changes stored capacity");
+
+        auto changedIntent=capacity;
+        changedIntent["persist"]=true;
+        require(rpc.Call("cast.setPresentationSettings",changedIntent).at("status").at("code")==
+            axent::control::ControlStatus::invalid_argument().code,"same command with changed persistence returns INVALID_ARGUMENT");
+        require(rpc.Success("cast.setPresentationSettings",capacity)==temporaryCapacity,"original intent replays the same operation");
+
+        auto staleCapacity=rpc.Params();
+        staleCapacity["expectedSettingsRevision"]=capacity.at("expectedSettingsRevision");
+        staleCapacity["persist"]=true;staleCapacity["patch"]=capacity.at("patch");
+        rpc.Success("cast.setPresentationSettings",staleCapacity);
+        const auto rejected=rpc.Done(staleCapacity);
+        require(rejected.at("state")=="rejected" && rejected.at("outcomeReason")=="SETTINGS_REVISION_CONFLICT" &&
+            rejected.at("statusCode")==axent::control::ControlStatus::invalid_state().code,"new command with old settings revision reports a version conflict");
+
+        capacity=rpc.Params();
+        capacity["expectedSettingsRevision"]=rpc.Snapshot().at("presentationSettings").at("settingsRevision");
+        capacity["persist"]=true;capacity["patch"]={{"capacity",9}};
+        rpc.Success("cast.setPresentationSettings",capacity);
+        require(rpc.Done(capacity).at("settingsResult").at("applicationStatus")=="pendingRestart","capacity save stages restart");
+        auto stale=fence();
+        const auto password=set({{"airplayRandomPassword",false}},true);
+        require(password.at("applicationStatus")=="pendingRestart" &&
+            password.at("settings").at("applied").at("airplayRandomPassword")==true &&
+            password.at("settings").at("persistedOverrides").at("airplayRandomPassword")==false,
+            "password policy save must not change authentication on the running service");
+        stale["patch"]={{"airplayName","Stale edit"}};stale["persist"]=true;
+        require(!rpc.Call("cast.setReceiverSettings",stale).at("status").at("ok").get<bool>(),"outdated store revision cannot overwrite a save");
+        require(set({{"airplayName","WS Room"}},true).at("persistenceStatus")=="stored","WS name can be saved with the backend disabled");
+        const auto temporary=set({{"airplayName","Temporary Room"}},false);
+        require(temporary.at("settings").at("configured").at("airplayName")=="Temporary Room" &&
+            temporary.at("settings").at("persistedOverrides").at("airplayName")=="WS Room",
+            "temporary name never leaks into durable settings");
+    }
+    host.Stop();
+    start(Json::object());
+    {
+        Rpc rpc(host);
+        const auto state=rpc.Success("cast.getReceiverSettings",Json::object());
+        require(state.at("supportsPersistence")==true,"stopping the previous RX releases the writer lease");
+        require(state.at("applied").at("airplayName")=="WS Room" && state.at("applied").at("airplayRandomPassword")==false &&
+            rpc.Snapshot().at("presentationSettings").at("activeStartup").at("capacity")==9,
+            "new RX process options use saved WS settings with no Launcher preferences");
+        auto restore=Json{{"source","defaults"},{"runtimeInstanceId",state.at("runtimeInstanceId")},{"expectedStoreRevision",state.at("storeRevision")}};
+        const auto result=rpc.Success("cast.restoreReceiverSettings",restore);
+        require(result.at("applicationStatus")=="pendingRestart" && result.at("settings").at("persistedOverrides").empty() &&
+            result.at("settings").at("applied").at("airplayName")=="WS Room",
+            "factory restore replaces next-start preferences without interrupting the active receiver");
+        restore["source"]="backup";restore["expectedStoreRevision"]=result.at("settings").at("storeRevision");
+        const auto backup=rpc.Success("cast.restoreReceiverSettings",restore);
+        require(backup.at("settings").at("persistedOverrides").at("airplayName")=="WS Room" &&
+            backup.at("settings").at("persistedOverrides").at("capacity")==9,"explicit backup restore reinstates saved preferences");
+    }
+    host.Stop();
+}
+
 // Catches settings present in the UI but absent from WS, owner application,
 // or the live capability. The debug UI is disabled throughout this check.
 void CheckReceiverSettingsWs(){
@@ -36,5 +132,7 @@ void CheckReceiverSettingsWs(){
     require(!denied.at("status").at("ok").get<bool>()&&denied.at("status").at("code")==axent::control::ControlStatus::invalid_state().code,
         "Presentation Mode cannot fabricate a source when nothing is presented");
     require(!host.Runtime()->Snapshot().presentationSelected,"rejected layout leaves Grid Mode applied");
-    host.Stop();std::cout<<"Receiver layout settings over real WS: live fields, owner application and empty-source rejection passed\n";
+    host.Stop();
+    CheckReceiverSettingsPersistence();
+    std::cout<<"Receiver settings over real WS: live layout, saved startup, restart and restore passed\n";
 }

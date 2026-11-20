@@ -35,6 +35,7 @@ namespace NearCast.Tools
         public string DownloadDirectory;
         public string NearCastTarget;
         public string RunArguments;
+        public string ReceiverManagedRunArguments;
         public string FeedbackEmail;
         public string FeedbackMessage;
         public int ListLimit;
@@ -407,7 +408,7 @@ namespace NearCast.Tools
             feedbackEmail.Dock = DockStyle.Fill;
             localGrid.Controls.Add(feedbackEmail, 1, 3);
             localGrid.SetColumnSpan(feedbackEmail, 3);
-            ConfigureCompactActionButton(uploadLogsButton, "上传 NearHub Cast 日志");
+            ConfigureCompactActionButton(uploadLogsButton, "上传日志和配置");
             uploadLogsButton.Margin = new Padding(3, 0, 3, 0);
             localGrid.Controls.Add(uploadLogsButton, 4, 3);
 
@@ -923,6 +924,7 @@ namespace NearCast.Tools
             request.DownloadDirectory = downloadDirectory.Text.Trim();
             request.NearCastTarget = nearCastTarget.Text.Trim();
             request.RunArguments = runArguments.Text;
+            request.ReceiverManagedRunArguments = launchOptions.CommandLine(extraRunArguments, true);
             request.FeedbackEmail = feedbackEmail.Text.Trim();
             request.FeedbackMessage = feedbackMessage.Text;
             request.ListLimit = Decimal.ToInt32(listLimit.Value);
@@ -1554,9 +1556,10 @@ namespace NearCast.Tools
                     });
                 string runBatch = Path.Combine(bundle.Root, "Run-NearCast.bat");
                 string userArgsFile = Path.Combine(root, "gui-user-args.txt");
-                string[] nativeArguments = SplitCommandLine(request.RunArguments);
+                string[] nativeArguments = SplitCommandLine(bundle.ReceiverOwnsSettings ? request.ReceiverManagedRunArguments : request.RunArguments);
                 string warning = String.Empty;
                 if (!bundle.Declared) nativeArguments = VersionedLaunch.AdaptHistorical(nativeArguments, out warning);
+                else if (bundle.ReceiverOwnsSettings) warning = "新版接收端自行保存配置。通过 WS 控制面修改接收偏好。";
                 File.WriteAllLines(userArgsFile, nativeArguments, new UTF8Encoding(false));
                 string launchResultPath = Path.Combine(root, "launch-result.json");
                 ProcessStartInfo start = new ProcessStartInfo();

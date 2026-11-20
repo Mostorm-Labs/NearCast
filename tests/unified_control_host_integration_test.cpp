@@ -344,7 +344,7 @@ void CheckPasswordPrompt(const std::filesystem::path& data){
 void CheckPairingPinPrompt(const std::filesystem::path& data,bool http,int appShowCommand=-1){
     casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
     if(appShowCommand>=0){
-        AppOptions app;app.presentationProfile="unified";app.presentationSettingsPath=(data/"pin-settings.json").wstring();
+        AppOptions app;app.presentationProfile="unified";
         app.presentationStartupOverrides=R"({"enabledProtocols":[]})";
         options=casting::MakeUnifiedAppOptions(app,appShowCommand);
     }
@@ -604,14 +604,14 @@ void Run() {
     require(restored["receivers"].size()==3 && restored["sessions"].empty(),"truthful disabled receiver projection");
     require(restored["airplay"]["attempts"].empty()&&restored["audioPolicy"]["masterMuted"]==false,"new runtime cannot inherit old authentication observations or master mute");
     require(next.Success("cast.setMuted",{{"muted",true}})["muted"]==true&&next.Success("cast.setMuted",{{"muted",false}})["muted"]==false,"legacy owner command lane reopens after a complete host lifecycle");
-    // Same old file, no injected store: shipping composition must ignore it.
+    // An engineering host without a selected store ignores legacy paths.
     host.Stop();casting::UnifiedCastHostOptions volatileOptions;
     volatileOptions.controls=false;volatileOptions.syntheticOutput=true;volatileOptions.controlPort=0;
     volatileOptions.settingsPath=data/"settings.json";volatileOptions.startupOverrides={{"enabledProtocols",Json::array()}};
     const auto previousStore=control::OpenPresentationSettingsStore(volatileOptions.settingsPath)->Read().overrides;
     require(host.Start(std::move(volatileOptions),error),"stateless product composition starts with old file present");
     Rpc volatileRpc(host);const auto fresh=volatileRpc.Snapshot();
-    require(!volatileRpc.Success("cast.getControlCapabilities",Json::object())["presentationSettings"]["supportsPersistence"].get<bool>(),"shipping host does not advertise persistence");
+    require(!volatileRpc.Success("cast.getControlCapabilities",Json::object())["presentationSettings"]["supportsPersistence"].get<bool>(),"host without a store does not advertise persistence");
     require(fresh["presentationSettings"]["configured"]["capacity"]==1 &&
         fresh["presentationSettings"]["configured"]["presentationAudioFollow"]==true &&
         fresh["presentationSettings"]["configured"]["presentationGridOnDoubleClick"]==false,"old persisted preferences do not affect startup");
@@ -620,7 +620,7 @@ void Run() {
     require(!host.Control()->Call("cast.setPresentationSettings",forbiddenSave).status.ok(),"persist=true is explicitly rejected");
     require(control::OpenPresentationSettingsStore(data/"settings.json")->Read().overrides==previousStore,"old settings file remains untouched");
     host.Stop();
-    AppOptions app;app.presentationSettingsPath=(data/"settings.json").wstring();
+    AppOptions app;
     require(casting::SelectUnifiedProfile(app),"product default profile is Unified and ignores saved files");
     app.presentationProfile="unified";app.presentationStartupOverrides=R"({"enabledProtocols":[]})";
     const auto appOptions=casting::MakeUnifiedAppOptions(app);

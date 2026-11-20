@@ -1,8 +1,10 @@
 import { TouchbackPanel, parseGestureSettings } from "./touchback-view.mjs";
 import "./touchback-view.css";
-import { settingDefinitions, settingFacts, displayValue, decodeSettingDraft } from "./control-console-model";
+import "./control-console.css";
+import { settingDefinitions, settingFacts, displayValue, decodeSettingDraft, canvasDimensionLimit } from "./control-console-model";
 import type { CastCodes } from "./cast-codes";
-import { object, touchbackMethod, type JsonObject, type JsonValue, type UnifiedDebugState, type WebCastBackendDebugState } from "./unified-control";
+import { selectTab, wireTabNavigation } from "./workspace-shell";
+import { decimal, object, touchbackMethod, type JsonObject, type JsonValue, type UnifiedDebugState, type WebCastBackendDebugState } from "./unified-control";
 
 const escape = (v: unknown) => String(v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 type ConsoleState = { unified: UnifiedDebugState; backend: WebCastBackendDebugState; connected: boolean;
@@ -10,6 +12,18 @@ type ConsoleState = { unified: UnifiedDebugState; backend: WebCastBackendDebugSt
   syncMessage?: string;
   endpoint?: string;
   send: (method: string, params: JsonObject) => number | undefined; refresh: () => void; error: (message: string, error: unknown) => void };
+
+const receiverModules = {
+  overview: { label: "Overview", icon: "gauge" },
+  layout: { label: "Layout & view", icon: "appWindow" },
+  input: { label: "Remote control", icon: "activity" },
+  airplay: { label: "AirPlay", icon: "wifi" },
+  webcast: { label: "WebCast backend", icon: "plug" },
+  codes: { label: "Pairing codes", icon: "shield" },
+  settings: { label: "Receiver settings", icon: "list" },
+} as const;
+type ReceiverModule = keyof typeof receiverModules;
+type ReceiverModuleIcon = typeof receiverModules[ReceiverModule]["icon"];
 
 export class ControlConsole {
   private state?: ConsoleState;
@@ -24,6 +38,11 @@ export class ControlConsole {
   private legacyMessage = "";
   private legacyMethod = "";
   private nameDirty = false;
+  private passwordDirty = false;
+  private receiverSettings?: JsonObject;
+  private receiverSettingsRead?: number;
+  private receiverSettingsVersion?: JsonValue;
+  private receiverSettingsError = "";
   private inputModes=new Map<string,{inputMode:string;revision:string;gestureSettings?:JsonObject;gestureControlSupported?:boolean;supported?:boolean;source?:JsonObject;error?:string}>();
   private modeQueries=new Map<number,{key:string;revision:string}>();
   private nextModeQuery=0;
@@ -32,18 +51,133 @@ export class ControlConsole {
   private masterFailed=false;
   private masterError="";
   private touchbackPanel: TouchbackPanel;
-  constructor(private readonly root: HTMLElement) {
-    root.innerHTML = `<div class="console-heading"><div><h2>Receiver controls</h2></div><button class="secondary-action" data-refresh>Refresh state</button></div>
-      <div class="console-health" role="status"></div><div class="receiver-overview"></div>
-      <div class="receiver-actions"><button class="secondary-action" data-global-action="raise">Show receiver</button><button class="secondary-action" data-global-action="mute">Mute all</button><button class="secondary-action danger-action" data-global-action="stop-all">Stop all…</button><span class="global-confirm" role="status"></span></div>
-      <div class="console-columns"><section class="source-workspace"><section class="presentation-workspace" aria-label="Presentation control"><h3>Layout & view</h3><p class="presentation-state" role="status"></p><div class="presentation-actions"></div><details class="presentation-events"><summary>State events <span class="presentation-event-count">0</span></summary><p>Only complete synchronized state is displayed. Inspect full frames in Advanced.</p><ol class="presentation-event-list"></ol></details></section><section class="touchback-workspace" aria-label="Touchback control"><h3>Remote control</h3><button class="secondary-action" data-touchback-master disabled>Receiver input: unknown</button><button class="secondary-action" data-touchback-refresh>重新读取反控设置</button><p class="touchback-master-status" role="status"></p><p class="touchback-state" role="status"></p><div class="touchback-controls"></div></section><h3>Sharing sources <span class="source-count"></span></h3><div class="source-cards"></div><p class="source-note">Audio selection and actual output readiness are shown separately. Check the screen and speakers for media quality.</p>
-      <section class="airplay-workspace"><h3>AirPlay</h3><p class="airplay-state" role="status"></p><label class="airplay-name-label">Receiver name<div class="setting-edit"><input data-airplay-name maxlength="63" autocomplete="off"><button class="secondary-action" data-airplay-rename>Rename</button></div></label><p class="password-policy"></p><details><summary>Authentication activity</summary><ol class="authentication-events"></ol></details></section>
-      <section class="codes-workspace"><h3>Current pairing codes</h3><button class="secondary-action" data-refresh-codes>Refresh codes</button><p>AirPlay <strong data-code="airplay"></strong></p><p>WebCast <strong data-code="webcast"></strong></p><small>Current authentication / selected backend only. Credentials are redacted in Traffic and exports.</small></section>
-      <section class="backend-workspace"><h3>WebCast backend</h3><div class="backend-state"></div></section></section>
-      <section class="settings-workspace"><div class="settings-heading"><h3>Receiver settings</h3><label><input type="checkbox" data-console-persist> Save each change</label></div><p class="settings-help">Apply changes one field at a time. Saving is explicit. Startup changes never restart the receiver.</p>
-      <nav class="setting-tabs" aria-label="Settings groups">${["Layout & audio", "Meeting", "Canvas", "Next startup"].map((g, i) => `<button data-group="${escape(g)}" class="${i ? "" : "selected"}">${escape(g)}</button>`).join("")}</nav>
-      <div class="setting-rows">${settingDefinitions.map(d => `<article class="console-setting" data-field="${d.key}" data-setting-group="${escape(d.group)}" ${d.group === "Layout & audio" ? "" : "hidden"}><div class="setting-title"><strong>${d.label}</strong><span>${d.restart ? "Startup only" : "Live"}</span></div><div class="setting-edit">${d.kind === "protocols" ? `<fieldset aria-label="${d.label}">${["hid", "airplay", "webcast"].map(p => `<label><input type="checkbox" value="${p}">${p === "hid" ? "NearHub Cast (HID)" : p === "airplay" ? "AirPlay" : "WebCast"}</label>`).join("")}</fieldset>` : d.kind === "dimension" ? `<input type="number" min="1" max="16384" step="1" aria-label="${d.label}">` : `<select aria-label="${d.label}">${(d.choices ?? []).map(v => `<option value="${escape(JSON.stringify(v))}">${escape(displayValue(v))}</option>`).join("")}</select>`}<button class="secondary-action" data-apply="${d.key}">${d.restart ? "Preview command" : "Apply"}</button></div><div class="setting-values"></div><div class="setting-flags" role="status"></div></article>`).join("")}</div><pre class="startup-command" tabindex="0" hidden></pre><div class="storage-status"></div></section></div>
-      <p class="console-error" role="alert" hidden></p><div class="console-operation" role="status" aria-live="polite">No command sent.</div>`;
+  constructor(private readonly root: HTMLElement, icon: (name: ReceiverModuleIcon | "refresh") => string) {
+    const panel = (id: ReceiverModule, css: string, content: string, actions = "") => `
+      <section id="receiver-${id}-panel" class="receiver-module ${css}" data-console-module-panel="${id}"
+          role="tabpanel" aria-labelledby="receiver-${id}-tab" tabindex="0" ${id === "overview" ? "" : "hidden"}>
+        <header class="receiver-module-header">
+          <h2>${receiverModules[id].label}</h2>
+          ${actions}
+        </header>
+        <div class="receiver-module-content">${content}</div>
+      </section>`;
+
+    root.innerHTML = `
+      <nav class="receiver-module-nav" role="tablist" aria-label="Receiver modules" aria-orientation="vertical">
+        ${Object.entries(receiverModules).map(([id, module]) => `
+          <button type="button" id="receiver-${id}-tab" data-console-module="${id}" role="tab"
+              aria-controls="receiver-${id}-panel" aria-selected="${id === "overview"}" tabindex="${id === "overview" ? 0 : -1}">
+            ${icon(module.icon)}<span>${module.label}</span>
+          </button>`).join("")}
+      </nav>
+      <div class="receiver-main">
+        <div class="receiver-toolbar">
+          <p class="console-health" role="status"></p>
+          <button class="secondary-action" data-refresh>${icon("refresh")}Refresh state</button>
+        </div>
+        <div class="console-columns">
+          ${panel("overview", "overview-workspace", `
+            <div class="receiver-overview"></div>
+            <div class="receiver-actions" role="group" aria-label="Receiver actions">
+              <button class="secondary-action" data-global-action="raise">Show receiver</button>
+              <button class="secondary-action" data-global-action="mute">Mute all</button>
+              <button class="secondary-action danger-action" data-global-action="stop-all">Stop all…</button>
+              <span class="global-confirm" role="status"></span>
+            </div>
+            <section class="source-workspace" aria-labelledby="sourceHeading">
+              <header class="source-heading"><h3 id="sourceHeading">Sharing sources</h3><span class="source-count"></span></header>
+              <div class="source-cards"></div>
+              <p class="source-note">Audio selection and output readiness are shown separately.</p>
+            </section>`)}
+          ${panel("layout", "presentation-workspace", `
+            <p class="presentation-state" role="status"></p>
+            <div class="presentation-actions"></div>
+            <details class="presentation-events">
+              <summary>State events <span class="presentation-event-count">0</span></summary>
+              <p>Inspect full frames in Protocol Lab.</p>
+              <ol class="presentation-event-list"></ol>
+            </details>`)}
+          ${panel("input", "touchback-workspace", `
+            <div class="receiver-actions">
+              <button class="secondary-action" data-touchback-master disabled>Receiver input: unknown</button>
+              <button class="secondary-action" data-touchback-refresh>重新读取反控设置</button>
+            </div>
+            <p class="touchback-master-status" role="status"></p>
+            <p class="touchback-state" role="status"></p>
+            <div class="touchback-controls"></div>`)}
+          ${panel("airplay", "airplay-workspace", `
+            <p class="airplay-state" role="status"></p>
+            <div class="receiver-service-fields">
+              <label class="airplay-name-label">Receiver name
+                <div class="setting-edit">
+                  <input data-airplay-name maxlength="63" autocomplete="off">
+                  <button class="secondary-action" data-airplay-rename>Rename</button>
+                </div>
+              </label>
+              <div class="setting-edit airplay-password-edit" hidden>
+                <select data-airplay-password-policy aria-label="AirPlay random password at next launch">
+                  <option value="true">Random password on</option>
+                  <option value="false">Random password off</option>
+                </select>
+                <button class="secondary-action" data-airplay-save-password>Save password policy</button>
+              </div>
+              <p class="password-policy"></p>
+            </div>
+            <details><summary>Authentication activity</summary><ol class="authentication-events"></ol></details>`)}
+          ${panel("webcast", "backend-workspace", '<div class="backend-state"></div>')}
+          ${panel("codes", "codes-workspace", `
+            <dl class="pairing-codes">
+              <div><dt>AirPlay</dt><dd data-code="airplay"></dd></div>
+              <div><dt>WebCast</dt><dd data-code="webcast"></dd></div>
+            </dl>
+            <p class="source-note">Codes are redacted in Traffic and exports.</p>`,
+            '<button class="secondary-action" data-refresh-codes>Refresh codes</button>')}
+          ${panel("settings", "settings-workspace", `
+            <p class="settings-help"></p>
+            <nav class="setting-tabs" aria-label="Settings groups">
+              ${["Layout & audio", "Meeting", "Canvas", "Next startup"].map((group, i) =>
+                `<button data-group="${escape(group)}" aria-pressed="${i === 0}">${escape(group)}</button>`).join("")}
+            </nav>
+            <div class="setting-rows">
+              ${settingDefinitions.map(d => `
+                <article class="console-setting" data-field="${d.key}" data-setting-group="${escape(d.group)}"
+                    ${d.group === "Layout & audio" ? "" : "hidden"}>
+                  <div class="setting-title"><strong>${d.label}</strong><span>${d.restart ? "Startup only" : "Live"}</span></div>
+                  <div class="setting-edit">
+                    ${d.kind === "protocols" ? `
+                      <fieldset aria-label="${d.label}">
+                        ${["hid", "airplay", "webcast"].map(protocol => `<label><input type="checkbox" value="${protocol}">
+                            ${protocol === "hid" ? "NearHub Cast (HID)" : protocol === "airplay" ? "AirPlay" : "WebCast"}</label>`).join("")}
+                      </fieldset>` : d.kind === "dimension" ?
+                        `<input type="number" min="1" max="${canvasDimensionLimit(d.key)}" step="1" aria-label="${d.label}">` :
+                        `<select aria-label="${d.label}">${(d.choices ?? []).map(value =>
+                          `<option value="${escape(JSON.stringify(value))}">${escape(displayValue(value))}</option>`).join("")}</select>`}
+                    <button class="secondary-action" data-apply="${d.key}">${d.restart ? "Preview command" : "Apply"}</button>
+                  </div>
+                  <div class="setting-values"></div>
+                  <div class="setting-flags" role="status"></div>
+                </article>`).join("")}
+            </div>
+            <pre class="startup-command" tabindex="0" hidden></pre>
+            <section class="settings-storage" aria-labelledby="storageHeading">
+              <h3 id="storageHeading">Configuration storage</h3>
+              <p class="storage-status" role="status"></p>
+              <div class="receiver-restore-actions" hidden>
+                <button class="secondary-action" data-rx-restore="backup">Restore backup</button>
+                <button class="secondary-action" data-rx-restore="defaults">Restore defaults</button>
+                <small>Restored settings take effect at the next launch.</small>
+              </div>
+            </section>`,
+            '<label class="persist-setting"><input type="checkbox" data-console-persist> Save each change</label>')}
+        </div>
+        <p class="console-error" role="alert" hidden></p>
+        <div class="console-operation" role="status" aria-live="polite" hidden></div>
+      </div>`;
+
+    wireTabNavigation(root, "[data-console-module]", "consoleModule", id => {
+      selectTab(root, "[data-console-module]", "[data-console-module-panel]", "consoleModule", id);
+      root.querySelector(".receiver-module:not([hidden]) .receiver-module-content")!.scrollTop = 0;
+    }, true);
     this.touchbackPanel=new TouchbackPanel(root.querySelector<HTMLElement>(".touchback-controls")!,{onGestureSettings:(entry,settings)=>{
       if(!this.state)return;
       try{const params=this.state.unified.prepare(this.inputMethod("cast.setInputMode"),{gestureSettings:{...settings}},entry.key);this.sendLegacy(this.inputMethod("cast.setInputMode"),params);}
@@ -65,16 +199,18 @@ export class ControlConsole {
       catch (error) { this.state?.error("Invalid setting", error); }
     });
     root.querySelector<HTMLInputElement>("[data-airplay-name]")!.addEventListener("input",()=>this.nameDirty=true);
+    root.querySelector<HTMLSelectElement>("[data-airplay-password-policy]")!.addEventListener("change", () => this.passwordDirty = true);
     root.addEventListener("click", e => {
       const button = (e.target as HTMLElement).closest<HTMLButtonElement>("button");
       if (!button || button.disabled || !this.state) return;
       if (button.dataset.group) {
-        root.querySelectorAll<HTMLButtonElement>("[data-group]").forEach(b => b.classList.toggle("selected", b === button));
+        root.querySelectorAll<HTMLButtonElement>("[data-group]").forEach(b => b.setAttribute("aria-pressed", String(b === button)));
         root.querySelectorAll<HTMLElement>("[data-setting-group]").forEach(row => row.hidden = row.dataset.settingGroup !== button.dataset.group);
-        root.querySelector(".setting-rows")!.scrollTop = 0; return;
+        root.querySelector(".settings-workspace .receiver-module-content")!.scrollTop = 0;
+        return;
       }
       if(button.hasAttribute("data-touchback-refresh")){this.invalidateMaster();this.modeQueries.clear();this.inputModes.clear();this.state.refresh();return;}
-      if (button.hasAttribute("data-refresh")) {this.invalidateMaster(); for(const [key,mode]of this.inputModes)if(mode.inputMode==="unknown")this.inputModes.delete(key);this.state.refresh(); return; }
+      if (button.hasAttribute("data-refresh")) {this.invalidateMaster(); this.invalidateReceiverSettings(); for(const [key,mode]of this.inputModes)if(mode.inputMode==="unknown")this.inputModes.delete(key);this.state.refresh(); return; }
       if (button.hasAttribute("data-refresh-codes")) { this.state.refreshCodes(); return; }
       if (button.hasAttribute("data-query")) { this.query(); return; }
       if (button.hasAttribute("data-dismiss-command")) { this.busyCommand = undefined; if (this.pollTimer) clearTimeout(this.pollTimer); this.pollTimer = undefined; this.update(this.state); return; }
@@ -94,8 +230,24 @@ export class ControlConsole {
         }
         if(button.hasAttribute("data-airplay-rename")){
           const name=root.querySelector<HTMLInputElement>("[data-airplay-name]")!.value.trim();
-          if(!name || new TextEncoder().encode(name).length>63 || /[\x00-\x1f]/.test(name))throw new Error("Use a receiver name of 1–63 UTF-8 bytes without control characters");
-          this.sendLegacy("cast.setAirPlayName",{displayName:name,apply:"immediate"});return;
+          if(new TextEncoder().encode(name).length>63 || /[\x00-\x1f\x7f]/.test(name))
+            throw new Error("Use at most 63 UTF-8 bytes for the receiver name");
+          if(button.dataset.airplayPersistName==="true"){
+            this.writeReceiverSettings("cast.setReceiverSettings",{persist:true,patch:{airplayName:name}});
+          }else{
+            if(!name)throw new Error("Enter a receiver name");
+            this.sendLegacy("cast.setAirPlayName",{displayName:name,apply:"immediate"});
+          }
+          return;
+        }
+        if(button.hasAttribute("data-airplay-save-password")){
+          const policy=root.querySelector<HTMLSelectElement>("[data-airplay-password-policy]")!.value;
+          this.writeReceiverSettings("cast.setReceiverSettings",{persist:true,patch:{airplayRandomPassword:policy==="true"}});
+          return;
+        }
+        if(button.dataset.rxRestore){
+          this.writeReceiverSettings("cast.restoreReceiverSettings",{source:button.dataset.rxRestore});
+          return;
         }
         const global=button.dataset.globalAction;
         if(global){
@@ -107,8 +259,9 @@ export class ControlConsole {
         }
         if (button.dataset.apply) {
           const key = button.dataset.apply, row = root.querySelector<HTMLElement>(`[data-field="${key}"]`)!;
-          if(settingDefinitions.find(d=>d.key===key)?.restart){this.previewStartup();return;}
-          const value = this.readDraft(row), persist = root.querySelector<HTMLInputElement>("[data-console-persist]")!.checked;
+          const restart=settingDefinitions.find(d=>d.key===key)?.restart===true;
+          if(restart&&!this.supportsReceiverSettings()){this.previewStartup();return;}
+          const value = this.readDraft(row), persist = restart || root.querySelector<HTMLInputElement>("[data-console-persist]")!.checked;
           this.mutate("cast.setPresentationSettings", { patch: { [key]: value }, persist });
           return;
         }
@@ -138,8 +291,41 @@ export class ControlConsole {
   private inputReadError(result?:JsonObject,statusCode?:number):string {
     return `读取反控设置失败${result?.reason?`: ${String(result.reason)}`:Number.isFinite(statusCode)?`（status ${statusCode}）`:""}。点击“重新读取反控设置”重试。`;
   }
+  private supportsReceiverSettings(): boolean {
+    const methods=this.state?.unified.capabilities?.methods;
+    return Array.isArray(methods) && methods.includes("cast.getReceiverSettings");
+  }
+  invalidateReceiverSettings(resetDrafts = false) {
+    this.receiverSettings=undefined;
+    this.receiverSettingsRead=undefined;
+    this.receiverSettingsVersion=undefined;
+    this.receiverSettingsError="";
+    if(resetDrafts){
+      this.nameDirty=false;
+      this.passwordDirty=false;
+    }
+  }
+  private writeReceiverSettings(method: string, params: JsonObject) {
+    const settings=this.receiverSettings;
+    const methods=this.state?.unified.capabilities?.methods;
+    if(!settings || settings.supportsPersistence!==true || settings.runtimeInstanceId!==this.epoch ||
+       !Array.isArray(methods) || !methods.includes(method))
+      throw new Error("Refresh writable receiver settings before saving");
+    decimal(settings.storeRevision);
+    this.sendLegacy(method,{...params,runtimeInstanceId:settings.runtimeInstanceId,expectedStoreRevision:settings.storeRevision});
+  }
   invalidateMaster(){this.master=undefined;this.masterQuery=undefined;this.masterFailed=false;this.masterError="";}
   acceptLegacyResponse(id:number,ok:boolean,result?:JsonObject,statusCode?:number){
+    if(this.receiverSettingsRead===id){
+      this.receiverSettingsRead=undefined;
+      if(ok && result?.runtimeInstanceId===this.epoch && typeof result?.storeRevision==="string"){
+        this.receiverSettings=result;
+        this.receiverSettingsError="";
+      }else{
+        this.receiverSettingsError="Unable to read saved receiver settings. Use Refresh state to retry.";
+      }
+      return;
+    }
     if(this.masterQuery===id){this.masterQuery=undefined;const legacy=touchbackMethod(this.state?.unified.capabilities,"cast.getTouchbackMaster")?.startsWith("nearcast.");this.master=ok&&typeof result?.enabled==="boolean"&&(result.runtimeInstanceId===this.epoch||(legacy&&result.runtimeInstanceId===undefined))?result:undefined;this.masterFailed=!this.master;this.masterError=this.masterFailed?this.inputReadError(result,statusCode):"";if(this.state)this.update(this.state);return;}
     if(this.legacyPending===id&&["cast.setTouchbackMaster","nearcast.setTouchbackMaster"].includes(this.legacyMethod))this.invalidateMaster();
     const query=this.modeQueries.get(id);
@@ -149,9 +335,19 @@ export class ControlConsole {
     if(result?.reason==="UNKNOWN_OUTCOME"||statusCode===0x0006||statusCode===0x003e){this.requestTimedOut(id);return;}
     this.legacyPending=undefined;
     if(ok&&this.state)this.state.unified.stale=true;
+    if(ok && (this.legacyMethod==="cast.setReceiverSettings" || this.legacyMethod==="cast.restoreReceiverSettings")){
+      const apply=result?.applicationStatus==="pendingRestart"?"Restart pending":displayValue(result?.applicationStatus);
+      this.legacyMessage=`Save: ${displayValue(result?.persistenceStatus)} · Apply: ${apply}`;
+      return;
+    }
     this.legacyMessage=ok?`${this.legacyMethod}: request accepted${result?.publishState?` · Discovery: ${result.publishState}`:""}. Refreshing observed state; acceptance is not cleanup or publication proof.`:`${this.legacyMethod}: request failed${result?.reason?`: ${result.reason}`:""}. No retry was sent.`;
   }
   requestTimedOut(id:number){
+    if(this.receiverSettingsRead===id){
+      this.receiverSettingsRead=undefined;
+      this.receiverSettingsError="Reading saved receiver settings timed out. Use Refresh state to retry.";
+      return;
+    }
     if(this.masterQuery===id){this.masterQuery=undefined;this.master=undefined;this.masterFailed=true;this.masterError="读取反控总开关超时。点击“重新读取反控设置”重试。";return;}
     const query=this.modeQueries.get(id);if(query){this.modeQueries.delete(id);this.inputModes.set(query.key,{inputMode:"unknown",revision:query.revision,error:"读取输入模式超时。点击“重新读取反控设置”重试。"});if(this.state)this.update(this.state);return;}
     if(this.legacyPending!==id)return;this.legacyPending=undefined;
@@ -175,7 +371,10 @@ export class ControlConsole {
   }
   private readDraft(row: HTMLElement): JsonValue {
     const key = row.dataset.field!;
-    return decodeSettingDraft(key, key === "enabledProtocols" ? Array.from(row.querySelectorAll<HTMLInputElement>("input:checked"), c => c.value) : row.querySelector<HTMLInputElement | HTMLSelectElement>("input,select")!.value);
+    const value = key === "enabledProtocols"
+      ? Array.from(row.querySelectorAll<HTMLInputElement>("input:checked"), input => input.value)
+      : row.querySelector<HTMLInputElement | HTMLSelectElement>("input,select")!.value;
+    return decodeSettingDraft(key, value, this.state?.unified.capabilities);
   }
   private mutate(method: string, base: JsonObject, target = "") {
     if (!this.state || this.busyCommand || this.legacyPending) throw new Error("Query the pending command before starting another action");
@@ -203,7 +402,7 @@ export class ControlConsole {
     const { unified, backend, connected } = state, snapshot = unified.snapshot, caps = unified.capabilities;
     this.root.querySelector<HTMLButtonElement>("[data-refresh]")!.disabled = !connected;
     const epoch = caps?.runtimeInstanceId;
-    if (epoch && epoch !== this.epoch) { this.invalidateMaster(); this.inputModes.clear();this.modeQueries.clear();this.drafts.clear(); this.confirmStop = undefined; this.busyCommand = undefined; this.resumeQueryAfterSync = false; if(this.legacyPending)this.requestTimedOut(this.legacyPending);this.epoch = epoch; }
+    if (epoch && epoch !== this.epoch) { this.invalidateMaster(); this.invalidateReceiverSettings(true); this.inputModes.clear();this.modeQueries.clear();this.drafts.clear(); this.confirmStop = undefined; this.busyCommand = undefined; this.resumeQueryAfterSync = false; if(this.legacyPending)this.requestTimedOut(this.legacyPending);this.epoch = epoch; }
     const operation = unified.lastOperation;
     if (this.busyCommand && unified.lastCommand?.commandId !== this.busyCommand) this.busyCommand = undefined;
     if (this.busyCommand && operation?.commandId === this.busyCommand && operation.state !== "queued") {
@@ -211,15 +410,18 @@ export class ControlConsole {
     }
     if (!connected && this.pollTimer) { clearTimeout(this.pollTimer); this.pollTimer = undefined; }
     if (!connected && this.busyCommand) this.resumeQueryAfterSync = true;
-    if(!connected){this.invalidateMaster();this.modeQueries.clear();this.inputModes.clear();}
+    if(!connected){this.invalidateMaster();this.invalidateReceiverSettings(true);this.modeQueries.clear();this.inputModes.clear();}
     if(!connected&&this.legacyPending)this.requestTimedOut(this.legacyPending);
     const fresh = connected && !unified.stale && !!snapshot, locked = !fresh || !!this.busyCommand || this.legacyPending!==undefined;
     if (fresh && this.busyCommand && this.resumeQueryAfterSync) {
       this.resumeQueryAfterSync = false; this.polling = 0; this.scheduleQuery();
     }
     const receivers = Array.isArray(snapshot?.receivers) ? snapshot.receivers.map(object) : [];
-    this.root.querySelector(".console-health")!.textContent = !connected ? "Connect to a receiver to read its capabilities and settings." : !fresh ? state.syncMessage ?? "Synchronizing state. Controls are unavailable until the complete snapshot is fresh." :
-      receivers.map(r => `${r?.protocol}: ${r?.state}`).join("  ·  ") + `  ·  WebCast: ${!backend.supported ? "backend details unavailable" : backend.stale ? "syncing" : displayValue(object(backend.snapshot?.state)?.selectedBackend)}`;
+    const health = this.root.querySelector<HTMLElement>(".console-health")!;
+    health.dataset.state = fresh ? "live" : connected ? "syncing" : "offline";
+    health.textContent = !connected ? "Connect to a receiver to read its state." :
+      !fresh ? state.syncMessage ?? "Synchronizing receiver state…" :
+      receivers.map(r => `${displayValue(r?.protocol)}: ${displayValue(r?.state)}`).join("  ·  ") || "Receiver state synchronized.";
     const presentation=object(snapshot?.presentation),audio=object(snapshot?.audioPolicy),air=object(snapshot?.airplay);
     const choices = unified.targets();
     this.root.querySelector(".receiver-overview")!.innerHTML=[
@@ -229,6 +431,19 @@ export class ControlConsole {
       ["Audio",audio?.masterMuted===true?"Master muted":`${displayValue(audio?.mixMode)} · ${displayValue(audio?.controlMode)}`]
     ].map(([title,value])=>`<div><span>${escape(title)}</span><strong>${fresh?escape(value):"—"}</strong></div>`).join("");
     const supported=Array.isArray(caps?.methods)?caps.methods:[];
+    const managed=this.supportsReceiverSettings(), settings=object(snapshot?.presentationSettings);
+    const storeVersion=settings?.storeRevision ?? "0";
+    const canPersist=object(caps?.presentationSettings)?.supportsPersistence===true;
+    if(fresh && managed && this.receiverSettingsRead===undefined && this.receiverSettingsVersion!==storeVersion){
+      this.receiverSettings=undefined;
+      this.receiverSettingsVersion=storeVersion;
+      this.receiverSettingsError="";
+      this.receiverSettingsRead=state.send("cast.getReceiverSettings",{});
+      if(this.receiverSettingsRead===undefined)
+        this.receiverSettingsError="Unable to request saved receiver settings. Use Refresh state to retry.";
+    }
+    const receiverSettings=managed && this.receiverSettingsVersion===storeVersion?this.receiverSettings:undefined;
+    const canWriteReceiverSettings=!locked && receiverSettings?.supportsPersistence===true;
     if(fresh&&touchbackMethod(caps,"cast.getTouchbackMaster")&&!this.master&&!this.masterQuery&&!this.masterFailed){
       this.masterQuery=-1;
       this.masterQuery=state.send(this.inputMethod("cast.getTouchbackMaster"),{});
@@ -248,11 +463,30 @@ export class ControlConsole {
     this.root.querySelector(".global-confirm")!.innerHTML=this.confirmStop==="@all"?`Ends current sharing, waiting-for-password and waiting-for-share connections. <button data-cancel-stop>Cancel</button>`:"";
     this.root.querySelector(".airplay-state")!.textContent=!fresh?"Synchronizing…":!air?"AirPlay details are not advertised.":`${air.enabled?"Enabled":"Disabled"} · Discovery: ${displayValue(air.publishState)} · Current name: ${displayValue(air.displayName)}`;
     const nameInput=this.root.querySelector<HTMLInputElement>("[data-airplay-name]")!;
-    if(!this.nameDirty&&document.activeElement!==nameInput)nameInput.value=typeof air?.displayName==="string"?air.displayName:"";
-    if(air?.displayName===nameInput.value)this.nameDirty=false;
-    nameInput.disabled=locked||air?.enabled!==true||!supported.includes("cast.setAirPlayName");
-    this.root.querySelector<HTMLButtonElement>("[data-airplay-rename]")!.disabled=nameInput.disabled;
-    this.root.querySelector(".password-policy")!.textContent=air?`Random password: ${air.randomPasswordEnabled?"On":"Off"} · Startup only. Current codes are queried separately below.`:"";
+    const saved=object(receiverSettings?.persistedOverrides);
+    const saveAirPlay=receiverSettings?.supportsPersistence===true && supported.includes("cast.setReceiverSettings");
+    const name=saveAirPlay?saved?.airplayName:air?.displayName;
+    if(!this.nameDirty && (saveAirPlay || document.activeElement!==nameInput))
+      nameInput.value=typeof name==="string"?name:"";
+    if(name===nameInput.value)this.nameDirty=false;
+    nameInput.placeholder=saveAirPlay?"Automatic (nearcast-xxxx)":"";
+    const canRenameNow=air?.enabled===true && supported.includes("cast.setAirPlayName") && (!managed || !!receiverSettings);
+    nameInput.disabled=locked || !(saveAirPlay || canRenameNow);
+    const rename=this.root.querySelector<HTMLButtonElement>("[data-airplay-rename]")!;
+    rename.disabled=nameInput.disabled;
+    rename.dataset.airplayPersistName=String(saveAirPlay);
+    rename.textContent=saveAirPlay?"Save name":managed?"Rename for this run":"Rename";
+    this.root.querySelector<HTMLElement>(".airplay-password-edit")!.hidden=!managed;
+    const passwordPolicy=this.root.querySelector<HTMLSelectElement>("[data-airplay-password-policy]")!;
+    const savedPassword=receiverSettings ? saved?.airplayRandomPassword===true : undefined;
+    if(!this.passwordDirty && savedPassword!==undefined)passwordPolicy.value=String(savedPassword);
+    if(passwordPolicy.value===String(savedPassword))this.passwordDirty=false;
+    passwordPolicy.disabled=locked || !saveAirPlay;
+    this.root.querySelector<HTMLButtonElement>("[data-airplay-save-password]")!.disabled=passwordPolicy.disabled;
+    const currentPassword=air?.randomPasswordEnabled;
+    this.root.querySelector(".password-policy")!.textContent=managed
+      ? `Random password · Current: ${displayValue(currentPassword)} · Saved: ${displayValue(savedPassword)} · Next launch`
+      : air?`Random password: ${displayValue(currentPassword)} · Startup only`:"";
     const attempts=Array.isArray(air?.attempts)?air.attempts.map(object).filter(Boolean):[];
     this.root.querySelector(".authentication-events")!.innerHTML=attempts.length?attempts.slice(-8).reverse().map(a=>`<li><strong>${escape(displayValue(a?.state))}</strong><span>Attempt ${escape(a?.attemptId)} · Challenge ${escape(a?.challengeId)} · ${escape(a?.reason??"")}</span></li>`).join(""):"<li>No authentication activity.</li>";
     const backendState=object(backend.snapshot?.state),cloud=object(backendState?.cloud),local=object(backendState?.local),localSignal=object(local?.signaling);
@@ -263,29 +497,46 @@ export class ControlConsole {
     }catch{/* No endpoint means no guessed sender address. */}
     this.root.querySelector(".backend-state")!.innerHTML=!backend.supported?"Backend details unavailable.":backend.stale?"Synchronizing backend state…":
       `<p>New joins: <strong>${escape(displayValue(backendState?.selectedBackend))}</strong></p><div class="backend-nodes"><div>Cloud<strong>${escape(displayValue(cloud?.state))}</strong><span>${escape(displayValue(cloud?.connectedPeerCount))} connected peers</span></div><div>Local<strong>${escape(displayValue(local?.serviceState))}</strong><span>${escape(displayValue(localSignal?.connectedPeerCount))} connected peers</span></div></div>${localLink}<p class="source-note">Existing cloud and local sessions may coexist.</p>`;
-    const settings = object(snapshot?.presentationSettings);
     for (const definition of settingDefinitions) {
       const row = this.root.querySelector<HTMLElement>(`[data-field="${definition.key}"]`)!, facts = settingFacts(snapshot, caps, definition.key);
       const value = this.drafts.get(definition.key) ?? facts.configured;
+      const disabled=locked || !facts.supported || facts.locked || (managed && definition.restart===true && !canPersist);
       row.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input,select").forEach(input => {
-        input.disabled = locked || !facts.supported || facts.locked;
+        input.disabled = disabled;
+        if (definition.kind === "dimension" && input instanceof HTMLInputElement)
+          input.max = String(canvasDimensionLimit(definition.key, caps));
         if (document.activeElement === input || value === undefined) return;
         if (input instanceof HTMLInputElement && input.type === "checkbox") input.checked = Array.isArray(value) && value.includes(input.value);
         else input.value = definition.kind === "capacity" ? String(value) : JSON.stringify(value);
       });
-      row.querySelector<HTMLButtonElement>("[data-apply]")!.disabled = locked || !facts.supported || facts.locked;
+      const apply=row.querySelector<HTMLButtonElement>("[data-apply]")!;
+      apply.disabled=disabled;
+      if(definition.restart)apply.textContent=managed?"Save for next launch":"Preview command";
       if(definition.key==="layoutMode")row.querySelector<HTMLOptionElement>('option[value=\'"presentation"\']')!.disabled=unified.targets().length===0;
       row.querySelector(".setting-values")!.textContent = `Configured: ${displayValue(facts.configured)}  ·  Applied: ${displayValue(facts.applied)}  ·  Saved: ${displayValue(facts.saved)}${definition.restart ? `  ·  Startup: ${displayValue(facts.startup)}` : ""}`;
       const draft = this.drafts.has(definition.key) && JSON.stringify(value) !== JSON.stringify(facts.configured);
       row.querySelector(".setting-flags")!.textContent = [!facts.supported ? "Not supported" : "", facts.locked ? "Locked by receiver" : "", facts.pendingRestart ? "Restart pending" : "", facts.unsaved ? "Not saved" : "", facts.unapplied ? "Not applied" : "", draft ? "Edited, not sent" : ""].filter(Boolean).join(" · ");
     }
     const persist = this.root.querySelector<HTMLInputElement>("[data-console-persist]")!;
-    persist.disabled = locked || object(caps?.presentationSettings)?.supportsPersistence !== true;
-    if (object(caps?.presentationSettings)?.supportsPersistence !== true) persist.checked = false;
-    this.root.querySelector(".settings-help")!.textContent = object(caps?.presentationSettings)?.supportsPersistence === true
-      ? "Apply one field at a time. Saving is explicit. Startup changes never restart the receiver."
-      : "This receiver does not save settings. Changes last for this run. Configure startup values in Launcher; startup-only requests are not saved for the next launch.";
-    this.root.querySelector(".storage-status")!.textContent = `Storage: ${object(caps?.presentationSettings)?.supportsPersistence === true ? displayValue(settings?.storageState) : "Launcher managed (runtime only)"}  ·  Revision: ${displayValue(settings?.storeRevision)}${Array.isArray(settings?.applicationIssues) && settings.applicationIssues.length ? `  ·  Issues: ${displayValue(settings.applicationIssues)}` : ""}`;
+    persist.disabled=locked || !canPersist;
+    if(!canPersist)persist.checked=false;
+    this.root.querySelector(".settings-help")!.textContent=managed
+      ? canPersist?"Save startup fields for the next launch. Use Save each change to keep live edits."
+        :"Saved settings are read-only on this connection. Use local control with a writable settings store."
+      : "Use the startup command preview for capacity and receiver protocols.";
+    if(managed)this.root.querySelector<HTMLElement>(".startup-command")!.hidden=true;
+    const storage=receiverSettings?.storageState ?? settings?.storageState;
+    const revision=receiverSettings?.storeRevision ?? settings?.storeRevision;
+    this.root.querySelector(".storage-status")!.textContent=
+      `Storage: ${displayValue(storage)} · Revision: ${displayValue(revision)}`+
+      (managed && receiverSettings ? ` · Backup: ${receiverSettings.backupAvailable===true?"available":"unavailable"}` : "")+
+      (receiverSettings?.recoveredFromBackup===true ? " · Loaded from backup" : "")+
+      (this.receiverSettingsError ? ` · ${this.receiverSettingsError}` : "")+
+      (Array.isArray(settings?.applicationIssues) && settings.applicationIssues.length ? ` · Issues: ${displayValue(settings.applicationIssues)}` : "");
+    const restore=this.root.querySelector<HTMLElement>(".receiver-restore-actions")!;
+    restore.hidden=!managed || !supported.includes("cast.restoreReceiverSettings");
+    for(const button of restore.querySelectorAll<HTMLButtonElement>("[data-rx-restore]"))
+      button.disabled=!canWriteReceiverSettings || (button.dataset.rxRestore==="backup" && receiverSettings?.backupAvailable!==true);
     const meeting = object(object(snapshot?.presentation)?.meeting);
     const primary = object(meeting?.primary);
     const main = choices.find(choice => { const session = object(choice.target.session); return primary && session?.id === primary.id && session?.generation === primary.generation; });
@@ -340,8 +591,11 @@ export class ControlConsole {
       const protocol=source?.protocol==="hid"?"NearHub Cast":displayValue(source?.protocol);
       return `<article class="source-card"><strong>${escape(protocol)} <span class="source-slot">Slot ${Number(choice.target.slotId)+1}</span></strong><span>${isPrimary ? (meeting?.view === "focus" ? "Focus view" : "Primary sharing") : "Connected source"} · ${escape(displayValue(source?.receiverState))}</span><span class="source-audio">Audio: ${audioOn?"selected":"off"} · ${audio?.masterMuted===true?"master muted":playing?"output ready":displayValue(source?.audioReadiness)}</span><details><summary>Session identity</summary><code>${escape(choice.label)}</code></details><div>${button(isPrimary ? "grid" : "focus", isPrimary ? "Grid layout" : "Make primary", "cast.setPresentationFocus")}${isPrimary && object(caps?.meetingPresentation)?.supportsFocusView === true ? button(meeting?.view === "focus" ? "sidebar" : "expand", meeting?.view === "focus" ? "Show sidebar" : "Focus view", "cast.setPresentationFocus") : ""}${button("audio", audioOn ? "Mute source" : "Enable audio", "cast.setSessionAudioEnabled", `data-enabled="${!audioOn}"`)}${button("stop", this.confirmStop === choice.key ? "Confirm stop" : "Stop…", "cast.stopPresentation")}${this.confirmStop === choice.key ? '<button data-cancel-stop>Cancel</button>' : ""}</div></article>`;
     }).join("") : `<div class="console-empty">${fresh ? "Waiting for a sharing source. The receiver stays ready in the background." : "Source state is not fresh yet."}</div>`;
+    this.root.querySelector<HTMLElement>(".source-workspace .source-note")!.hidden = choices.length === 0;
     const details = object(operation?.settingsResult), previousRuntime = caps && unified.lastCommand && unified.lastCommand.runtimeInstanceId !== caps.runtimeInstanceId;
     const result = previousRuntime && (!operation || operation.state === "queued") ? "Original result belongs to a previous receiver runtime and is unknown. No write was replayed." : operation ? [displayValue(operation.state), details ? settingDefinitions.find(d => d.key === details.field)?.label : "", details ? `Save: ${displayValue(details.persistenceStatus)} · Apply: ${displayValue(details.applicationStatus)}` : ""].filter(Boolean).join(" · ") : this.busyCommand ? this.polling > 8 ? "Outcome is unknown. Query the original result; no write was replayed." : "Waiting for the original command result…" : "No command sent.";
-    this.root.querySelector(".console-operation")!.innerHTML = `${escape(this.legacyMessage||result)}${unified.lastCommand&&!this.legacyMessage ? `<button class="secondary-action" data-query ${connected ? "" : "disabled"}>Query original result</button>` : ""}${this.busyCommand && (this.polling > 8 || !connected) ? '<button class="secondary-action" data-dismiss-command>Dismiss pending result</button>' : ""}`;
+    const operationBar = this.root.querySelector<HTMLElement>(".console-operation")!;
+    operationBar.hidden = !(this.legacyMessage || unified.lastCommand || operation || this.busyCommand);
+    operationBar.innerHTML = `${escape(this.legacyMessage||result)}${unified.lastCommand&&!this.legacyMessage ? `<button class="secondary-action" data-query ${connected ? "" : "disabled"}>Query original result</button>` : ""}${this.busyCommand && (this.polling > 8 || !connected) ? '<button class="secondary-action" data-dismiss-command>Dismiss pending result</button>' : ""}`;
   }
 }

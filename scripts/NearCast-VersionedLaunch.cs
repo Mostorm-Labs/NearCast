@@ -14,6 +14,7 @@ namespace NearCast.Tools
         public string Root;
         public string Version;
         public bool Declared;
+        public bool ReceiverOwnsSettings;
     }
 
     // Selects files, not receiver policy. Never probes an old EXE with a new switch.
@@ -72,7 +73,7 @@ namespace NearCast.Tools
             version = NormalizeVersion(version);
             if (File.Exists(Path.Combine(installRoot, "nearcast-launch-package.json"))) {
                 ValidateReceipt(installRoot, version, executable);
-                return new LaunchBundle { Root = installRoot, Version = version, Declared = true };
+                return DescribeBundle(installRoot, version, true);
             }
             string versionRoot = Path.Combine(cacheRoot, version);
             if (Directory.Exists(versionRoot)) {
@@ -86,7 +87,7 @@ namespace NearCast.Tools
                     ValidateCachedFiles(cached[0], saved);
                     string root = FindRunner(cached[0]); bool declared = File.Exists(Path.Combine(root, "nearcast-launch-contract.json"));
                     if (declared) ValidateReceipt(root, version, null);
-                    return new LaunchBundle { Root = root, Version = version, Declared = declared };
+                    return DescribeBundle(root, version, declared);
                 }
                 if (cached.Count > 1) throw new InvalidOperationException("同一版本存在不同脚本包，请先确认目标包。");
             }
@@ -104,7 +105,7 @@ namespace NearCast.Tools
                 ValidateCachedFiles(destination, saved);
                 bool declared = File.Exists(Path.Combine(cachedRoot, "nearcast-launch-contract.json"));
                 if (declared) ValidateReceipt(cachedRoot, version, null);
-                return new LaunchBundle { Root = cachedRoot, Version = version, Declared = declared };
+                return DescribeBundle(cachedRoot, version, declared);
             }
             string staging = destination + ".stage-" + Guid.NewGuid().ToString("N");
             Directory.CreateDirectory(staging);
@@ -127,11 +128,18 @@ namespace NearCast.Tools
                 }
                 File.WriteAllText(Path.Combine(staging, ".verified-bundle.json"), new JavaScriptSerializer().Serialize(new { version = version, zipSha256 = digest, files = hashes }), new UTF8Encoding(false));
                 Directory.Move(staging, destination);
-                return new LaunchBundle { Root = Path.Combine(destination, root.Substring(staging.Length).TrimStart('\\', '/')), Version = version, Declared = declared };
+                return DescribeBundle(Path.Combine(destination, root.Substring(staging.Length).TrimStart('\\', '/')), version, declared);
             } finally {
                 // Only our fresh, fixed-suffix staging directory can be removed here.
                 if (Directory.Exists(staging) && Path.GetFullPath(staging).StartsWith(Path.GetFullPath(cacheRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) Directory.Delete(staging, true);
             }
+        }
+        private static LaunchBundle DescribeBundle(string root, string version, bool declared)
+        {
+            object owner;
+            bool managed = declared && Json(Path.Combine(root, "nearcast-launch-package.json")).TryGetValue("settingsOwner", out owner) &&
+                String.Equals(Convert.ToString(owner), "receiver", StringComparison.Ordinal);
+            return new LaunchBundle { Root = root, Version = version, Declared = declared, ReceiverOwnsSettings = managed };
         }
         private static void ValidateCachedFiles(string directory, Dictionary<string, object> marker)
         {

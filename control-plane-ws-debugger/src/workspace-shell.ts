@@ -1,4 +1,4 @@
-type ShellIcon = 'appWindow' | 'plug' | 'unplug' | 'send' | 'refresh' | 'eye' | 'copy' | 'erase' | 'terminal';
+type ShellIcon = 'appWindow' | 'plug' | 'unplug' | 'send' | 'refresh' | 'eye' | 'copy' | 'erase' | 'terminal' | 'list' | 'activity';
 
 /** Layout only; transport, identities and command ownership stay in main/state. */
 export function workspaceMarkup(options: {
@@ -30,12 +30,13 @@ export function workspaceMarkup(options: {
     </section>
     <section id="protocolWorkspace" class="workspace protocol-workspace" data-workspace-panel="protocol" role="tabpanel" aria-labelledby="protocolTab" tabindex="0" hidden>
       <div class="protocol-grid">
-        <aside class="panel template-panel"><div class="panel-header"><h2>Templates</h2><span class="subtle">Prepare only</span></div>
+        <aside class="panel template-panel" aria-labelledby="templatesHeading">
+          <div class="panel-header"><h2 id="templatesHeading">${icon('list')}Templates</h2><span class="subtle">Prepare only</span></div>
           <label class="search-field"><span class="sr-only">Search templates</span><input id="templateSearch" type="search" placeholder="Method or keyword…" /></label>
           <div class="template-groups" id="templateGroups"></div>
         </aside>
-        <section class="panel composer-panel">
-          <div class="panel-header"><h2>Compose request</h2><button class="text-action" id="newRequestButton">New</button></div>
+        <section class="panel composer-panel" aria-labelledby="composerHeading">
+          <div class="panel-header"><h2 id="composerHeading">${icon('terminal')}Compose request</h2><button class="text-action" id="newRequestButton">New</button></div>
           <nav class="editor-tabs" role="tablist" aria-label="Request format"><button id="requestEditorTab" data-editor="request" role="tab" aria-controls="requestEditor" aria-selected="true" tabindex="0">Method + Params</button><button id="rawEditorTab" data-editor="raw" role="tab" aria-controls="rawEditor" aria-selected="false" tabindex="-1">Raw AXTP</button></nav>
           <section id="requestEditor" class="editor-pane" data-editor-panel="request" role="tabpanel" aria-labelledby="requestEditorTab">
             <p id="editorHint" class="editor-hint">Enter any method and JSON object. Templates fill the editor; nothing is sent until Send.</p>
@@ -63,13 +64,13 @@ export function workspaceMarkup(options: {
           <p id="editorFeedback" class="editor-feedback" role="status" aria-live="polite"></p>
           <section id="credentialQueryResult" class="credential-query-result" hidden aria-label="Sensitive pairing code result"><strong id="credentialQueryTitle">Current pairing code</strong><p>Shown here because you requested secret material. Traffic, copy and export logs remain redacted. Values refresh on code changes.</p><pre id="credentialQueryJson" tabindex="0"></pre></section>
         </section>
-        <section class="panel traffic-panel">
-          <div class="panel-header"><h2>Traffic</h2><div class="toolbar"><button class="icon-button" id="copyLogsButton" title="Copy filtered messages" aria-label="Copy filtered messages">${icon('copy')}</button><button class="icon-button" id="clearLogsButton" title="Clear local traffic" aria-label="Clear local traffic">${icon('erase')}</button></div></div>
+        <section class="panel traffic-panel" aria-labelledby="trafficHeading">
+          <div class="panel-header"><h2 id="trafficHeading">${icon('activity')}Traffic</h2><div class="toolbar"><button class="icon-button" id="copyLogsButton" title="Copy filtered messages" aria-label="Copy filtered messages">${icon('copy')}</button><button class="icon-button" id="clearLogsButton" title="Clear local traffic" aria-label="Clear local traffic">${icon('erase')}</button></div></div>
           <div class="metrics"><span>Requests <strong id="requestMetric">0</strong></span><span>Events <strong id="eventMetric">0</strong></span><span>Failures <strong id="failureMetric">0</strong></span></div>
           <div class="filter-row" role="tablist" aria-label="Log filters">${filters}</div>
           <div class="traffic-options"><label class="search-field"><span class="sr-only">Search traffic</span><input id="logSearch" type="search" placeholder="Method, event, request ID…" /></label><label class="follow-field"><input id="followLatestInput" type="checkbox" checked /> Follow latest</label></div>
           <div class="log-list" id="logList" aria-label="Traffic messages"></div>
-          <section class="inspector-panel">
+          <section class="inspector-panel" aria-label="Traffic inspector">
             <div class="inspector-header"><nav class="inspector-tabs" aria-label="Inspect"><button data-inspector="payload" aria-pressed="true">Selected message</button><button data-inspector="state" aria-pressed="false">Receiver state</button></nav><button class="icon-button" id="copySelectedButton" title="Copy selected payload" aria-label="Copy selected payload" disabled>${icon('copy')}</button></div>
             <div class="selected-view" id="selectedView" data-inspector-panel="payload"><div class="empty-state">Select a message to inspect its complete JSON.</div></div>
             <div class="state-view" data-inspector-panel="state" hidden><pre id="unifiedStateView">No snapshot.</pre></div>
@@ -79,6 +80,30 @@ export function workspaceMarkup(options: {
       </div>
     </section>
   </section></main>`;
+}
+
+export function wireTabNavigation(
+  root: ParentNode,
+  selector: string,
+  key: string,
+  activate: (value: string) => void,
+  vertical = false,
+): void {
+  const buttons = [...root.querySelectorAll<HTMLButtonElement>(selector)];
+  buttons.forEach((button, index) => {
+    button.addEventListener("click", () => activate(button.dataset[key]!));
+    button.addEventListener("keydown", event => {
+      let next: number;
+      if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = buttons.length - 1;
+      else if (event.key === "ArrowRight" || (vertical && event.key === "ArrowDown")) next = (index + 1) % buttons.length;
+      else if (event.key === "ArrowLeft" || (vertical && event.key === "ArrowUp")) next = (index + buttons.length - 1) % buttons.length;
+      else return;
+      event.preventDefault();
+      activate(buttons[next].dataset[key]!);
+      buttons[next].focus();
+    });
+  });
 }
 
 /** Accessible tab navigation without rebuilding any editor or connection state. */

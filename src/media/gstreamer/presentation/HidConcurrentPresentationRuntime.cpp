@@ -239,7 +239,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             height == options.presentationSurfaceHeight) {
             return true;
         }
-        if (width > 16384 || height > 16384) return false;
+        if (!nearcast::presentation::IsCanvasSizeSupported(width, height)) return false;
         const auto rebuilt = video->ReconfigureCanvas(width, height).get();
         if (!rebuilt.rebuilt || !ApplyReattachmentsLocked(EncodedMediaKind::Video, rebuilt)) {
             return false;
@@ -921,8 +921,11 @@ bool HidConcurrentPresentationRuntime::Start(
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     if ((!options.enableVideo && !options.enableAudio) ||
         options.presentationCapacity < 1 || options.presentationCapacity > 16 ||
-        options.presentationSurfaceWidth == 0 || options.presentationSurfaceHeight == 0 ||
-        options.canvasBaseWidth == 0 || options.canvasBaseHeight == 0 || options.canvasMaxWidth < options.canvasBaseWidth || options.canvasMaxHeight < options.canvasBaseHeight || options.canvasMaxWidth > 16384 || options.canvasMaxHeight > 16384 ||
+        !nearcast::presentation::IsCanvasSizeSupported(options.presentationSurfaceWidth, options.presentationSurfaceHeight) ||
+        !nearcast::presentation::IsCanvasSizeSupported(options.canvasMaxWidth, options.canvasMaxHeight) ||
+        options.presentationSurfaceWidth > options.canvasMaxWidth || options.presentationSurfaceHeight > options.canvasMaxHeight ||
+        options.canvasBaseWidth == 0 || options.canvasBaseHeight == 0 ||
+        options.canvasMaxWidth < options.canvasBaseWidth || options.canvasMaxHeight < options.canvasBaseHeight ||
         !nearcast::presentation::CreateLayoutStrategy(options.layoutMode) ||
         !nearcast::presentation::ParseAudioControlMode(nearcast::presentation::AudioControlModeName(options.audioControlMode)) ||
         !nearcast::presentation::ParseAudioMixMode(nearcast::presentation::AudioMixModeName(options.audioMixMode))) {
@@ -1556,7 +1559,8 @@ bool HidConcurrentPresentationRuntime::SetCanvasMode(PresentationCanvasMode mode
 bool HidConcurrentPresentationRuntime::SetCanvasDimension(const std::string& field, std::uint32_t value)
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
-    if (!runtime_->started || runtime_->clockRecoveryFrozen || value == 0 || value > 16384) return false;
+    if (!runtime_->started || runtime_->clockRecoveryFrozen || value == 0 ||
+        value > nearcast::presentation::CanvasDimensionLimit(field)) return false;
     auto options = runtime_->options;
     if (field == "baseWidth") options.canvasBaseWidth = value;
     else if (field == "baseHeight") options.canvasBaseHeight = value;

@@ -1,10 +1,7 @@
 # Meeting Presentation implementation
 
-> 2026-10-24 启动配置更新：正式 Unified 接收端不再读取或保存投屏配置。
-> 启动值仅来自参数与 EXE 默认值，Launcher 负责记忆。实时控制保持可用，
-> capability `supportsPersistence=false`，`persist=true` 明确拒绝。下文的保存流程
-> 属于历史设计／通用存储合同验证，不能当作当前产品能力；见
-> [当前启动合同](../../scripts/STARTUP_CONTRACT.md)。
+> 当前 Unified RX 的存储路径、启动优先级和运行时保存规则见
+> [RX 设备配置合同](../contracts/RX_RECEIVER_SETTINGS.md)。
 
 
 Accepted input: [meeting analysis r5](MEETING_PRESENTATION_MODE_ANALYSIS.md), user approval on 2026-10-21. This is local engineering work, not a release or physical source qualification.

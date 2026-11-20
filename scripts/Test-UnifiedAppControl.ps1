@@ -1,5 +1,5 @@
 param([Parameter(Mandatory=$true)][string]$Executable,[Parameter(Mandatory=$true)][string]$EvidenceDirectory,
-  [switch]$LegacyPresentationAliases,[switch]$ExplicitStartupOverrides,[switch]$UsePackagedRunner)
+  [switch]$LegacyPresentationAliases,[switch]$ExplicitStartupOverrides,[switch]$UsePackagedRunner,[switch]$SkipWindowRaise)
 $ErrorActionPreference='Stop'
 $Executable=[System.IO.Path]::GetFullPath($Executable).Replace([char]'/',[char]'\')
 Add-Type -TypeDefinition @"
@@ -25,10 +25,13 @@ $listener=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback
 $start=[System.Diagnostics.ProcessStartInfo]::new($Executable)
 $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.WindowStyle=[System.Diagnostics.ProcessWindowStyle]::Normal
 $start.WorkingDirectory=$directory
+$settingsFile=Join-Path $directory 'receiver-settings.json'
+$start.Environment['NEARCAST_RX_SETTINGS_FILE']=$settingsFile
 $prefix=if($LegacyPresentationAliases){'--presentation-'}else{'--'}
 foreach($argument in @(($prefix+'profile'),'unified',($prefix+'protocols'),'none',($prefix+'settings-file'),(Join-Path $directory 'settings.json'),'--control-port',[string]$port)){$start.ArgumentList.Add($argument)}
 if($ExplicitStartupOverrides){
-  foreach($argument in @(($prefix+'capacity'),'2',($prefix+'layout'),'fixed',($prefix+'audio-control'),'automatic',($prefix+'audio-mix'),'mix')){$start.ArgumentList.Add($argument)}
+  foreach($argument in @(($prefix+'capacity'),'2',($prefix+'layout'),'fixed',($prefix+'audio-control'),'automatic',($prefix+'audio-mix'),'mix',
+      '--airplay-name','Settings test room','--airplay-password')){$start.ArgumentList.Add($argument)}
 }
 $start.Environment['GST_REGISTRY_1_0']=Join-Path $directory 'registry.bin'
 $start.Environment['GST_REGISTRY']=Join-Path $directory 'registry.bin'
@@ -81,7 +84,7 @@ try {
   $socket=[System.Net.WebSockets.ClientWebSocket]::new();$socket.ConnectAsync([uri]"ws://127.0.0.1:$port/",[System.Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
   $hello=Receive-Json;if($hello.op -ne 0 -or $hello.d.axtpVersion -notlike '*-dev.*'){throw 'Unexpected local source version'}
   Send-Json @{sid='';op=2;d=@{randomSeed=927381;eventMasks='cast.*'}};$identified=Receive-Json;$script:sid=$identified.sid
-  $caps=Call 'cast.getControlCapabilities' @{};if($caps.presentationSettings.fields.Count -ne 13 -or $caps.presentationSettings.fields -notcontains 'presentationAutoEnter'){throw 'Incomplete formal App P1 capability'}
+  $caps=Call 'cast.getControlCapabilities' @{};if($caps.presentationSettings.fields.Count -ne 18 -or $caps.presentationSettings.fields -notcontains 'presentationAutoEnter'){throw 'Incomplete formal App P1 capability'}
   $initial=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
   $expected=if($ExplicitStartupOverrides){@{capacity=2;layoutMode='presentation';presentationAutoEnter=$true;contentAdaptation='fixed';audioControlMode='automatic';audioMixMode='mix'}}else{@{capacity=1;layoutMode='presentation';presentationAutoEnter=$true;contentAdaptation='auto-fit';audioControlMode='manual';audioMixMode='exclusive'}}
   foreach($field in $expected.Keys){if($initial.presentationSettings.configured[$field] -ne $expected[$field] -or $initial.presentationSettings.applied[$field] -ne $expected[$field]){throw "Unified startup setting mismatch: $field"}}
@@ -93,11 +96,20 @@ try {
   if($backend.backendContext.runtimeInstanceId -ne $caps.runtimeInstanceId -or ($backend|ConvertTo-Json -Depth 20 -Compress) -ne ($joint.webcastBackend|ConvertTo-Json -Depth 20 -Compress)){throw 'Backend snapshot barriers differ'}
   $report.webcastBackend=$backend
   $report.initialSnapshot=$initial
-  if($caps.presentationSettings.supportsPersistence -or $initial.presentationSettings.storageState -ne 'unavailable' -or $initial.presentationSettings.ContainsKey('persistedValues')){throw 'Shipping App must not advertise receiver-side persisted state'}
+  if(!$caps.presentationSettings.supportsPersistence -or $initial.presentationSettings.storageState -ne 'saved' -or !$initial.presentationSettings.ContainsKey('persistedValues')){throw 'Shipping App did not save the explicit protocol selection'}
+  if($ExplicitStartupOverrides){
+    $receiver=Call 'cast.getReceiverSettings' @{}
+    if($receiver.persistedOverrides.capacity -ne 2 -or $receiver.persistedOverrides.airplayName -ne 'Settings test room' -or
+        !$receiver.persistedOverrides.airplayRandomPassword -or $receiver.persistedOverrides.ContainsKey('audioMixMode')){
+      throw 'Explicit startup options were not persisted independently from temporary overrides'
+    }
+  }
   if($initial.window.visible){throw 'Unified startup unexpectedly showed the window'}
-  $raised=Call 'cast.setWindowState' @{alwaysOnTop=$true}
-  if(!$raised.visible -or $raised.alwaysOnTop){throw 'Formal App must show hidden UI with one-time front placement'}
-  $report.windowRaise=$raised
+  if(!$SkipWindowRaise){
+    $raised=Call 'cast.setWindowState' @{alwaysOnTop=$true}
+    if(!$raised.visible -or $raised.alwaysOnTop){throw 'Formal App must show hidden UI with one-time front placement'}
+    $report.windowRaise=$raised
+  }
   if((Call 'cast.getControlCapabilities' @{}).runtimeInstanceId -ne $caps.runtimeInstanceId){throw 'Window raise restarted the runtime'}
   $audio=@($process.Modules|Where-Object ModuleName -eq 'gstaudio-1.0-0.dll');if($audio.Count -ne 1){throw 'Audio module identity unavailable'}
   $report.audioLibrary=$audio[0].FileName;$report.audioSha256=(Get-FileHash -LiteralPath $audio[0].FileName -Algorithm SHA256).Hash
@@ -106,7 +118,7 @@ try {
   $layout=if($ExplicitStartupOverrides){'auto-fit'}else{'fixed'}
   $audio=if($ExplicitStartupOverrides){'manual'}else{'automatic'}
   $mix=if($ExplicitStartupOverrides){'exclusive'}else{'mix'}
-  foreach($change in @(@{field='contentAdaptation';value=$layout;persist=$false},@{field='audioControlMode';value=$audio;persist=$false},@{field='audioMixMode';value=$mix;persist=$false},@{field='capacity';value=4;persist=$false},@{field='enabledProtocols';value=@();persist=$false},@{field='profileHint';value='legacy';persist=$false},@{field='layoutMode';value='grid';persist=$false},@{field='presentationAutoEnter';value=$true;persist=$false},@{field='presentationMode';value='automatic';persist=$false},@{field='presentationSidebar';value='left';persist=$false},@{field='presentationAudioFollow';value=$false;persist=$false},@{field='presentationFocusOnDoubleClick';value=$false;persist=$false},@{field='presentationGridOnDoubleClick';value=$true;persist=$false})){
+  foreach($change in @(@{field='contentAdaptation';value=$layout;persist=$false},@{field='audioControlMode';value=$audio;persist=$false},@{field='audioMixMode';value=$mix;persist=$false},@{field='capacity';value=4;persist=$false},@{field='enabledProtocols';value=@();persist=$false},@{field='layoutMode';value='grid';persist=$false},@{field='presentationAutoEnter';value=$true;persist=$false},@{field='presentationMode';value='automatic';persist=$false},@{field='presentationSidebar';value='left';persist=$false},@{field='presentationAudioFollow';value=$false;persist=$false},@{field='presentationFocusOnDoubleClick';value=$false;persist=$false},@{field='presentationGridOnDoubleClick';value=$true;persist=$true})){
     $snapshot=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
     if($snapshot.sessions.Count -ne 0){throw 'Isolated App unexpectedly has media sessions'}
     $command=[guid]::NewGuid().ToString();$params=@{controlVersion=1;runtimeInstanceId=$caps.runtimeInstanceId;clientInstanceId=$client;commandId=$command;expectedSettingsRevision=$snapshot.presentationSettings.settingsRevision;persist=$change.persist;patch=@{}}
@@ -116,11 +128,12 @@ try {
     if($operation.state -ne 'applied'){throw "Formal App setting failed: $($change.field) / $($operation.outcomeReason)"}
     $report.tests+=@{field=$change.field;result=$operation.settingsResult}
   }
-  $beforeSave=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
-  $rejected=Call 'cast.setPresentationSettings' @{controlVersion=1;runtimeInstanceId=$caps.runtimeInstanceId;clientInstanceId=$client;commandId=[guid]::NewGuid().ToString();expectedSettingsRevision=$beforeSave.presentationSettings.settingsRevision;persist=$true;patch=@{contentAdaptation='auto-fit'}} $true
-  $report.persistenceRejected=$rejected.status
-  $afterSave=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')}
-  if($afterSave.presentationSettings.settingsRevision -ne $beforeSave.presentationSettings.settingsRevision){throw 'Rejected save mutated configured state'}
+  $saved=Call 'cast.getReceiverSettings' @{}
+  if(!$saved.persistedOverrides.presentationGridOnDoubleClick -or
+      $saved.persistedOverrides.ContainsKey('presentationSidebar') -or
+      $saved.persistedOverrides.ContainsKey('audioMixMode')){
+    throw 'A field-only WS save persisted unrelated temporary settings'
+  }
   $report.finalSnapshot=Call 'cast.getStatus' @{controlVersion=1;include=@('unifiedControl','presentationSettings')};$report.result='passed'
 } catch {$report.result='failed';$report.error=$_.Exception.Message;throw} finally {
   if($socket){$socket.Dispose()}
@@ -134,5 +147,11 @@ try {
   Write-Output "Formal App evidence: $directory"
 }
 if(!$report.exited -or $report.exitCode -ne 0){throw 'Isolated App did not exit normally'}
-if(Test-Path -LiteralPath (Join-Path $directory 'settings.json')){throw 'Shipping receiver unexpectedly wrote a settings file'}
-Write-Output 'Formal App twelve-field volatile AXTP settings and normal owned-process shutdown passed.'
+if(!(Test-Path -LiteralPath $settingsFile -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $directory 'settings.json'))){
+    throw 'RX did not keep its settings separate from the retired settings-file argument'
+}
+$disk=Get-Content -LiteralPath $settingsFile -Raw -Encoding UTF8|ConvertFrom-Json -AsHashtable
+if(!$disk.overrides.presentationGridOnDoubleClick -or $disk.overrides.ContainsKey('presentationSidebar')){
+    throw 'Durable preferences did not survive clean shutdown'
+}
+Write-Output 'Formal App saved CLI/WS settings and normal owned-process shutdown passed.'

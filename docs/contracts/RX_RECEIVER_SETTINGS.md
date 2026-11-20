@@ -1,0 +1,92 @@
+# NearCast RX 设备配置
+
+Unified RX 是接收端偏好的保存方。配置文件位于
+`%PROGRAMDATA%\NearCast\Settings\receiver-settings.json`，由同一台 Windows
+设备上的账户共用。MSI 安装器创建并授权此目录，正常升级和卸载保留目录及配置。
+应用二进制继续位于安装目录。AirPlay 临时密码、配对码、密钥、投屏会话、单路授权和
+触点状态均有各自的生命周期，配置文件只记录下表中已保存的偏好。
+
+| 配置项 | 无保存值的默认值 | 兼容启动参数 | WS 修改及生效 |
+| --- | --- | --- | --- |
+| 接收 - 容量 | 1 路 | `--capacity 1/2/4/9/16` | `cast.setPresentationSettings` 的 `capacity`，重启后生效 |
+| 接收 - 协议 | HID + AirPlay | `--protocols "hid,airplay,webcast"`，`none` 表示全部关闭 | `cast.setPresentationSettings` 的 `enabledProtocols`，重启后生效 |
+| AirPlay - 名称 | 每次启动生成 `nearcast-xxxx` | `--airplay-name "会议室"` | `cast.setReceiverSettings` 的 `airplayName`。AirPlay 已启动时请求重新发布名称。空字符串恢复自动名称 |
+| AirPlay - 随机密码开关 | 关闭 | `--airplay-password` | `cast.setReceiverSettings` 的 `airplayRandomPassword`，重启后生效 |
+| 呈现 - 布局、音频与画布 | 见启动合同与能力回报 | 仍接受已有呈现参数，本次运行覆盖 | `cast.setPresentationSettings`，按能力中声明的即时或重启生效 |
+| 画布 - 基准与上限 | 基准 1280×720，上限 1920×1080 | 读取 RX 的画布偏好 | `cast.setPresentationSettings` 写入 `baseWidth`、`baseHeight`、`maxWidth` 或 `maxHeight` |
+
+对每个字段依次使用本次显式参数、已保存值、内置默认值。上表前四项的有效启动
+参数在 RX 启动后作为一次写入保存，其他字段保持原值。未传参数时读取已保存偏好。
+新安装的 `Run-NearCast.bat -r` 为 HID + AirPlay、一路、未启用密码。
+推荐第一次使用 `Run-NearCast.bat -r --airplay-password` 启动受随机密码保护的
+AirPlay。后续只传 `-r` 即可复用已保存的密码开关。旧 Launcher 若显式提供参数，
+该参数继续生效并保存。旧 `--settings-file` 参数仅报告已退役。Legacy profile
+继续按其原有启动方式运行。Unified 的 `profileHint` 反映所选实现，不能通过配置切换。
+
+`--launch-check` 只读配置并预览解析结果。实际启动时，可从 Launcher 的结果文件
+查看生效值和 `settingsStorageState`。若本次参数已用于启动但未能落盘，通过
+`settingsPersistError` 和启动提示报告。
+
+## WS
+
+`cast.getControlCapabilities` 宣告可用方法。一般读取
+`cast.getStatus` 的 `presentationSettings` 了解呈现和接收配置。该快照包含
+`configured`、`applied`、`activeStartup`、`persistedValues` 及
+`pendingRestart`。用已有的 `cast.setPresentationSettings` 提交一项 patch，
+并用 `cast.getControlOperation` 查看最终保存与应用结果。需要跨进程保存时传
+`persist:true`。临时改动传 `persist:false`。RX 界面的偏好修改请求保存。
+
+手动构造请求时，以 `cast.getStatus` 的 `presentationSettings.settingsRevision`
+填入 `expectedSettingsRevision`。同一客户端实例内，每次新修改使用新的
+`commandId`。同一次操作的原样重试沿用原 ID 和参数，响应丢失时可用
+`cast.getControlOperation` 查原操作。改过 `patch`、`persist` 或期望版本后再
+使用旧 ID，会收到 `INVALID_ARGUMENT` / `COMMAND_ID_CONFLICT`。新 ID 携带过期
+配置版本时，操作会以 `SETTINGS_REVISION_CONFLICT` 拒绝。重新读配置后再提交。
+
+新方法使用同一个 AXTP WS 连接与 `op=7` 请求格式。它们由 NearCast
+提供，独立于 AXTP 公共注册表。按以下顺序操作。
+
+1. 调用 `cast.getReceiverSettings`，参数为 `{}`。回报包括 `runtimeInstanceId`、
+   `storeRevision`、`storageState`、`supportsPersistence`、备份状态以及
+   AirPlay 的 `configured`、`applied`、`publishState`。文件中实际保存的
+   字段位于 `persistedOverrides`。名称为空的配置表示自动生成，此时
+   `applied.airplayName` 仍包含本次名字。
+   磁盘的 `storeRevision` 用于 `expectedStoreRevision`，体现持久化配置的版本。
+   `expectedSettingsRevision` 使用呈现配置快照的版本，覆盖运行中的临时修改。
+2. 调用 `cast.setReceiverSettings` 并提供上一步的实例 ID 和十进制版本字符串。
+   一次提交一个 AirPlay 字段。名称限制为 63 个 UTF-8 字节，支持 Unicode。
+   下例关闭随机密码，并保持当前服务继续运行到下次启动。
+
+```json
+{
+  "runtimeInstanceId": "<getReceiverSettings 返回的实例 ID>",
+  "expectedStoreRevision": "<getReceiverSettings 返回的 storeRevision>",
+  "persist": true,
+  "patch": { "airplayRandomPassword": false }
+}
+```
+
+结果中的 `persistenceStatus` 为 `stored`、`unchanged` 或 `notRequested`。
+`applicationStatus` 单独报告是否已应用、正在重新发布、需要重启或申请失败。
+保存成功但名称重新发布申请失败时，文件仍包含目标名称。可重试或重启。
+旧 `cast.setAirPlayName` 保持即时临时改名接口。固定密码和当前随机码仍遵循
+AirPlay 原有协议。
+
+## 备份和恢复
+
+同一时刻仅有一个进程持有写入租约。写入先验证字段和版本，在同目录创建临时文件，
+再替换主文件。每次更新时保留上一份有效主文件为 `.bak`。主文件缺失或损坏时可
+读取有效备份，`recoveredFromBackup=true` 表示本次从备份加载。较新版本的
+文件会保留原状，写入被拒绝。首次没有任何有效文件时读取内置默认值。
+
+调用 `cast.restoreReceiverSettings`，提交 `runtimeInstanceId`、
+`expectedStoreRevision` 和 `source`（`defaults` 或 `backup`）。
+恢复只更新下一次启动要读取的文件，返回 `applicationStatus: "pendingRestart"`。
+现有投屏和密码挑战继续按当前进程的状态处理。遇到版本冲突时重新读取快照，再发起
+修改。远程 LAN 监听仍可使用原有的临时操作，持久化写入、AirPlay 偏好修改和恢复
+使用仅监听回环的本地控制面。这样 LAN 调试不会授予未认证客户端修改持久配置的权限。
+
+RX 的宽度取值为 1–1920 像素，高度为 1–1080 像素。基准尺寸须在对应轴的
+配置上限以内。限制作用于合成画布，尺寸更大的投屏源仍可缩放呈现。
+读取旧配置和备份时，超出新上限的合法旧值会收敛到新上限，其他偏好照常加载。
+下一次显式保存会写入归限后的尺寸。

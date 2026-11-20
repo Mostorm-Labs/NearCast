@@ -80,7 +80,7 @@ namespace NearCast.Tools
 
             Label intro = new Label();
             intro.AutoSize = true;
-            intro.Text = "收集 NearHub Cast 安装目录中的 nearcast-*.log，压缩后上传到 Mosapi feedback。默认不上传安装目录外的文件。";
+            intro.Text = "收集 NearHub Cast 日志和接收端已保存的配置，生成用于 Mosapi 诊断反馈的 ZIP。";
             root.Controls.Add(intro, 0, 0);
 
             TableLayoutPanel fields = new TableLayoutPanel();
@@ -180,13 +180,13 @@ namespace NearCast.Tools
                 email.Focus();
                 return;
             }
-            if (!dryRun && MessageBox.Show(this, "日志可能包含设备和运行诊断信息，将上传到 Mosapi。是否继续？", "确认上传", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (!dryRun && MessageBox.Show(this, "日志和接收端配置可能包含设备名称及运行信息，将上传到 Mosapi。是否继续？", "确认上传", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             FeedbackRequest request = new FeedbackRequest {
                 InstallDir = installDir.Text.Trim(), Email = email.Text.Trim(), Message = message.Text, DryRun = dryRun
             };
             busy = true;
             output.Clear();
-            status.Text = dryRun ? "正在生成 ZIP..." : "正在上传日志...";
+            status.Text = dryRun ? "正在生成 ZIP..." : "正在上传日志和配置...";
             progress.Style = ProgressBarStyle.Marquee;
             UpdateControls();
             worker.RunWorkerAsync(request);

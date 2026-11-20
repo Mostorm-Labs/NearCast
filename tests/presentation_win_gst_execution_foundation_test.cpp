@@ -1059,6 +1059,23 @@ void verifyAdaptiveRuntimeCanvasAspect()
     require(snapshot.presentationSurfaceWidth == 320 && snapshot.presentationSurfaceHeight == 180,
             "fixed canvas dimensions must remain exact");
     runtime.Stop();
+
+    HidUnifiedPresentationOptions fullHd;
+    fullHd.outputMode = PresentationOutputMode::SyntheticTest;
+    fullHd.enableAudio = false;
+    require(runtime.Start(fullHd), "RX canvas must start with its default limits");
+    require(!runtime.SetCanvasDimension("maxWidth", 1921) && !runtime.SetCanvasDimension("maxHeight", 1081),
+            "canvas setters reject sizes beyond the product ceiling");
+    const auto largeSource = runtime.OpenReceiverSession({"webcast", "webcast", "canvas-4k", 1, "desktop"}, fence);
+    require(bool(largeSource), "4K source session must open");
+    descriptor.key = {largeSource->id, 1, 1};
+    descriptor.width = 3840;
+    descriptor.height = 2160;
+    require(runtime.OpenStream(*largeSource, fence, descriptor), "4K input must stay admissible");
+    snapshot = runtime.Snapshot();
+    require(snapshot.presentationSurfaceWidth == 1920 && snapshot.presentationSurfaceHeight == 1080,
+            "large inputs grow the output canvas exactly to the Full HD limit");
+    runtime.Stop();
 #endif
 }
 

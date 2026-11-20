@@ -3,7 +3,7 @@ import "./workspace.css";
 import { ControlConsole } from "./control-console";
 import { CastCodes, redactCredentials } from "./cast-codes";
 import { rememberedEndpoint } from "./control-console-model";
-import { workspaceMarkup, selectTab } from "./workspace-shell";
+import { workspaceMarkup, selectTab, wireTabNavigation } from "./workspace-shell";
 import { UnifiedDebugState, WebCastBackendDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
 import {
   Activity,
@@ -457,7 +457,7 @@ const refreshUnifiedButton = requireElement<HTMLButtonElement>("refreshUnifiedBu
 const queryOperationButton = requireElement<HTMLButtonElement>("queryOperationButton");
 const unifiedStatus = requireElement<HTMLElement>("unifiedStatus");
 const unifiedStateView = requireElement<HTMLElement>("unifiedStateView");
-const operatorConsole = new ControlConsole(requireElement<HTMLElement>("operatorConsole"));
+const operatorConsole = new ControlConsole(requireElement<HTMLElement>("operatorConsole"), iconMarkup);
 try {
   const saved = rememberedEndpoint(localStorage.getItem("nearcast.receiverEndpoint") ?? "");
   if (saved) { endpointInput.value = saved; requireElement<HTMLDataListElement>("recentEndpoints").append(new Option(saved, saved)); }
@@ -516,18 +516,8 @@ function showInspector(value: string): void {
   copySelectedButton.disabled = value === "state" ? !unified.capabilities && !unified.snapshot : selectedLogId === null;
 }
 function wireWorkspaceNavigation(): void {
-  for (const [selector, key, action] of [["[data-workspace]", "workspace", showWorkspace], ["[data-editor]", "editor", showEditor]] as const) {
-    const buttons = [...document.querySelectorAll<HTMLButtonElement>(selector)];
-    buttons.forEach((button, index) => {
-      button.addEventListener("click", () => action(button.dataset[key]!));
-      button.addEventListener("keydown", event => {
-        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-        event.preventDefault();
-        const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
-        action(buttons[next].dataset[key]!); buttons[next].focus();
-      });
-    });
-  }
+  wireTabNavigation(document, "[data-workspace]", "workspace", showWorkspace);
+  wireTabNavigation(document, "[data-editor]", "editor", showEditor);
   document.querySelectorAll<HTMLButtonElement>("[data-inspector]").forEach(button => button.addEventListener("click", () => showInspector(button.dataset.inspector!)));
   document.addEventListener("keydown", event => {
     if (event.ctrlKey && ["1", "2"].includes(event.key)) { event.preventDefault(); showWorkspace(event.key === "1" ? "receiver" : "protocol"); }
@@ -954,9 +944,17 @@ function handleControlResponse(data: JsonObject | undefined): void {
   pendingRequests.delete(data.id); clearTimeout(request.timeout);
   if (snapshotRequestId === data.id) snapshotRequestId = undefined;
   const result = objectField(data, "result"), responseStatus = objectField(data, "status");
+  const receiverSettingsWrite=request.method==="cast.setReceiverSettings" || request.method==="cast.restoreReceiverSettings";
   castCodes.accept(data.id,responseStatus?.ok===true,result);
   if (data.id === lastManualRequestId) editorFeedback(`${request.method} · response ${data.id}: ${responseStatus?.ok === true ? "OK" : `error ${String(responseStatus?.code ?? "unknown")}`}. ${manualCodeProtocol?"Current code is displayed below. Traffic shows a redacted diagnostic copy.":result?.state === "queued" ? "Accepted; query the original operation for completion." : "Inspect the response in Traffic."}`, responseStatus?.ok !== true);
   operatorConsole.acceptLegacyResponse(data.id,responseStatus?.ok===true,result,Number(responseStatus?.code));
+  if(receiverSettingsWrite){
+    operatorConsole.invalidateReceiverSettings(responseStatus?.ok===true);
+    if(responseStatus?.ok===true || result?.reason==="SETTINGS_STORE_CHANGED"){
+      unified.stale=true;
+      requestUnifiedSnapshot();
+    }
+  }
   if (responseStatus?.ok !== true || !result) {
     if (request.method.startsWith("cast.set") || request.method === "cast.stopPresentation")
       operatorConsole.showError(`${request.method} returned an error (status ${String(responseStatus?.code ?? "unknown")}). ${["cast.setPresentationSettings","cast.setPresentationFocus","cast.setSessionAudioEnabled","cast.stopPresentation"].includes(request.method)?"Query the original operation if previously accepted.":"Refresh observed state before another action."} No automatic retry.`);

@@ -1724,7 +1724,7 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             // legacy source admission/installer policy for disabled protocols.
             if(!EnsureVcRuntimeForGStreamer(options))return HRESULT_FROM_WIN32(ERROR_INSTALL_FAILURE);
             ConfigureProductRuntimeEnvironment();
-            auto unified=nearcast::casting::MakeUnifiedAppOptions(options,showCommand);
+            auto unified=nearcast::casting::MakeUnifiedAppOptions(options,showCommand,nearcast::control::ReceiverSettingsFilePath());
             unified.webcast.diagnostic=[](const std::string& reason){
                 Log::Write(Log::LogLevel::Error,Log::LogCategory::Network,L"WebCast receiver failure: %hs",reason.c_str());
             };
@@ -1739,19 +1739,27 @@ HRESULT App::Initialize(HINSTANCE instance, int showCommand, const AppOptions& o
             if(!unifiedHost_->Start(std::move(unified),error)) {
                 Log::Write(L"Unified App startup failed: %hs",error.c_str());unifiedHost_.reset();return E_FAIL;
             }
+            const auto snapshot=unifiedHost_->Control()->Call("cast.getStatus",{{"controlVersion",1},
+                {"include",nlohmann::json::array({"unifiedControl","presentationSettings","airplay"})}});
+            if(snapshot.status.ok()) {
+                const auto& settings=snapshot.body.at("presentationSettings");
+                if(settings.contains("persistError"))
+                    Log::Write(L"Receiver startup preferences could not be saved: %hs",settings.at("persistError").get_ref<const std::string&>().c_str());
+            }
             // Private startup handshake for the co-versioned Launcher only.
             // No pairing secrets, source identities or media data are exported.
             wchar_t reportPath[32768]{};
             const auto reportLength=GetEnvironmentVariableW(L"NEARCAST_STARTUP_RESULT_PATH",reportPath,32768);
             if(reportLength>0 && reportLength<32768) {
-                const auto snapshot=unifiedHost_->Control()->Call("cast.getStatus",{{"controlVersion",1},
-                    {"include",nlohmann::json::array({"unifiedControl","presentationSettings"})}});
                 if(snapshot.status.ok()) {
-                    const nlohmann::json report={{"schemaVersion",1},{"status","controlReady"},
+                    const auto& settings=snapshot.body.at("presentationSettings");
+                    const auto& airplay=snapshot.body.at("airplay");
+                    nlohmann::json report={{"schemaVersion",1},{"status","controlReady"},
                         {"runtimeInstanceId",unifiedHost_->Control()->RuntimeInstanceId()},
-                        {"controlPort",unifiedHost_->ControlPort()},{"controlBindAddress",WideToUtf8(options.controlBindAddress)},{"airplayName",WideToUtf8(options.airplay.name)},
-                        {"configured",snapshot.body.at("presentationSettings").at("configured")},
-                        {"applied",snapshot.body.at("presentationSettings").at("applied")}};
+                        {"controlPort",unifiedHost_->ControlPort()},{"controlBindAddress",WideToUtf8(options.controlBindAddress)},
+                        {"airplayName",airplay.at("displayName")},{"airplayAuthentication",airplay.at("randomPasswordEnabled").get<bool>()?"randomPerConnection":"none"},
+                        {"configured",settings.at("configured")},{"applied",settings.at("applied")},{"settingsStorageState",settings.at("storageState")}};
+                    if(settings.contains("persistError"))report["settingsPersistError"]=settings.at("persistError");
                     const auto payload=report.dump();const auto temporary=std::wstring(reportPath)+L".writing";
                     const HANDLE file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
                     if(file!=INVALID_HANDLE_VALUE) {

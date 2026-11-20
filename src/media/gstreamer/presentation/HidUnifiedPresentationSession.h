@@ -5,6 +5,7 @@
 #include "media/gstreamer/HidGstSessionClock.h"
 #include "presentation/HidCapacityOneSessionCoordinator.h"
 #include "presentation/PresentationTypes.h"
+#include "presentation/PresentationCanvasLimits.h"
 #include "presentation/PresentationLayoutEngine.h"
 #include "presentation/MeetingPresentationPolicy.h"
 #include "presentation/AudioPolicyEngine.h"
@@ -142,10 +143,10 @@ struct HidUnifiedPresentationOptions
     std::uint32_t presentationSurfaceWidth = 1280;
     std::uint32_t presentationSurfaceHeight = 720;
     PresentationCanvasMode canvasMode = PresentationCanvasMode::Adaptive;
-    std::uint32_t canvasBaseWidth = 1280;
-    std::uint32_t canvasBaseHeight = 720;
-    std::uint32_t canvasMaxWidth = 16384;
-    std::uint32_t canvasMaxHeight = 16384;
+    std::uint32_t canvasBaseWidth = nearcast::presentation::kDefaultCanvasWidth;
+    std::uint32_t canvasBaseHeight = nearcast::presentation::kDefaultCanvasHeight;
+    std::uint32_t canvasMaxWidth = nearcast::presentation::kCanvasMaxWidth;
+    std::uint32_t canvasMaxHeight = nearcast::presentation::kCanvasMaxHeight;
     std::size_t videoBufferCapacity = 4;
     std::size_t videoByteCapacity = 8U * 1024U * 1024U;
     std::size_t audioBufferCapacity = 16;
@@ -234,10 +235,10 @@ struct HidConcurrentPresentationSnapshot
     std::uint32_t presentationSurfaceWidth = 1280;
     std::uint32_t presentationSurfaceHeight = 720;
     PresentationCanvasMode canvasMode = PresentationCanvasMode::Adaptive;
-    std::uint32_t canvasBaseWidth = 1280;
-    std::uint32_t canvasBaseHeight = 720;
-    std::uint32_t canvasMaxWidth = 16384;
-    std::uint32_t canvasMaxHeight = 16384;
+    std::uint32_t canvasBaseWidth = nearcast::presentation::kDefaultCanvasWidth;
+    std::uint32_t canvasBaseHeight = nearcast::presentation::kDefaultCanvasHeight;
+    std::uint32_t canvasMaxWidth = nearcast::presentation::kCanvasMaxWidth;
+    std::uint32_t canvasMaxHeight = nearcast::presentation::kCanvasMaxHeight;
 };
 
 struct RuntimeFailureNotification

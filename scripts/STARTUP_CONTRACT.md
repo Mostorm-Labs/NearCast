@@ -1,9 +1,10 @@
-# NearCast startup interface 1.2
+# NearCast startup interface 1.3
 
 `Run-NearCast.bat -r` is the stable public entry. Its matching PowerShell script
-owns argument adaptation. EXE owns defaults: Unified, HID+AirPlay, capacity 1,
-Presentation layout, auto-fit-content, manual/exclusive audio. Receiver settings files are neither
-loaded nor written. Nonsecret startup preferences belong to Launcher.
+adapts the arguments. Unified RX reads and writes machine preferences in
+`%PROGRAMDATA%\NearCast\Settings\receiver-settings.json`. Built-in defaults
+apply to fields without a saved or explicit value: Unified, HID+AirPlay,
+capacity 1, Presentation, auto-fit-content and manual/exclusive audio.
 
 ```
 Run-NearCast.bat -r --airplay-password --airplay-name "Meeting Room"
@@ -11,18 +12,32 @@ Run-NearCast.bat -r --capacity 4 --protocols "hid,airplay,webcast"
 Run-NearCast.bat -r --dry-run --future-option=value
 ```
 
-No password flag means no AirPlay password; `--airplay-password` means a random
-password for each connection, not a supplied/static password. With no name,
-EXE generates `nearcast-xxxx` at startup (four lowercase alphanumeric characters).
+On a clean machine `-r` starts HID+AirPlay with AirPlay authentication off.
+`-r --airplay-password` is the recommended first launch and enables a random
+password for each connection. The switch takes no supplied password.
+The RX saves an explicit `--capacity`, `--protocols`, `--airplay-name`, and
+`--airplay-password` at startup. Unspecified fields retain their saved values.
+If there is no saved or explicit name, RX generates `nearcast-xxxx` at startup
+(four lowercase alphanumeric characters).
 Capacity accepts 1/2/4/9/16. Protocols accept a unique comma-separated selection
-of hid/airplay/webcast, or none. Omitting them means capacity 1 and HID+AirPlay,
-regardless of old saved files. `-legacy` explicitly selects the historical host.
+of hid/airplay/webcast, or none. Without saved or explicit values, capacity is
+1 and protocols are HID+AirPlay. `-legacy` selects the historical host and its
+existing argument behavior.
 `-d` requires Legacy. `-path` selects an installed/package executable.
 
+Precedence for each field is explicit argument, saved value, built-in default.
+Old Launcher calls and aliases stay supported. New Launcher calls should omit
+saved fields during routine startup. The bundled manager uses the validated
+package's `settingsOwner` declaration to omit its historical presets. Existing
+presentation CLI options remain temporary overrides. Change or restore durable
+settings using the [RX settings control contract](../docs/contracts/RX_RECEIVER_SETTINGS.md).
+
 `nearcast-launch-contract.json` is the machine-readable argument/alias/value
-reference. Defaults there document EXE defaults; CI compares the non-launching
-`nearcast.exe --launch-check` response to them. The runner does not inject a
-second set of product defaults. This probe is not sent to historical binaries.
+reference. The defaults describe a machine with no saved preferences. CI
+checks the read-only `nearcast.exe --launch-check` response in an isolated
+directory. The probe reads and resolves preferences without starting receivers
+or writing preferences. The runner forwards supplied options. Historical
+binaries use their own runner.
 The adapter embeds generated argument metadata and never reads this external
 reference at runtime. `Update-NearCastLaunchAdapter.ps1 -Check` verifies drift
 before packaging and in startup tests. Old Launcher BAT/PS1-only deployments
@@ -36,21 +51,25 @@ Presentation startup preferences:
 --presentation-audio-follow true|false,
 --presentation-focus-on-double-click true|false,
 --presentation-grid-on-double-click true|false (the previous --presentation-split-on-double-click remains an alias). Defaults are automatic/right,
-audio follow on, Focus double click on, Grid double click off. Runtime UI/AXTP
-changes are live but volatile. Capability supportsPersistence is false;
-persist=true is rejected, never silently converted to a save. A retired
---settings-file is consumed and explicitly reported not applied, never read.
+audio follow on, Focus double click on, Grid double click off. The product UI
+saves explicit preference changes. The WS settings command uses
+`persist=true` for a durable change and `persist=false` for a temporary one.
+`--settings-file` and `--presentation-settings-file` are accepted as retired
+options and reported as `legacySettingsFileIgnored`.
 
-Unknown optional options are ignored with notApplied records. Prefer
+Unknown optional options are ignored with notApplied records. Invalid capacity
+or protocol options leave the saved setting in effect. Prefer
 --future-option=value for future options because historical parsers do not know
-their arity. Known invalid/missing values are errors. Unmet authentication is
-an error. Deprecated supported names remain aliases. Unsupported optional
+their arity. Unmet authentication is an error. Deprecated supported names
+remain aliases. Unsupported optional
 features can degrade only with an explicit not-applied/unverified result.
 
 The runner prints a launch result path (or uses NEARCAST_LAUNCH_RESULT_PATH).
 Its JSON distinguishes validated parameters, process state, and servicesReady.
 Process creation or survival alone never proves media/backend readiness. No PIN,
 password value, token, private key, or SDP is included in this result.
+If the settings write fails, RX can still run with the requested launch values.
+The launch result and runner warning report `settingsPersistError`.
 
 Manager's configuration UI always exposes the current capability set. It runs
 scripts from the target's matching installed launch bundle, or downloads the

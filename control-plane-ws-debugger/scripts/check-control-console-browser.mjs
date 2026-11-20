@@ -16,8 +16,8 @@ try {
   const errors=[]; page.on('pageerror', error=>errors.push(error.message));
   const epoch='00000000-0000-4000-8000-000000000001';
   const target={session:{id:'fixture-webcast',generation:'18446744073709551614'},slotId:0,bindingGeneration:'9007199254740993',lifecycleGeneration:'12'};
-  const values={layoutMode:'grid',contentAdaptation:'auto-fit',audioControlMode:'manual',audioMixMode:'exclusive',capacity:2,enabledProtocols:['hid','airplay','webcast'],profileHint:'unified',presentationAutoEnter:true,presentationMode:'manual',presentationSidebar:'right',presentationAudioFollow:true,presentationFocusOnDoubleClick:true,presentationGridOnDoubleClick:false,canvasMode:'adaptive',baseWidth:1280,baseHeight:720,maxWidth:16384,maxHeight:16384};
-  const caps={runtimeInstanceId:epoch,supportedControlVersions:[1],methods:['cast.setPresentationSettings','cast.stopPresentation','cast.setSessionAudioEnabled','cast.setPresentationFocus','cast.getControlOperation','cast.setMuted','cast.stopSession','cast.setWindowState','cast.setAirPlayName','cast.getTouchbackState','cast.setTouchbackEnabled','cast.setTouchbackResolutionPreference','cast.getInputMode','cast.setInputMode','cast.getTouchbackMaster','cast.setTouchbackMaster'],events:["cast.presentationChanged","cast.presentationSettingsChanged","cast.audioPolicyChanged","cast.controlOperationChanged","cast.touchbackChanged"],audioPolicy:{supportsPerSessionEnable:true,supportsMasterMute:true},presentationSettings:{fields:Object.keys(values),supportsPersistence:true},meetingPresentation:{supportsFocusView:true},touchback:{protocols:['webcast'],inputTypes:['touch'],formats:['input-sample-v1'],supportsPerTarget:true,supportsControlPlane:true},airplayControl:{supportsLiveRename:true}};
+  const values={layoutMode:'grid',contentAdaptation:'auto-fit',audioControlMode:'manual',audioMixMode:'exclusive',capacity:2,enabledProtocols:['hid','airplay','webcast'],profileHint:'unified',presentationAutoEnter:true,presentationMode:'manual',presentationSidebar:'right',presentationAudioFollow:true,presentationFocusOnDoubleClick:true,presentationGridOnDoubleClick:false,canvasMode:'adaptive',baseWidth:1280,baseHeight:720,maxWidth:1920,maxHeight:1080};
+  const caps={runtimeInstanceId:epoch,supportedControlVersions:[1],methods:['cast.setPresentationSettings','cast.stopPresentation','cast.setSessionAudioEnabled','cast.setPresentationFocus','cast.getControlOperation','cast.setMuted','cast.stopSession','cast.setWindowState','cast.setAirPlayName','cast.getTouchbackState','cast.setTouchbackEnabled','cast.setTouchbackResolutionPreference','cast.getInputMode','cast.setInputMode','cast.getTouchbackMaster','cast.setTouchbackMaster'],events:["cast.presentationChanged","cast.presentationSettingsChanged","cast.audioPolicyChanged","cast.controlOperationChanged","cast.touchbackChanged"],audioPolicy:{supportsPerSessionEnable:true,supportsMasterMute:true},presentationSettings:{fields:Object.keys(values),supportsPersistence:true,canvasMaxWidth:1920,canvasMaxHeight:1080},meetingPresentation:{supportsFocusView:true},touchback:{protocols:['webcast'],inputTypes:['touch'],formats:['input-sample-v1'],supportsPerTarget:true,supportsControlPlane:true},airplayControl:{supportsLiveRename:true}};
   const snapshot={controlSync:{controlVersion:1,runtimeInstanceId:epoch,revision:'9007199254740993',eventSequence:'10'},receivers:[{receiverId:'webcast',protocol:'webcast',state:'ready'}],sessions:[{receiverId:'webcast',protocol:'webcast',session:target.session}],presentation:{layoutMode:'grid',contentAdaptation:'auto-fit',lifecycleGeneration:'12',slots:[{occupied:true,slotId:0,bindingGeneration:target.bindingGeneration,target}],meeting:{revision:'23',autoEnter:true,autoEnterSuppressed:false,mode:'manual',sidebar:'right',audioFollow:true,focusOnDoubleClick:true,gridOnDoubleClick:false,sidebarPage:0,sidebarPageCount:2}},touchback:[{target:{sessionId:target.session.id,sessionGeneration:target.session.generation,slotId:'0',bindingGeneration:target.bindingGeneration,lifecycleGeneration:target.lifecycleGeneration},receiverOptIn:true,controllerRequested:false,effectiveEnabled:false,acceptedInputTypes:[],lifecycleState:'inactive',format:'input-sample-v1',canvasRevision:'12',geometryRevision:'9',revision:'0',diagnosticReason:'DISABLED',resolutionPreference:'inherit'}],airplay:{enabled:true,displayName:'NearCast browser fixture',publishState:'published',randomPasswordEnabled:true,attempts:[{attemptId:'18446744073709551614',state:'waitingForPassword'}]},audioPolicy:{masterMuted:false,enabledSessions:[],effectiveAudioSessions:[]},window:{},presentationSettings:{settingsRevision:'9007199254740993',settingsEventSequence:'20',lockedFields:[],configured:{...values},applied:{...values},activeStartup:{...values},persistedValues:{...values},pendingRestart:[],unsavedFields:[],unappliedFields:[],storageState:'ready',storeRevision:'5',appliedControlRevision:'9007199254740993'}};
   // A connected HID device and an ended connection are session records, not
   // additional sharing sources. Only the occupied presentation slot is active.
@@ -28,6 +28,10 @@ try {
   snapshot.presentation.appliedCapacity=2;
   snapshot.presentation.slots.push({occupied:false,slotId:1,bindingGeneration:'0'});
   const writes=[];const touchWrites=[];let operation;let hold=false;let peer;let timeoutNext=false;let currentCode='TEST';let inputMode='native';let gestureSettings={rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true};const modeWrites=[];const masterWrites=[];let legacyInput=false,failInputReads=false;let masterEnabled=true;let masterRevision='0';
+  const prefs={runtimeInstanceId:epoch,storeRevision:'9007199254740997',storageState:'loaded',supportsPersistence:true,backupAvailable:true,
+    recoveredFromBackup:false,configured:{airplayName:'Saved fixture',airplayRandomPassword:true},
+    applied:{airplayName:'NearCast browser fixture',airplayRandomPassword:true},persistedOverrides:{airplayName:'Saved fixture',airplayRandomPassword:true}};
+  const advanceStore=()=>{prefs.storeRevision=String(BigInt(prefs.storeRevision)+1n);snapshot.presentationSettings.storeRevision=prefs.storeRevision;};
   await page.routeWebSocket('ws://127.0.0.1:18720/', socket=>{
     peer=socket;
     socket.onMessage(raw=>{
@@ -49,6 +53,20 @@ try {
       if(method==='cast.getPinCodeConfig')result={protocol:params.protocol,enabled:true,hasPinCode:params.protocol!=='webcast'||!!currentCode,pinCode:params.protocol==='webcast'?currentCode||undefined:'1234',backend:params.protocol==='webcast'?'cloud':undefined};
       else if(method==='cast.getControlCapabilities')result=caps;
       else if(method==='cast.getStatus'){if(hold)return;result=snapshot;}
+      else if(method==='cast.getReceiverSettings')result=structuredClone(prefs);
+      else if(method==='cast.setReceiverSettings'||method==='cast.restoreReceiverSettings'){
+        assert.equal(params.runtimeInstanceId,epoch);
+        assert.equal(params.expectedStoreRevision,prefs.storeRevision);
+        writes.push(structuredClone({method,params}));
+        advanceStore();
+        if(params.source==='defaults')prefs.persistedOverrides={};
+        else if(params.source==='backup')prefs.persistedOverrides={airplayName:'Backup Room',airplayRandomPassword:true};
+        else{
+          assert.equal(params.persist,true);
+          Object.assign(prefs.persistedOverrides,params.patch);
+        }
+        result={persistenceStatus:'stored',applicationStatus:params.patch?.airplayName?'pending':'pendingRestart',settings:structuredClone(prefs)};
+      }
       else if(method==='cast.getControlOperation')result=operation;
       else if(method==='cast.getTouchbackMaster')result={enabled:masterEnabled,revision:masterRevision,...(legacyInput?{}:{runtimeInstanceId:epoch})};
       else if(method==='cast.setTouchbackMaster'){masterWrites.push(structuredClone(params));masterEnabled=params.enabled;masterRevision=String(BigInt(masterRevision)+1n);result={enabled:masterEnabled,revision:masterRevision,runtimeInstanceId:epoch};}
@@ -61,7 +79,14 @@ try {
           Object.assign(snapshot.presentationSettings.configured,params.patch);
           snapshot.presentationSettings.settingsRevision=String(BigInt(snapshot.presentationSettings.settingsRevision)+1n);
 
-          if(params.persist)Object.assign(snapshot.presentationSettings.persistedValues,params.patch);
+          if(params.persist){
+            Object.assign(snapshot.presentationSettings.persistedValues,params.patch);
+            if(caps.methods.includes('cast.getReceiverSettings')){
+              advanceStore();
+              Object.assign(prefs.persistedOverrides,params.patch);
+              snapshot.presentationSettings.pendingRestart.push(...Object.keys(params.patch));
+            }
+          }
         }
         if(method==='cast.setMuted')snapshot.audioPolicy.masterMuted=params.muted;
         if(method==='cast.setAirPlayName')snapshot.airplay.displayName=params.displayName;
@@ -84,10 +109,12 @@ try {
     socket.send(JSON.stringify({op:0,sid:'',d:{axtpVersion:'1.0'}}));
   });
   await page.goto('http://127.0.0.1:4179');
+  const openModule = name => page.getByRole('tablist', {name:'Receiver modules'}).getByRole('tab', {name, exact:true}).click();
   assert.equal(await page.locator('[data-apply]:enabled').count(),0);
   await page.locator('#endpointInput').fill('ws://127.0.0.1:18720/');
   await page.locator('#connectButton').click();
   await page.waitForFunction(count=>document.querySelectorAll('[data-apply]:enabled').length===count,Object.keys(values).length);
+  await openModule('Pairing codes');
   await page.waitForFunction(()=>document.querySelector('[data-code="webcast"]').textContent==='TEST · cloud');
   assert.equal(await page.locator('[data-code="airplay"]').textContent(),'1234');
   currentCode='NEXT';peer.send(JSON.stringify({op:6,d:{event:'cast.pinCodeChanged',data:{config:{protocol:'webcast',hasPinCode:true,pinCode:currentCode},redactionRequired:true,changedFields:['pinCode']}}}));
@@ -108,6 +135,8 @@ try {
   await page.waitForFunction(()=>document.querySelector('#credentialQueryJson').textContent.includes('"hasPinCode": false'));
   assert.equal((await page.locator('#credentialQueryJson').textContent()).includes('NEXT'),false,'expired code is removed from the explicit display');
   await page.locator('[data-workspace="receiver"]').click();
+  assert.ok(await page.getByRole('tabpanel',{name:'Pairing codes'}).isVisible(),'workspace switches retain the last receiver module');
+  await openModule('Remote control');
   assert.equal(await page.locator('.touchback-workspace').count(),1,'Touchback has a dedicated control-plane section');
   assert.equal(await page.locator('[data-touchback-target]').count(),1);
   assert.doesNotMatch(await page.locator('.touchback-workspace').innerText(),/select Touch or Mouse|mode selector/i,'control UI describes typed input without the retired mode workflow');
@@ -206,11 +235,15 @@ try {
     await page.locator('.touchback-workspace').screenshot({path:path.join(out,'touchback-console-mobile.png')});
     await page.setViewportSize({width:1280,height:900});
   }
+  await openModule('Overview');
   assert.equal(await page.locator('.source-card').count(),1);
   assert.equal(await page.locator('.receiver-overview > div').first().locator('strong').innerText(),'1 / 2','summary counts occupied sharing slots, not idle devices or session history');
   assert.equal(await page.locator('.source-count').innerText(),'1','summary and source cards use the same sharing-source population');
   assert.equal(writes.length,0);
+  await openModule('Receiver settings');
   await page.locator('[data-group="Canvas"]').click();
+  assert.equal(await page.locator('[data-field="baseWidth"] input').getAttribute('max'),'1920');
+  assert.equal(await page.locator('[data-field="maxHeight"] input').getAttribute('max'),'1080');
   assert.equal(await page.locator('[data-field="canvasMode"]').isVisible(),true);
   assert.equal(await page.locator('[data-field="baseWidth"] input').inputValue(),'1280');
   await page.locator('[data-field="baseWidth"] input').fill('1920');
@@ -219,6 +252,9 @@ try {
   assert.deepEqual(writes[0].params.patch,{baseWidth:1920});
   await page.locator('[data-group="Next startup"]').click();
   await page.locator('[data-field="capacity"] select').selectOption('4');
+  await openModule('WebCast backend');
+  await openModule('Receiver settings');
+  assert.equal(await page.locator('[data-field="capacity"] select').inputValue(),'4','module switches retain an unsent settings draft');
   await page.locator('[data-console-persist]').check();
   assert.equal(writes.length,1,'editing is not a mutation');
   await page.locator('[data-apply="capacity"]').click();
@@ -231,6 +267,7 @@ try {
   await page.waitForFunction(()=>document.querySelector('[data-field="contentAdaptation"] .setting-values').textContent.includes('Configured: fixed'));
   assert.equal(writes.length,2);assert.deepEqual(writes[1].params.patch,{contentAdaptation:'fixed'});assert.equal(writes[1].params.persist,true);
   assert.equal(writes[1].params.expectedSettingsRevision,'9007199254740994');
+  await openModule('Overview');
   await page.locator('[data-source-action="audio"]').click();
   await page.waitForFunction(()=>document.querySelector('[data-source-action="stop"]').disabled===false);
   assert.deepEqual(writes[2].params.target,target,'target fences retain decimal uint64 strings');
@@ -240,6 +277,7 @@ try {
   await page.locator('[data-source-action="focus"]').click();
   await page.waitForFunction(()=>document.querySelector('.presentation-state').textContent.includes('View: sidebar')&&!document.querySelector('[data-presentation-view="focus"]').disabled);
   assert.deepEqual(writes[3].params.target,target);assert.equal(writes[3].params.expectedMeetingRevision,'23');
+  await openModule('Layout & view');
   await page.locator('[data-presentation-view="focus"]').click();
   await page.waitForFunction(()=>document.querySelector('.presentation-state').textContent.includes('View: focus')&&!document.querySelector('[data-presentation-view="sidebar"]').disabled);
   assert.equal(writes[4].params.display,'focus');
@@ -254,15 +292,18 @@ try {
   await page.locator('.presentation-events summary').click();
   assert.equal(await page.locator('.presentation-event-list li').count(),5);
   assert.match(await page.locator('.presentation-event-list').innerText(),/cast.presentationChanged/);
-  assert.match(await page.locator('.airplay-state').innerText(),/published/);
+  await openModule('Overview');
   await page.locator('[data-global-action="mute"]').click();
   await page.waitForFunction(()=>document.querySelector('[data-global-action="mute"]').textContent.includes('Unmute'));
   assert.deepEqual(writes.at(-1),{method:'cast.setMuted',params:{muted:true}});
   await page.locator('[data-global-action="mute"]').click();
   await page.waitForFunction(()=>document.querySelector('[data-global-action="mute"]').textContent.includes('Mute all'));
+  await openModule('AirPlay');
+  assert.match(await page.locator('.airplay-state').innerText(),/published/);
   await page.locator('[data-airplay-name]').fill('NearCast renamed fixture');await page.locator('[data-airplay-rename]').click();
   await page.waitForFunction(()=>document.querySelector('[data-airplay-rename]').disabled===false);
   assert.equal(writes.at(-1).method,'cast.setAirPlayName');
+  await openModule('Overview');
   await page.locator('[data-global-action="stop-all"]').click();assert.equal(writes.length,11,'stop-all first click only confirms');
   await page.locator('[data-global-action="stop-all"]').click();
   await page.waitForFunction(()=>document.querySelector('[data-global-action="stop-all"]').disabled===false);
@@ -282,6 +323,7 @@ try {
   peer.send(JSON.stringify({op:6,d:{event:'cast.sessionsChanged',data:{context:{controlVersion:1,runtimeInstanceId:epoch,eventSequence:nextSequence,revision:snapshot.controlSync.revision,partIndex:0,partCount:2,batchId:'11'},sessions:[]}}}));
   await page.waitForFunction(()=>document.querySelectorAll('[data-apply]:enabled').length===0);
   assert.equal(writes.length,13);
+  await openModule('Layout & view');
   assert.match(await page.locator('.presentation-state').innerText(),/Synchronizing/);
   assert.match(await page.locator('.presentation-event-list').innerText(),/Waiting for complete state/);
   assert.equal(await page.locator('[data-workspace="protocol"]').count(),1,'manual protocol workspace is always discoverable');
@@ -293,6 +335,7 @@ try {
   // Failed policy reads are visible and retryable, never recast as a web/unsupported source.
   snapshot.touchback[0].controllerRequested=false;snapshot.touchback[0].receiverOptIn=false;snapshot.touchback[0].lifecycleState='inactive';
   failInputReads=true;
+  await openModule('Remote control');
   await page.locator('[data-touchback-refresh]').click();
   await page.waitForFunction(()=>document.querySelector('.touchback-master-status').textContent.includes('READ_FIXTURE_UNAVAILABLE'));
   await page.waitForFunction(()=>document.querySelector('.touchback-feedback').textContent.includes('READ_FIXTURE_UNAVAILABLE'));
@@ -316,10 +359,64 @@ try {
   await page.locator('[data-touchback-refresh]').click();
   await page.waitForFunction(()=>document.querySelector('.touchback-master-status').textContent.includes('未宣告'));
   assert.match(await page.locator('.touchback-feedback').innerText(),/未宣告/);
+  assert.equal(writes.length,13,'older receivers keep their preview and temporary rename');
+
+  caps.methods.push('cast.getReceiverSettings','cast.setReceiverSettings','cast.restoreReceiverSettings');
+  snapshot.presentationSettings.lockedFields=['profileHint'];
+  snapshot.presentationSettings.storeRevision=prefs.storeRevision;
+  await page.locator('[data-refresh]').click();
+  await openModule('Receiver settings');
+  await page.locator('[data-group="Next startup"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-field="capacity"] .setting-flags').textContent.includes('Locked')===false);
+  assert.equal(await page.locator('[data-apply="capacity"]').textContent(),'Save for next launch');
+  await page.waitForFunction(()=>document.querySelector('[data-rx-restore="backup"]')?.disabled===false);
+  assert.equal(writes.length,13,'discovering stored preferences sends no writes');
+  await page.locator('[data-field="capacity"] select').selectOption('9');
+  await page.locator('[data-apply="capacity"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-field="capacity"] .setting-values').textContent.includes('Saved: 9'));
+  assert.deepEqual(writes.at(-1).params.patch,{capacity:9});
+  assert.equal(writes.at(-1).params.persist,true,'a next-launch setting must survive restart');
+  await page.locator('[data-field="enabledProtocols"] input[value="webcast"]').uncheck();
+  await page.locator('[data-apply="enabledProtocols"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-field="enabledProtocols"] .setting-values').textContent.includes('Saved: airplay, hid'));
+  assert.deepEqual(writes.at(-1).params.patch,{enabledProtocols:['airplay','hid']});
+  await openModule('AirPlay');
+  await page.waitForFunction(()=>!document.querySelector('[data-airplay-rename]').disabled);
+  assert.equal(await page.locator('[data-airplay-name]').inputValue(),'Saved fixture');
+  await page.locator('[data-airplay-name]').fill('Next restart room');
+  await page.locator('[data-airplay-rename]').click();
+  await page.waitForFunction(()=>document.querySelector('.console-operation').textContent.includes('stored')&&!document.querySelector('[data-airplay-name]').disabled);
+  assert.deepEqual(writes.at(-1),{method:'cast.setReceiverSettings',params:{runtimeInstanceId:epoch,expectedStoreRevision:'9007199254740999',persist:true,patch:{airplayName:'Next restart room'}}});
+  await page.locator('[data-airplay-password-policy]').selectOption('false');
+  await page.locator('[data-airplay-save-password]').click();
+  await page.waitForFunction(()=>document.querySelector('.console-operation').textContent.includes('Restart pending')&&!document.querySelector('[data-airplay-save-password]').disabled);
+  assert.deepEqual(writes.at(-1).params.patch,{airplayRandomPassword:false});
+  assert.match(await page.locator('.password-policy').textContent(),/Current: On.*Saved: Off/);
+  await openModule('Receiver settings');
+  await page.locator('[data-rx-restore="backup"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-airplay-name]').value==='Backup Room'&&!document.querySelector('[data-rx-restore="defaults"]').disabled);
+  assert.equal(writes.at(-1).params.source,'backup');
+  await page.locator('[data-rx-restore="defaults"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-airplay-name]').value===''&&!document.querySelector('[data-rx-restore="defaults"]').disabled);
+  assert.equal(writes.at(-1).params.source,'defaults');
+  assert.match(await page.locator('.console-operation').textContent(),/Restart pending/);
+
+  caps.presentationSettings.supportsPersistence=false;prefs.supportsPersistence=false;
+  await page.locator('[data-refresh]').click();
+  await page.waitForFunction(()=>document.querySelector('.settings-help').textContent.includes('read-only'));
+  assert.equal(await page.locator('[data-rx-restore="defaults"]').isDisabled(),true);
+  assert.equal(await page.locator('[data-apply="capacity"]').isDisabled(),true);
+  await page.waitForFunction(()=>document.querySelector('[data-airplay-rename]').textContent==='Rename for this run'&&!document.querySelector('[data-airplay-rename]').disabled,undefined,{timeout:2500});
+  assert.equal(writes.length,19,'read-only mode sends no extra requests that change settings');
   const out=process.env.NEARCAST_UI_ARTIFACTS;
-  if(out){await mkdir(out,{recursive:true});await page.screenshot({path:path.join(out,'control-console.png'),fullPage:true});}
+  if (out) {
+    await mkdir(out,{recursive:true});
+    await page.screenshot({path:path.join(out,'receiver-settings.png')});
+    await openModule('Overview');
+    await page.screenshot({path:path.join(out,'control-console.png')});
+  }
   await page.locator('#disconnectButton').click();
   await page.waitForFunction(()=>document.querySelector('#credentialQueryResult').hidden&&document.querySelector('#credentialQueryJson').textContent==='');
-  assert.equal(writes.length,13);assert.deepEqual(errors,[]);
-  console.log('PASS: actual console DOM/AXTP connect, 13 fields, Presentation views/paging/events, explicit one-field save, exact fencing, confirmation, locks and commit barrier; no write replay.');
+  assert.deepEqual(errors,[]);
+  console.log('PASS: console DOM/AXTP, presentation settings, startup saves, AirPlay policy, backup/default restore, read-only and historical receiver compatibility.');
 } finally {await browser?.close();await server.close();}

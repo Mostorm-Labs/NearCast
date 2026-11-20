@@ -13,8 +13,11 @@ struct SettingsStoreObservation {
     std::optional<std::uint64_t> revision;
     std::string identity; // Private store fingerprint, never a wire field.
     bool writable = false;
+    bool recoveredFromBackup = false;
+    bool backupAvailable = false;
 };
 enum class SettingsSaveStatus { Stored, Unchanged, ExternalChanged, Busy, Failed };
+enum class SettingsRestoreSource { Defaults, Backup };
 struct SettingsSaveResult {
     SettingsSaveStatus status = SettingsSaveStatus::Failed;
     SettingsStoreObservation observation;
@@ -25,9 +28,21 @@ public:
     virtual SettingsStoreObservation Read() = 0;
     virtual SettingsSaveResult Save(const std::string& field, const nlohmann::json& value,
         const std::string& expectedIdentity) = 0;
+    virtual SettingsSaveResult SavePatch(const nlohmann::json&, const std::string&) {
+        return {SettingsSaveStatus::Failed, Read()};
+    }
+    virtual SettingsSaveResult Restore(SettingsRestoreSource, const std::string&) {
+        return {SettingsSaveStatus::Failed, Read()};
+    }
 };
-// Per-user product storage; caller supplies its own isolated path in tests.
-// Lifetime owns a cooperative cross-process single-writer lease.
+// The store holds a cooperative cross-process writer lease for its lifetime.
 std::shared_ptr<IPresentationSettingsStore> OpenPresentationSettingsStore(const std::filesystem::path& path);
+// The launch probe reads the same preferences without taking a writer lease
+// or creating the directory, lock or preferences file.
+SettingsStoreObservation ReadPresentationSettingsFile(const std::filesystem::path& path);
+std::filesystem::path ReceiverSettingsFilePath();
 bool IsPresentationSettingValue(const std::string& field, const nlohmann::json& value);
+bool IsAirPlayPreferenceValue(const std::string& field, const nlohmann::json& value);
+nlohmann::json ResolveAirPlayPreferences(const SettingsStoreObservation& stored,
+    const nlohmann::json& startup, bool defaultRandomPassword = false);
 } // namespace nearcast::control

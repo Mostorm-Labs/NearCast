@@ -10,6 +10,7 @@
 #include <mfapi.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <cstdlib>
@@ -414,7 +415,7 @@ General:
                                          Remove identity and mark this image unprovisioned, then exit.
   --source all|hid|airplay|uvc           Select receiver source. Default: all (HID + AirPlay; UVC is explicit).
   --profile legacy|unified               Explicit product composition; default: unified.
-  --settings-file <path>                 Retired; reported not applied (Launcher owns persistence).
+  --settings-file <path>                 Retired; RX uses its machine settings file.
   --capacity 1|2|4|9|16                   Unified startup capacity. Default: 1.
   --layout fixed-ratio|auto-fit-content   Unified layout. Default: auto-fit-content.
   --audio-control automatic|manual       Unified audio control. Default: manual.
@@ -852,7 +853,7 @@ int RunIdentityMaintenanceCommand(const IdentityMaintenanceCommand& command)
 std::string LaunchUtf8(const std::wstring& value) {
     if(value.empty())return {};
     const int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value.data(),static_cast<int>(value.size()),nullptr,0,nullptr,nullptr);
-    if(size<=0)return "<invalid-unicode>";
+    if(size<=0)return {};
     std::string text(size,'\0');WideCharToMultiByte(CP_UTF8,0,value.data(),static_cast<int>(value.size()),text.data(),size,nullptr,nullptr);return text;
 }
 
@@ -885,6 +886,9 @@ ParsedCommandLine ParseCommandLine()
         std::wstring arg = argv[i];
         const auto equals = arg.find(L'=');
         const auto legacyName = arg.substr(0, equals);
+        if(legacyName==L"--airplay-password" && equals!=std::wstring::npos) {
+            parsed.valid=false;break;
+        }
         const bool optionalValue = legacyName==L"--capacity" || legacyName==L"--presentation-capacity" ||
             legacyName==L"--profile" || legacyName==L"--presentation-profile" || legacyName==L"--protocols" ||
             legacyName==L"--presentation-protocols" || legacyName==L"--settings-file" || legacyName==L"--presentation-settings-file" ||
@@ -898,9 +902,6 @@ ParsedCommandLine ParseCommandLine()
         if(unifiedArguments && optionalValue && equals==std::wstring::npos &&
            (i+1>=argc || std::wstring(argv[i+1]).rfind(L"--",0)==0)) {
             parsed.ignoredOptions.push_back({{"option",LaunchUtf8(legacyName)},{"reason","missingValue"},{"applied",false}});
-            if(legacyName==L"--capacity" || legacyName==L"--presentation-capacity") {
-                auto startup=nlohmann::json::parse(options.presentationStartupOverrides);startup["capacity"]=1;options.presentationStartupOverrides=startup.dump();
-            }
             continue;
         }
         const bool legacySwitch = legacyName == L"--debug" || legacyName == L"--no-overlay" ||
@@ -972,14 +973,14 @@ ParsedCommandLine ParseCommandLine()
                 options.presentationProfile=text;
             } else if(arg==L"--settings-file") {
                 // Accepted as a retired argument, but it cannot affect startup.
-                parsed.ignoredOptions.push_back({{"option","--settings-file"},{"reason","receiverPersistenceRemoved"}});
+                parsed.ignoredOptions.push_back({{"option","--settings-file"},{"reason","legacySettingsFileIgnored"},{"applied",false}});
             }
             else if(arg==L"--capacity") {
                 UINT32 capacity=0;if(!ParsePositiveUInt32Decimal(value,&capacity) ||
                     (capacity!=1 && capacity!=2 && capacity!=4 && capacity!=9 && capacity!=16)){
                     if(!unifiedArguments){parsed.valid=false;break;}
-                    parsed.ignoredOptions.push_back({{"option","--capacity"},{"reason","invalidValue"},{"applied",false},{"fallback",1}});
-                    capacity=1;
+                    parsed.ignoredOptions.push_back({{"option","--capacity"},{"reason","invalidValue"},{"applied",false}});
+                    continue;
                 }
                 startup["capacity"]=capacity;
             } else if(arg==L"--protocols") {
@@ -1308,7 +1309,23 @@ ParsedCommandLine ParseCommandLine()
     if (catchUpRecoveryBufferOverride.has_value()) {
         options.hid.catchUpRecoveryBufferMs = *catchUpRecoveryBufferOverride;
     }
-    if (options.airplay.name.empty()) {
+    if(options.presentationProfile=="unified") {
+        auto preferences=nlohmann::json::object();
+        const auto overrides=nlohmann::json::parse(options.presentationStartupOverrides);
+        for(const auto* field:{"capacity","enabledProtocols"})
+            if(overrides.contains(field))preferences[field]=overrides.at(field);
+        if(preferences.contains("enabledProtocols"))
+            std::sort(preferences["enabledProtocols"].begin(),preferences["enabledProtocols"].end());
+        if(!options.airplay.name.empty()) {
+            const auto name=LaunchUtf8(options.airplay.name);
+            if(!name.empty() && nearcast::control::IsAirPlayPreferenceValue("airplayName",name))
+                preferences["airplayName"]=name;
+            else parsed.ignoredOptions.push_back({{"option","--airplay-name"},{"reason","invalidValue"},{"applied",false}});
+        }
+        if(options.airplay.authMode==AirPlayAuthMode::RandomPassword)preferences["airplayRandomPassword"]=true;
+        options.receiverStartupPreferences=preferences.dump();
+        options.airplay.name=GenerateDefaultAirPlayName(); // Fallback when neither a saved nor an explicit name is set.
+    } else if (options.airplay.name.empty()) {
         options.airplay.name = GenerateDefaultAirPlayName();
         Log::Write(L"AirPlay name not specified; generated receiver name '%s'.",
             options.airplay.name.c_str());
@@ -1332,19 +1349,27 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
 
     if (CommandLineHasFlag(L"--launch-check")) {
         const auto parsed=ParseCommandLine();
-        auto startup=nearcast::control::DefaultUnifiedControlOptions().defaults;
-        startup.update(nlohmann::json::parse(parsed.options.presentationStartupOverrides));
         const auto profile=parsed.options.presentationProfile.empty()?"unified":parsed.options.presentationProfile;
+        const bool unified=profile=="unified";
+        const auto stored=unified?nearcast::control::ReadPresentationSettingsFile(nearcast::control::ReceiverSettingsFilePath()):
+            nearcast::control::SettingsStoreObservation{};
+        const auto overrides=nlohmann::json::parse(parsed.options.presentationStartupOverrides);
+        auto startup=nearcast::control::ResolvePresentationSettings(nearcast::control::DefaultUnifiedControlOptions().defaults,stored,overrides);
         startup["profileHint"]=profile;
-        const bool supported=profile=="legacy"?nlohmann::json::parse(parsed.options.presentationStartupOverrides).empty():(!parsed.options.legacyCaptureOptionsExplicit &&
+        const bool supported=profile=="legacy"?overrides.empty():(!parsed.options.legacyCaptureOptionsExplicit &&
             parsed.options.sourceMode==AppSourceMode::All && parsed.options.airplay.authMode!=AirPlayAuthMode::FixedPassword &&
             parsed.options.airplay.authMode!=AirPlayAuthMode::Pin);
         const bool valid=parsed.valid && supported;
-        const auto auth=parsed.options.airplay.authMode==AirPlayAuthMode::RandomPassword?"randomPerConnection":
+        const auto preferences=nearcast::control::ResolveAirPlayPreferences(stored,
+            nlohmann::json::parse(parsed.options.receiverStartupPreferences));
+        const auto name=unified && preferences["airplayName"]!=""?preferences["airplayName"].get<std::string>():LaunchUtf8(parsed.options.airplay.name);
+        const auto auth=unified?(preferences["airplayRandomPassword"].get<bool>()?"randomPerConnection":"none"):
+            parsed.options.airplay.authMode==AirPlayAuthMode::RandomPassword?"randomPerConnection":
             parsed.options.airplay.authMode==AirPlayAuthMode::None?"none":"legacyOnly";
         const nlohmann::json report={{"schemaVersion",1},{"valid",valid},{"profile",profile},
-            {"startup",startup},{"settingsPersistence",false},{"ignoredOptions",parsed.ignoredOptions},
-            {"airplayAuthentication",auth},{"airplayName",LaunchUtf8(parsed.options.airplay.name)},{"internalDebug",parsed.options.internalDebug},{"runtimeInitialized",false}};
+            {"startup",startup},{"settingsPersistence",unified},{"settingsStorageState",unified?stored.state:"unavailable"},
+            {"ignoredOptions",parsed.ignoredOptions},{"airplayAuthentication",auth},{"airplayName",name},
+            {"internalDebug",parsed.options.internalDebug},{"runtimeInitialized",false}};
         const auto json=report.dump(-1,' ',true)+"\n";
         PrintTextAndExit(std::wstring(json.begin(),json.end()));return valid?0:2;
     }

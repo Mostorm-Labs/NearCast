@@ -15,9 +15,16 @@ Upload-NearCastLogs.bat
 子目录中的 `nearcast-*.log`，并同时收集 NearCast 的 Windows fallback 目录
 `%LOCALAPPDATA%\nearcast\logs`。两个来源按绝对路径去重，原始日志不会被修改。
 
-脚本生成临时 ZIP，包含日志和 `manifest.json`。默认总大小上限为 50 MB，超出
-部分会按文件顺序截断并记录在 manifest 中。成功上传后临时 ZIP 自动删除；使用
-`-OutputZip`、`-KeepArchive` 或 `-DryRun` 可以保留它。
+脚本生成临时 ZIP，包含日志、`manifest.json` 和可读取的已保存接收端配置。配置
+默认取自 `%PROGRAMDATA%\NearCast\Settings\receiver-settings.json`，包括保存的
+容量、接收协议、呈现选项、AirPlay 名称及随机密码开关。采集范围限于已知配置
+字段。主文件缺失、损坏或不可读时尝试读取有效的 `.bak`。较新版本的主文件会在
+清单中记录为 `unsupportedSchema`。`manifest.receiverSettings` 记录主文件和
+备份的检查状态、实际来源、ZIP 内的文件名及字节数。
+
+日志与配置数据的默认总大小上限为 50 MB。压缩包优先保留完整配置，超出的
+日志按文件顺序截断并记入清单。只找到有效配置时也能生成诊断包。成功上传后
+临时 ZIP 自动删除，使用 `-OutputZip`、`-KeepArchive` 或 `-DryRun` 可以保留它。
 
 ## Mosapi 请求
 
@@ -67,5 +74,5 @@ Upload-NearCastLogs.bat -NoProxy
 
 默认邮箱是 `developer@auditoryworks.tech`。独立的
 `tools/windows/NearCastFeedbackUploader.exe` 和 NearCast Tools Manager 的
-“上传 NearCast 日志”按钮均调用同一 PowerShell 实现；GUI 上传前会明确提示
-日志可能包含设备和运行诊断信息。
+“上传日志和配置”按钮均调用同一 PowerShell 实现。独立上传工具的确认窗口
+会提示诊断包可能包含设备名称及运行信息。

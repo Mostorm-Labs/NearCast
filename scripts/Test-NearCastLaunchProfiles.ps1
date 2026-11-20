@@ -35,13 +35,13 @@ if(($plan.forwardedArguments -join '|') -ne '--airplay-password|--capacity|2'){t
 $plan=Invoke-Plan '-r --presentation-capacity 4 --presentation-layout fixed-ratio --presentation-audio-control automatic'
 if(($plan.forwardedArguments -join '|') -ne '--capacity|4|--layout|fixed-ratio|--audio-control|automatic'){throw 'Legacy presentation aliases were lost'}
 $plan=Invoke-Plan '-r --settings-file "C:\does-not-exist.json"'
-if($plan.notApplied[0].reason -ne 'receiverPersistenceRemoved' -or $plan.forwardedArguments.Count){throw 'Retired settings file was forwarded'}
+if($plan.notApplied[0].reason -ne 'legacySettingsFileIgnored' -or $plan.forwardedArguments.Count){throw 'Retired settings file was forwarded'}
 $legacyDegraded=Invoke-Plan '-legacy -r --capacity 4'
 if($legacyDegraded.notApplied[0].reason -ne 'unsupportedByProfile' -or $legacyDegraded.forwardedArguments -contains '--capacity'){throw 'Unsupported optional feature was not reported as degraded'}
 $plan=Invoke-Plan '-legacy -r --source hid'
 if($plan.profile -ne 'legacy' -or ($plan.forwardedArguments -join '|') -ne '--profile|legacy|--source|hid'){throw 'Legacy selection changed'}
 $degraded=Invoke-Plan '-r --capacity 3'
-if (($degraded.forwardedArguments -join '|') -ne '--capacity|1' -or $degraded.notApplied[0].reason -ne 'invalidValue' -or $degraded.notApplied[0].fallback -ne 1) { throw 'Invalid capacity must fall back to one and report degradation' }
+if ($degraded.forwardedArguments.Count -or $degraded.notApplied[0].reason -ne 'invalidValue') { throw 'Invalid capacity must not override saved settings' }
 foreach($arg in @('--presentation-auto-enter perhaps','--presentation-enabled perhaps','--profile unknown','--protocols hid,bogus','--protocols hid,hid','--protocols none,hid','--layout nonsense')) {
     $degraded=Invoke-Plan "-r $arg"
     if ($degraded.notApplied[0].reason -ne 'invalidValue') { throw "Invalid optional argument was not reported: $arg" }
@@ -133,23 +133,30 @@ if(!$child.WaitForExit(15000) -or !(Test-Path -LiteralPath (Join-Path $PSScriptR
     if($resolved.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($resolved).StartsWith('nearcast-launch-environment-') -and (Test-Path -LiteralPath $resolved)){Remove-Item -LiteralPath $resolved -Recurse -Force}
 }
 if($Executable) {
+    $settingsRoot=Join-Path ([IO.Path]::GetTempPath()) ('nearcast-launch-preferences-'+[guid]::NewGuid().ToString('N'))
+    $settingsFile=Join-Path $settingsRoot 'receiver-settings.json'
     foreach($debugEnabled in @($false,$true)) {
         $debugProbe=[Diagnostics.ProcessStartInfo]::new([IO.Path]::GetFullPath($Executable))
         $debugProbe.UseShellExecute=$false;$debugProbe.CreateNoWindow=$true;$debugProbe.RedirectStandardOutput=$true;$debugProbe.RedirectStandardError=$true
         $debugProbe.Arguments='--launch-check --protocols webcast --capacity 4'+$(if($debugEnabled){' --internal-debug'}else{''})
+        $debugProbe.EnvironmentVariables['NEARCAST_RX_SETTINGS_FILE']=$settingsFile
         $debugProcess=[Diagnostics.Process]::Start($debugProbe);$debugJson=$debugProcess.StandardOutput.ReadToEnd();$debugErrors=$debugProcess.StandardError.ReadToEnd();$debugProcess.WaitForExit()
         if($debugProcess.ExitCode){throw "Internal debug launch check failed: $debugErrors"}
         $debugActual=$debugJson|ConvertFrom-Json
         if($debugActual.internalDebug -ne $debugEnabled -or $debugActual.runtimeInitialized -or $debugActual.startup.capacity -ne 4 -or ($debugActual.startup.enabledProtocols -join ',') -ne 'webcast' -or $debugActual.ignoredOptions.Count){throw 'Internal debug flag must not alter protocols/capacity or initialize the receiver'}
     }
     $start=[Diagnostics.ProcessStartInfo]::new([IO.Path]::GetFullPath($Executable));$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
+    $start.EnvironmentVariables['NEARCAST_RX_SETTINGS_FILE']=$settingsFile
     $start.Arguments='--launch-check'
     $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
     if($process.ExitCode){throw "Non-launch EXE defaults probe failed: $errors"}
     $actual=$json|ConvertFrom-Json
     foreach($pair in @(@('layoutMode','layoutMode'),@('capacity','capacity'),@('contentAdaptation','contentAdaptation'),@('audioControlMode','audioControl'),@('audioMixMode','audioMix'),@('profileHint','profile'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.($pair[1])){throw 'Machine contract drifted from EXE defaults'}}
     foreach($pair in @(@('presentationAutoEnter','autoEnter'),@('presentationMode','mode'),@('presentationSidebar','sidebar'),@('presentationAudioFollow','audioFollow'),@('presentationFocusOnDoubleClick','focusOnDoubleClick'),@('presentationGridOnDoubleClick','gridOnDoubleClick'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.presentation.($pair[1])){throw 'Presentation launch contract default drift'}}
-    if((($actual.startup.enabledProtocols|Sort-Object) -join ',') -ne (($contract.defaults.protocols|Sort-Object) -join ',') -or $actual.settingsPersistence -or $actual.runtimeInitialized){throw 'Startup defaults or non-launch probe contract violated'}
+    if((($actual.startup.enabledProtocols|Sort-Object) -join ',') -ne (($contract.defaults.protocols|Sort-Object) -join ',') -or
+        !$actual.settingsPersistence -or $actual.runtimeInitialized -or $actual.settingsStorageState -ne 'absent' -or
+        $actual.airplayAuthentication -ne 'none' -or $actual.airplayName -notmatch '^nearcast-[0-9a-z]{4}$' -or
+        (Test-Path -LiteralPath $settingsRoot)){throw 'Fresh default or read-only startup probe contract violated'}
     $start.Arguments='--launch-check --source all --video-backend source-reader --video-format h264 --video-fps 0 --preview-sink default --hid-vid 0x0581 --hid-pid 0x2582 --hid-flow-mode conservative --airplay-video-sink d3d11videosink --airplay-ws-port 0 --airplay-debug --capacity 3 --airplay-password'
     $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
     if($process.ExitCode){throw "Historical unified argument probe failed: $errors"}
@@ -181,5 +188,29 @@ if($Executable) {
     $start.Arguments='--launch-check --airplay-password 1234'
     $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
     if($process.ExitCode -eq 0 -or ($json|ConvertFrom-Json).valid) { throw 'An unsupported fixed password must not silently become unauthenticated' }
+    New-Item -ItemType Directory -Path $settingsRoot | Out-Null
+    try {
+        $seed='{"settingsSchemaVersion":3,"storeRevision":"7","overrides":{"capacity":4,"enabledProtocols":["webcast"],"airplayName":"Saved Room","airplayRandomPassword":true}}'
+        [IO.File]::WriteAllText($settingsFile,$seed,[Text.UTF8Encoding]::new($false))
+        foreach($probe in @(
+            @{arguments='--launch-check';capacity=4;protocols='webcast';name='Saved Room'},
+            @{arguments='--launch-check --capacity 3';capacity=4;protocols='webcast';name='Saved Room'},
+            @{arguments='--launch-check --presentation-capacity 2 --protocols "hid,airplay" --airplay-name "Override Room"';capacity=2;protocols='airplay,hid';name='Override Room'}
+        )){
+            $start.Arguments=$probe.arguments
+            $process=[Diagnostics.Process]::Start($start);$json=$process.StandardOutput.ReadToEnd();$errors=$process.StandardError.ReadToEnd();$process.WaitForExit()
+            if($process.ExitCode){throw "Saved startup probe failed: $errors"}
+            $actual=$json|ConvertFrom-Json
+            if($actual.startup.capacity -ne $probe.capacity -or ($actual.startup.enabledProtocols -join ',') -ne $probe.protocols -or
+                $actual.airplayName -ne $probe.name -or $actual.airplayAuthentication -ne 'randomPerConnection' -or
+                $actual.settingsStorageState -ne 'loaded'){throw 'Saved/default/explicit startup priority is incorrect'}
+        }
+        if([IO.File]::ReadAllText($settingsFile) -cne $seed -or (Test-Path -LiteralPath ($settingsFile+'.lock'))){
+            throw 'A launch probe modified the file or acquired a writer lease'
+        }
+    } finally {
+        if(Test-Path -LiteralPath $settingsFile){Remove-Item -LiteralPath $settingsFile}
+        Remove-Item -LiteralPath $settingsRoot
+    }
 }
 Write-Output 'Startup defaults, old flags, aliases, protocol/capacity selections, unknown outcomes, Unicode and validation passed; no receiver service started.'

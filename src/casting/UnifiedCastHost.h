@@ -11,6 +11,8 @@ namespace nearcast::casting {
 struct UnifiedCastHostOptions {
     std::filesystem::path settingsPath;
     control::ControlJson startupOverrides=control::ControlJson::object();
+    control::ControlJson startupPreferences=control::ControlJson::object();
+    std::optional<control::SettingsStoreObservation> initialSettings;
     std::string installationEndpoint;
     std::uint16_t controlPort=7020;
     std::string controlBindAddress="127.0.0.1";

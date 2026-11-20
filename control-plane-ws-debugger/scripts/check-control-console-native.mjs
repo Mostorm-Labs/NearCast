@@ -63,12 +63,15 @@ try {
   browser=await chromium.launch({channel:'msedge',headless:true});
   page=await browser.newPage({viewport:{width:1280,height:900}});page.setDefaultTimeout(15000);
   await page.goto('http://127.0.0.1:4180');
+  const openModule = name => page.getByRole('tablist', {name:'Receiver modules'}).getByRole('tab', {name, exact:true}).click();
   await page.locator('#endpointInput').fill(`ws://127.0.0.1:${port}/`);await page.locator('#connectButton').click();
   await page.waitForFunction(count=>document.querySelectorAll('[data-apply]:enabled').length===count,settingDefinitions.length);
   await page.waitForFunction(()=>document.querySelector('[data-touchback-master]')?.disabled===false);
+  await openModule('Remote control');
   assert.match(await page.locator('[data-touchback-master]').innerText(),/On/,'actual AXTP master response reaches the console');
   assert.equal(await page.locator('[data-touchback-refresh]').isEnabled(),true);
   assert.equal(await page.locator('.source-card').count(),0);
+  await openModule('Receiver settings');
   await page.locator('[data-console-persist]').check();
   await page.locator('[data-group="Meeting"]').click();
   await page.locator('[data-field="presentationAudioFollow"] select').selectOption('false');

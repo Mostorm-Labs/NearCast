@@ -140,10 +140,10 @@ struct HidAppOptions {
 };
 
 struct AppOptions {
-    // Empty selects the saved profile, or legacy if no saved profile exists.
+    // Unified is the default. Legacy requires an explicit launch option.
     std::string presentationProfile;
-    std::wstring presentationSettingsPath;
     std::string presentationStartupOverrides = "{}";
+    std::string receiverStartupPreferences = "{}";
     bool legacyCaptureOptionsExplicit = false;
     bool internalDebug = false;
     AppSourceMode sourceMode = AppSourceMode::All;

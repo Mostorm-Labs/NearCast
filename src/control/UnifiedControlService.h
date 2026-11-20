@@ -58,9 +58,16 @@ public:
     void Poll();
     void Shutdown();
     std::string RuntimeInstanceId() const;
+    SettingsStoreObservation StoredSettings() const;
+    // Called on the host lane for saved startup options and receiver-only
+    // preferences. Shares the lease, revision and observations with P1.
+    axent::control::ControlResult WriteReceiverSettings(const ControlJson& patch,
+        std::optional<SettingsRestoreSource> restore, std::uint64_t expectedStoreRevision);
 private:
     struct Impl;std::unique_ptr<Impl> impl_;
 };
 std::string NewControlUuid();
 UnifiedControlOptions DefaultUnifiedControlOptions();
+ControlJson ResolvePresentationSettings(const ControlJson& defaults, const SettingsStoreObservation& stored,
+    const ControlJson& startupOverrides = ControlJson::object());
 } // namespace nearcast::control

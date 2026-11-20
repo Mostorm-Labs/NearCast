@@ -50,19 +50,23 @@ inline constexpr ControlRouteDefinition kCastSetVideoStreamParamsRoute{0x1614, "
 inline constexpr ControlRouteDefinition kCastSubscribeEventsRoute{0x7F23, "cast.subscribeEvents", true};
 inline constexpr ControlRouteDefinition kCastGetDevicesRoute{0x7F24, "cast.getDevices", true};
 inline constexpr ControlRouteDefinition kCastSelectDeviceRoute{0x7F25, "cast.selectDevice", true};
+inline constexpr ControlRouteDefinition kCastGetReceiverSettingsRoute{0x7F26, "cast.getReceiverSettings", true};
+inline constexpr ControlRouteDefinition kCastSetReceiverSettingsRoute{0x7F27, "cast.setReceiverSettings", true};
+inline constexpr ControlRouteDefinition kCastRestoreReceiverSettingsRoute{0x7F28, "cast.restoreReceiverSettings", true};
 
 inline constexpr ControlRouteDefinition kDeviceGetInfoRoute{std::nullopt, "device.getInfo"};
 inline constexpr ControlRouteDefinition kVideoRequestKeyFrameRoute{std::nullopt, "video.requestKeyFrame"};
 
 // IDs are resolved through the Axent generated-contract adapter.
-inline constexpr std::array<ControlRouteDefinition,14> kUnifiedControlMethodRoutes={{{std::nullopt,"cast.getControlCapabilities"},
+inline constexpr std::array<ControlRouteDefinition,17> kUnifiedControlMethodRoutes={{{std::nullopt,"cast.getControlCapabilities"},
     {std::nullopt,"cast.stopPresentation"},{std::nullopt,"cast.setSessionAudioEnabled"},
     {std::nullopt,"cast.getControlOperation"},{std::nullopt,"cast.setPresentationSettings"},
     {std::nullopt,"cast.getWebCastBackendState"},{std::nullopt,"cast.setPresentationFocus"},
     {std::nullopt,"cast.getTouchbackState"},{std::nullopt,"cast.setTouchbackEnabled"},
     {std::nullopt,"cast.setTouchbackResolutionPreference"},
     {std::nullopt,"cast.getInputMode"},{std::nullopt,"cast.setInputMode"},
-    {std::nullopt,"cast.getTouchbackMaster"},{std::nullopt,"cast.setTouchbackMaster"}}};
+    {std::nullopt,"cast.getTouchbackMaster"},{std::nullopt,"cast.setTouchbackMaster"},
+    kCastGetReceiverSettingsRoute,kCastSetReceiverSettingsRoute,kCastRestoreReceiverSettingsRoute}};
 
 inline constexpr std::array<ControlRouteDefinition, 23> kControlPlaneMethodRoutes = {
     kCastGetSessionRoute,

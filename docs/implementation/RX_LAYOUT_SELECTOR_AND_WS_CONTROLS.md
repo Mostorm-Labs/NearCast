@@ -109,8 +109,10 @@ connection/runtime change; stale target generations and revisions are rejected.
    capabilities and `settingsRevision` from `presentationSettings` as strings.
 2. Use fresh UUIDs for `clientInstanceId` and `commandId`, with
    `controlVersion:1`. Each settings command includes its current
-   `expectedSettingsRevision`, `persist:false`, and one patch field. The
-   shipping receiver does not persist user preferences; do not ask it to save.
+   `expectedSettingsRevision` and one patch field. Use `persist:false` for a
+   temporary change or `persist:true` on a local control endpoint to save it.
+   Check `presentationSettings.supportsPersistence` and the operation result.
+   See the [receiver settings contract](../contracts/RX_RECEIVER_SETTINGS.md).
 3. Send the method in op 7 with the identified `sid`. An op 8 success returning
    a queued operation acknowledges admission to the owner queue only.
 4. Query `cast.getControlOperation` using the same runtime/client/command

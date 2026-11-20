@@ -34,7 +34,16 @@ export function settingFacts(snapshot: JsonObject | undefined, capabilities: Jso
     configured: obj(settings?.configured)?.[key], applied: obj(settings?.applied)?.[key], saved: obj(settings?.persistedValues)?.[key],
     startup: obj(settings?.activeStartup)?.[key], pendingRestart: listed("pendingRestart"), unsaved: listed("unsavedFields"), unapplied: listed("unappliedFields") };
 }
-export function decodeSettingDraft(key: string, value: string | string[]): JsonValue {
+export function canvasDimensionLimit(key: string, capabilities?: JsonObject): number {
+  const width = key.endsWith("Width");
+  const dimensions = obj(capabilities?.presentationSettings);
+  const limit = dimensions?.[width ? "canvasMaxWidth" : "canvasMaxHeight"];
+  return typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0
+    ? limit
+    : width ? 1920 : 1080;
+}
+
+export function decodeSettingDraft(key: string, value: string | string[], capabilities?: JsonObject): JsonValue {
   const definition = settingDefinitions.find(d => d.key === key);
   if (!definition) throw new Error("Unknown setting");
   if (definition.kind === "capacity") {
@@ -42,7 +51,9 @@ export function decodeSettingDraft(key: string, value: string | string[]): JsonV
     return Number(value);
   }
   if (definition.kind === "dimension") {
-    if (typeof value !== "string" || !/^(?:[1-9][0-9]{0,3}|1[0-5][0-9]{3}|16384)$/.test(value)) throw new Error("Canvas dimension must be an integer from 1 to 16384");
+    const limit = canvasDimensionLimit(key, capabilities);
+    if (typeof value !== "string" || !/^[1-9][0-9]*$/.test(value) || Number(value) > limit)
+      throw new Error(`Canvas dimension must be an integer from 1 to ${limit}`);
     return Number(value);
   }
   if (definition.kind === "protocols") {

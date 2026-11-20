@@ -151,6 +151,7 @@ $componentIds = New-Object System.Collections.Generic.List[string]
 $directoryXml = Write-DirectoryXml -DirectoryPath $PackageRootFull -DirectoryId "INSTALLFOLDER" -Indent 8 -ComponentIds $componentIds
 $componentIds.Add("cmp_RemoveLegacyNearCastExe")
 $componentIds.Add("cmp_StartMenuShortcut")
+$componentIds.Add("cmp_ReceiverSettingsDirectory")
 
 $featureRefs = $componentIds | ForEach-Object { "      <ComponentRef Id=""$_"" />" }
 
@@ -177,6 +178,19 @@ $wxs.Add('          <RemoveFile Id="RemoveLegacyVersionMetadata" Name="VERSION.t
 $wxs.Add('          <RemoveFile Id="RemoveLegacyBuildProvenance" Name="build-provenance.json" On="install" />')
 $wxs.Add('          <RegistryValue Root="HKLM" Key="Software\NearCast" Name="LegacyExeCleanup" Type="integer" Value="1" KeyPath="yes" />')
 $wxs.Add('        </Component>')
+$wxs.Add('      </Directory>')
+$wxs.Add('    </StandardDirectory>')
+$wxs.Add('    <StandardDirectory Id="CommonAppDataFolder">')
+$wxs.Add('      <Directory Id="NearCastMachineDataFolder" Name="NearCast">')
+$wxs.Add('        <Directory Id="NearCastReceiverSettingsFolder" Name="Settings">')
+# The component creates an empty directory. RX owns the files, including the
+# backup. The folder survives MSI upgrades, uninstall and reinstall.
+$wxs.Add('          <Component Id="cmp_ReceiverSettingsDirectory" Guid="07D137D9-6CFA-4B56-A5A0-A7A1AB2E5B8B" Permanent="yes" KeyPath="yes">')
+$wxs.Add('            <CreateFolder>')
+$wxs.Add('              <PermissionEx Id="NearCastReceiverSettingsAcl" Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1201ff;;;BU)(A;OICIIO;0x1301bf;;;BU)" />')
+$wxs.Add('            </CreateFolder>')
+$wxs.Add('          </Component>')
+$wxs.Add('        </Directory>')
 $wxs.Add('      </Directory>')
 $wxs.Add('    </StandardDirectory>')
 $wxs.Add('    <StandardDirectory Id="ProgramMenuFolder">')

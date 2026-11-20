@@ -28,9 +28,9 @@ plus the PowerShell and batch resources embedded by
 
 ## Checked-in Tools Manager binary
 
-Updated on 2026-11-17 with all nine embedded resources matching the current
-sources. The embedded launch interface is version 1.2; existing command-line
-entry points and saved configuration formats are retained.
+Updated on 2026-11-20 with all nine embedded resources matching the current
+sources. The embedded launch interface is version 1.3. The upload action
+includes a snapshot of the saved RX settings when available.
 
 Version 1.5.3 filters nonexistent inherited `LIB` search paths in child processes
 so Windows PowerShell can compile the launch helper, including in historical
@@ -44,8 +44,8 @@ Other inherited module paths are retained after the matching built-in path;
 user/machine `PSModulePath` settings are not changed.
 
 - File version: `1.5.3.0`
-- Size: `298496` bytes
-- SHA-256: `DFB17A6A1AF9DDF2EEBF938FE735A5F39D8E08F34E6A3B4FEFAC37EC4F6A0F0F`
+- Size: `306688` bytes
+- SHA-256: `338AD24A5B3A54F40FC454A41DAFAEB965000A49069B229AC34FB0DFE5FE2D9B`
 
 After rebuilding, run the existing syntax, network, download and script-tools
 tests before replacing the tracked executable.
@@ -53,8 +53,8 @@ tests before replacing the tracked executable.
 ## NearCast Feedback Uploader
 
 [`NearCastFeedbackUploader.exe`](NearCastFeedbackUploader.exe) is a separate
-single-file GUI for collecting `nearcast-*.log` files from the default
-`C:\Program Files\NearCast` installation and submitting them to Mosapi. It
+single-file GUI for submitting NearCast diagnostics to Mosapi. The archive
+contains runtime logs and a snapshot of the saved RX preferences when available. It
 uses `developer@auditoryworks.tech` as the initial email, asks for confirmation
 before upload, and supports a local ZIP-only dry run. The implementation and
 no-pause BAT wrapper are [Upload-NearCastLogs.ps1](../../scripts/Upload-NearCastLogs.ps1)
@@ -70,8 +70,8 @@ Rebuild the single-file uploader with:
 ```
 
 - File version: `1.0.0.0`
-- Size: `37376` bytes
-- SHA-256: `48D8D6FBAFB07BE8470172347286B4DB57946C203AC529B1725709B3EB553F57`
+- Size: `46080` bytes
+- SHA-256: `E02F7B79D9113656C32100D8A941A45EC4D2DBF6FFCCFD4ACA6D9F57594683F3`
 
 ## NearCast GStreamer Diagnostics
 

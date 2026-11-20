@@ -3,6 +3,7 @@
 #include "media/gstreamer/presentation/AudioDiagnosticCapture.h"
 
 #include "presentation/PipelineTimeAdapter.h"
+#include "presentation/PresentationCanvasLimits.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1119,8 +1120,7 @@ struct ProductPresentationPipeline::Impl
         if (retainedClock == nullptr)
             return false;
         if (kind == nearcast::presentation::MediaKind::Video &&
-            (canvasWidthValue == 0 || canvasHeightValue == 0 ||
-             canvasWidthValue > 16384 || canvasHeightValue > 16384)) {
+            !nearcast::presentation::IsCanvasSizeSupported(canvasWidthValue, canvasHeightValue)) {
             gst_object_unref(retainedClock);
             return false;
         }
@@ -1927,8 +1927,7 @@ std::future<PipelineRebuildResult> ProductPresentationPipeline::ReconfigureCanva
         std::lock_guard<std::mutex> lock(impl_->mutex);
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
         if (!impl_->started || impl_->kind != nearcast::presentation::MediaKind::Video ||
-            impl_->videoCapsFilter == nullptr || width == 0 || height == 0 ||
-            width > 16384 || height > 16384) {
+            impl_->videoCapsFilter == nullptr || !nearcast::presentation::IsCanvasSizeSupported(width, height)) {
             result.failureScope = impl_->SharedFailure();
             return result;
         }

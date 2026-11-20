@@ -21,6 +21,12 @@ the workflow ref, and the run title and release tag identify the product source.
 The signing runner uses the reviewed tooling revision pinned in
 `windows-sign-release.yml` on main.
 
+For an older snapshot, `receiver_test_fixture_commit` accepts a reviewed,
+test-only descendant included in the workflow checkout. It may update the two
+native receiver window and touchback test fixtures. CTest still runs the full
+suite. The checkout is restored after testing, and the product EXE SHA-256
+must match the build from the original source.
+
 Development mode verifies all local AXTP snapshot files, the snapshot fingerprint,
 the generated manifest identity, generated artifact byte equality and protocol
 metadata. It does not restore or modify released bindings. Existing Windows native,

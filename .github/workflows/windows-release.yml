@@ -23,6 +23,10 @@ on:
       source_commit:
         description: Full 40-character development source commit (must be branch tip)
         type: string
+      receiver_test_fixture_commit:
+        description: Reviewed receiver test fixture commit for an older development snapshot
+        type: string
+        default: ""
 
 concurrency:
   # A tag is immutable, but this also prevents an accidental duplicate run
@@ -86,7 +90,12 @@ jobs:
           RELEASE_LOGICAL_VERSION: ${{ inputs.version }}
           DEVELOPMENT_SOURCE_BRANCH: ${{ inputs.source_branch }}
           DEVELOPMENT_SOURCE_COMMIT: ${{ inputs.source_commit }}
+          TEST_FIXTURE_COMMIT: ${{ inputs.receiver_test_fixture_commit }}
         run: |
+          if ($env:TEST_FIXTURE_COMMIT -and ('${{ inputs.development }}' -ne 'true' -or
+              $env:TEST_FIXTURE_COMMIT -notmatch '^[a-f0-9]{40}$')) {
+            throw 'The receiver fixture commit requires an exact SHA and development mode.'
+          }
           if ('${{ inputs.development }}' -eq 'true') {
             if ($env:GITHUB_REF -notin 'refs/heads/main', 'refs/heads/codex-develop') {
               throw 'Dispatch signed development releases from main or codex-develop.'
@@ -416,6 +425,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Audio dependency regression failed" }
 
       - name: Test
+        env:
+          TEST_FIXTURE_COMMIT: ${{ inputs.receiver_test_fixture_commit }}
         run: |
           $ErrorActionPreference = "Stop"
           $toolsManagerTest = Start-Process `
@@ -441,8 +452,13 @@ jobs:
           if ($feedbackUploaderTest.ExitCode -ne 0) {
             throw "NearCast feedback uploader self-test failed with exit code $($feedbackUploaderTest.ExitCode)."
           }
-          ctest --test-dir build -C Release --output-on-failure
-          if ($LASTEXITCODE -ne 0) { throw "CTest failed" }
+          if ($env:TEST_FIXTURE_COMMIT) {
+            & ./.release-tooling/scripts/Invoke-NearCastReleaseCTest.ps1 -FixtureCommit $env:TEST_FIXTURE_COMMIT `
+              -SourceCommit $env:NEARCAST_DEVELOPMENT_SOURCE_COMMIT -ToolingCommit $env:GITHUB_SHA
+          } else {
+            ctest --test-dir build -C Release --output-on-failure
+            if ($LASTEXITCODE -ne 0) { throw "CTest failed" }
+          }
 
       - name: Test ControlPlane console and build changed debugger
         run: |
@@ -629,8 +645,12 @@ jobs:
       - name: Stage release notes and installer icon
         env:
           NOTES_PATH: ${{ steps.release_identity.outputs.notes-path }}
+          TEST_FIXTURE_COMMIT: ${{ inputs.receiver_test_fixture_commit }}
         run: |
           Copy-Item -LiteralPath $env:NOTES_PATH -Destination dist/release-notes.md
+          if ($env:TEST_FIXTURE_COMMIT) {
+            Add-Content -LiteralPath dist/release-notes.md -Value "`nWindows CTest receiver fixture commit $env:TEST_FIXTURE_COMMIT. Rebuilding the fixtures preserved the product EXE SHA-256."
+          }
           Copy-Item -LiteralPath resources/nearcast-app.ico -Destination dist/nearcast-app.ico
 
       - name: Transfer validated packages to the signer

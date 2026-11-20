@@ -82,6 +82,7 @@ public static class NearCastConsoleExit {
     private delegate bool Callback(IntPtr hwnd, IntPtr state);
     [DllImport("user32.dll")] private static extern bool EnumWindows(Callback callback, IntPtr state);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int size);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr hwnd, uint message, UIntPtr wParam, IntPtr lParam);
     public static bool Request(uint pid) {
@@ -90,6 +91,8 @@ public static class NearCastConsoleExit {
             uint owner;
             GetWindowThreadProcessId(hwnd, out owner);
             if (owner != pid) return true;
+            // The chrome popup shares the root window's class but has an owner (GW_OWNER).
+            if (GetWindow(hwnd, 4) != IntPtr.Zero) return true;
             var name = new StringBuilder(64);
             if (GetClassName(hwnd, name, name.Capacity) == 0 || name.ToString() != "NearCastUnifiedPresentationHost") return true;
             // PresentationExitCommand. WM_CLOSE only hides this window.

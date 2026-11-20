@@ -35,7 +35,9 @@ if ($CreateTag) {
     if ($LASTEXITCODE -ne 0 -or $reserved.logicalVersion -ne $Version -or $env:NEARCAST_RELEASE_VERSION -ne $reserved.display) { throw 'Release counter differs from the built version' }
 } else {
     $reserved = & node (Join-Path $PSScriptRoot 'build-version.mjs') reserve $Version (Get-Location).Path | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw 'Could not reserve file build counter' }
+    if ($LASTEXITCODE -ne 0 -or $reserved.logicalVersion -ne $Version -or !$reserved.build) {
+        throw 'Could not reserve a valid file build counter'
+    }
 }
 $tag = "v$($reserved.display)"
 $existing = @(Invoke-GitChecked ls-remote --tags --refs origin 'refs/tags/v*')

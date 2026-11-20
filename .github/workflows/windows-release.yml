@@ -64,9 +64,14 @@ jobs:
       prerelease: ${{ steps.release_identity.outputs.prerelease }}
       make-latest: ${{ steps.release_identity.outputs.make-latest }}
 
+    env:
+      NEARCAST_RELEASE_WORKSPACE: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}
+      NEARCAST_UI_ARTIFACTS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}/artifacts/tool-ui
+
     defaults:
       run:
         shell: pwsh
+        working-directory: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
 
     steps:
       - name: Checkout
@@ -434,16 +439,16 @@ jobs:
           cmake --build build --config Release --target nearcast_script_tools_axtpctl @parallel
           if ($LASTEXITCODE -ne 0) { throw "axtpctl build failed" }
           .\scripts\Build-NearCastFeedbackUploader.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe"
+            -OutputPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastFeedbackUploader.exe"
           .\scripts\Build-NearCastScriptToolsDownloader.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe"
+            -OutputPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastToolsManager.exe"
           .\tools\windows\na20-nt10-tail-tool\work\Build-NA20-NT10-Tail-Tool.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
-            -AxtpctlPath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe"
+            -OutputPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
+            -AxtpctlPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\axtpctl.exe"
           .\scripts\Build-NearCastGStreamerDiagnostics.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe"
+            -OutputPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe"
           .\scripts\Build-NearCastMdnsDiagnostics.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
+            -OutputPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
 
       - name: Test verified audio dependency
         run: |
@@ -465,7 +470,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $toolsManagerTest = Start-Process `
-            -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" `
+            -FilePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastToolsManager.exe" `
             -ArgumentList "--self-test-installed-version" `
             -WindowStyle Hidden `
             -Wait `
@@ -475,11 +480,11 @@ jobs:
           }
           ./scripts/Test-NearCastLaunchProfiles.ps1 -Executable build/Release/nearcast.exe
           foreach ($check in @('--self-test-launch-options','--self-test-run-args','--self-test-run-environment','--self-test-ui')) {
-            $result = Start-Process -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
+            $result = Start-Process -FilePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastToolsManager.exe" -ArgumentList $check -WindowStyle Hidden -Wait -PassThru
             if ($result.ExitCode -ne 0) { throw "Tools Manager $check failed" }
           }
           $feedbackUploaderTest = Start-Process `
-            -FilePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
+            -FilePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastFeedbackUploader.exe" `
             -ArgumentList "--self-test" `
             -WindowStyle Hidden `
             -Wait `
@@ -541,12 +546,12 @@ jobs:
             -ReleaseVersion "$env:NEARCAST_RELEASE_VERSION" `
             -PackageName "NearCast-${{ steps.release_identity.outputs.tag }}-script-tools" `
             -ControlPlaneDebuggerExePath "${{ steps.resolve_debugger.outputs.debugger-exe-path }}" `
-            -AxtpctlExePath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe" `
-            -FeedbackUploaderExePath "${{ github.workspace }}\build\script-tools\Release\NearCastFeedbackUploader.exe" `
-            -ToolsManagerExePath "${{ github.workspace }}\build\script-tools\Release\NearCastToolsManager.exe" `
-            -PairingToolExePath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
-            -GStreamerDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe" `
-            -MdnsDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
+            -AxtpctlExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\axtpctl.exe" `
+            -FeedbackUploaderExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastFeedbackUploader.exe" `
+            -ToolsManagerExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastToolsManager.exe" `
+            -PairingToolExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
+            -GStreamerDiagnosticsExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCast-GStreamer-Diagnostics.exe" `
+            -MdnsDiagnosticsExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
           .\dist\NearCast-${{ steps.release_identity.outputs.tag }}-windows-x64\nearcast.exe --version
 
       - name: Test packaged runtime with synthetic host control

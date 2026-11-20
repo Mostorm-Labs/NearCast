@@ -52,9 +52,13 @@ The runner account needs x64 MSVC 14.50 or newer, a Windows SDK, CMake, Ninja,
 Git for Windows, GitHub CLI, PowerShell 7, Bonjour, and an interactive session for UI tests.
 The workflow installs Node. Put the x64 MSVC Rust toolchain and Cargo under
 the host's `NearCastReleaseCI\rustup` and `NearCastReleaseCI\cargo`
-directories when the ControlPlane debugger needs rebuilding. If the installed Visual
-Studio provides an older compiler, the runner can use an x64 MSVC toolset under
+directories when the ControlPlane debugger needs rebuilding. If the installed
+Visual Studio provides an older compiler, the runner can use an x64 MSVC toolset under
 `%LOCALAPPDATA%\NearCastReleaseCI\MSVC` with the installed Windows SDK.
 A local dependency archive named `<locked-sha256>.zip` under
 `%LOCALAPPDATA%\NearCastReleaseCI\dependencies` is optional. The release
 checks the archive against the locked SHA-256.
+
+When the runner's working directory contains spaces, set the repository
+variable `WINDOWS_RELEASE_WORKSPACE` to a space-free junction to the same
+NearCast checkout. The runner uses that path for Windows build and test scripts.

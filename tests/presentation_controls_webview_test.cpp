@@ -1087,6 +1087,7 @@ void embeddedHost(bool windowClose){
     input.pairing={{"WebCast","AB12",""}};
     ControlsFrame waiting;waiting.pairing=input.pairing;host.Update(waiting);
     const HWND parent=GetParent(reinterpret_cast<HWND>(window));
+    check(host.RaiseWindow()&&host.WindowState().visible,"show the fixture before testing visible window controls");
     // Native hit regions use physical client coordinates. Match the product's
     // DPI context and derive probes from the canonical projection, rather than
     // assuming a 1280x720 client and 96-DPI toolbar margins.
@@ -1116,7 +1117,7 @@ void embeddedHost(bool windowClose){
     check(!host.ControlsVisible(),"source admission cannot implicitly reveal WebCast information");
     wait([&]{return !hasPoint(bannerHit.x,bannerHit.y);},"faded title removes the WebView backing completely");
     const HWND dragSurface=FindWindowExW(parent,nullptr,L"NearCastPresentationDragSurface",nullptr);
-    check(dragSurface&&(GetWindowLongPtrW(dragSurface,GWL_STYLE)&WS_VISIBLE),"separate native input owns faded title gestures under a hidden fixture");
+    check(dragSurface&&(GetWindowLongPtrW(dragSurface,GWL_STYLE)&WS_VISIBLE),"separate native input owns faded title gestures");
     check(!hasPoint(bHit.x,bHit.y),"hidden controls are not native hit targets");
     const POINT topHit{client.right-static_cast<LONG>(28*dpi/96),static_cast<LONG>(28*dpi/96)};
     check(!hasPoint(topHit.x,topHit.y),"faded window toolbar is not a native hit target");

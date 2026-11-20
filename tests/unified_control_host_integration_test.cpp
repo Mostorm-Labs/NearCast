@@ -202,13 +202,19 @@ void CheckStartupSelections(const std::filesystem::path& data) {
     }
 }
 void CheckWindowControl(const std::filesystem::path& data){
-    casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
-    options.syntheticOutput=true;options.visible=false;options.controlPort=0;options.settingsPath=data/"window-settings.json";
-    options.startupOverrides={{"enabledProtocols",Json::array()}};
-    std::string error;require(host.Start(std::move(options),error),"isolated UI/control host starts hidden");Rpc rpc(host);
+    casting::UnifiedCastHost host;
+    const auto start=[&]{
+        casting::UnifiedCastHostOptions options;
+        options.syntheticOutput=true;options.visible=false;options.controlPort=0;options.settingsPath=data/"window-settings.json";
+        options.settingsStore=control::OpenPresentationSettingsStore(options.settingsPath);
+        options.startupOverrides={{"enabledProtocols",Json::array()}};
+        std::string error;require(host.Start(std::move(options),error),"isolated UI/control host starts hidden");
+    };
+    start();Rpc rpc(host);
     const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
     const auto epoch=host.Control()->RuntimeInstanceId();const auto before=rpc.Success("cast.getWindowState",Json::object());
-    require(before["hasWindow"]==true && before["visible"]==false && before["mode"]=="normal" && before["fullscreen"]==false,"borderless startup reports truthful existing hidden window");
+    require(before["hasWindow"]==true && before["visible"]==false && before["mode"]=="fullscreen" && before["fullscreen"]==true,
+        "new receiver prepares a fullscreen window without showing it");
     auto raised=rpc.Success("cast.setWindowState",{{"alwaysOnTop",true}});
     require(raised["visible"]==true && raised["alwaysOnTop"]==false,"real AXTP restores hidden window with a raise-once action");
     SendMessageW(parent,WM_CLOSE,0,0);require(!host.Controls()->CloseRequested()&&!IsWindowVisible(parent),"close retains the same listening control host");
@@ -216,7 +222,21 @@ void CheckWindowControl(const std::filesystem::path& data){
     SendMessageW(parent,WM_SYSCOMMAND,SC_MINIMIZE,0);raised=rpc.Success("cast.setWindowState",{{"alwaysOnTop",true}});
     require(raised["visible"]==true&&!IsIconic(parent)&&host.Control()->RuntimeInstanceId()==epoch,"control can override minimization without restarting media/runtime");
     require(rpc.Call("cast.setWindowState",{{"alwaysOnTop",true},{"fullscreen",true}})["status"]["code"]==3,"unsupported window mutations are not silently acknowledged");
-    require(rpc.Snapshot()["sessions"].empty(),"raise never invents a media session");host.Stop();
+    require(rpc.Snapshot()["sessions"].empty(),"raise never invents a media session");
+    auto preference=rpc.Params();
+    preference["patch"]={{"startupWindowMode","windowed"}};
+    preference["persist"]=true;
+    preference["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
+    rpc.Success("cast.setPresentationSettings",preference);
+    require(rpc.Done(preference)["settingsResult"]["applicationStatus"]=="pendingRestart"&&host.Controls()->WindowState().fullscreen,
+        "AXTP saves windowed startup without resizing the running fullscreen window");
+    host.Stop();start();Rpc restarted(host);
+    const auto next=restarted.Snapshot();
+    require(next["window"]["mode"]=="normal"&&next["window"]["visible"]==false&&
+        next["presentationSettings"]["activeStartup"]["startupWindowMode"]=="windowed"&&
+        next["presentationSettings"]["applied"]["startupWindowMode"]=="windowed",
+        "stored startup window mode applies after a real host restart");
+    host.Stop();
 }
 void CheckPasswordReconnectPrompt(const std::filesystem::path& data){
     struct PasswordObserver final:airplay::ProtocolObserver {

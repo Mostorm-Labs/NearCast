@@ -1080,6 +1080,11 @@ void authPromptHost(){
 }
 void embeddedHost(bool windowClose){
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
+    struct RestoreCursor {
+        POINT saved{};
+        RestoreCursor(){check(GetCursorPos(&saved),"save the desktop cursor");}
+        ~RestoreCursor(){SetCursorPos(saved.x,saved.y);}
+    } cursor;
     PresentationControlsHost host;const bool started=host.Start(false,{TopBarTrigger::CanvasClick,true,false,true,true,true,true});check(started,host.Error().c_str());
     const auto window=host.VideoWindowHandle();check(IsWindow(reinterpret_cast<HWND>(window)),"product host exposes real borrowed video HWND");
     nearcast::presentation::PresentationControlTarget a{{"host-A",1},0,1,1},b{{"host-B",1},1,1,1};
@@ -1088,6 +1093,9 @@ void embeddedHost(bool windowClose){
     ControlsFrame waiting;waiting.pairing=input.pairing;host.Update(waiting);
     const HWND parent=GetParent(reinterpret_cast<HWND>(window));
     check(host.RaiseWindow()&&host.WindowState().visible,"show the fixture before testing visible window controls");
+    const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1280,720);
+    check(SetWindowPos(parent,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,
+        SWP_NOZORDER|SWP_NOACTIVATE),"fit the fixture to the physical display");
     // Native hit regions use physical client coordinates. Match the product's
     // DPI context and derive probes from the canonical projection, rather than
     // assuming a 1280x720 client and 96-DPI toolbar margins.
@@ -1112,6 +1120,13 @@ void embeddedHost(bool windowClose){
     waiting.waitingShares.clear();host.Update(waiting);
     wait([&]{return !hasPoint(guideHit.x,guideHit.y);},"disconnect removes artwork from native clipping");
     wait([&]{return !host.ControlsVisible();},"pre-share information fades while retaining the shared transparent drag input");
+    // Refresh polls the physical cursor as well as handling native messages.
+    // Give both paths the same position before exercising a stationary cursor.
+    POINT fixedCursor=bTouch;
+    check(ClientToScreen(reinterpret_cast<HWND>(window),&fixedCursor),"map the stationary cursor to the test desktop");
+    check(GetAncestor(WindowFromPoint(fixedCursor),GA_ROOTOWNER)==parent,"cursor stays on the owned fixture");
+    check(SetCursorPos(fixedCursor.x,fixedCursor.y),"place the cursor at the repeated native message position");
+    SendMessageW(parent,WM_TIMER,1,0);
     host.Update(input);
     SendMessageW(parent,WM_TIMER,1,0); // Apply the queued frame before the synthetic click.
     check(!host.ControlsVisible(),"source admission cannot implicitly reveal WebCast information");

@@ -263,6 +263,9 @@ private:
 }
 
 bool IsPresentationSettingValue(const std::string& field,const Json& value) {
+    if(field=="topBarTrigger")return value=="none"||value=="top-click"||value=="canvas-click";
+    if(field=="topBarShowCastCode"||field=="topBarShowDebug")return value.is_boolean();
+    if(field=="startupWindowMode")return value=="fullscreen"||value=="windowed";
     if(field=="presentationAutoEnter"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick")return value.is_boolean();
     if(field=="presentationMode")return value=="manual"||value=="automatic";
     if(field=="presentationSidebar")return value=="left"||value=="right";

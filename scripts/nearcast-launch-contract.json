@@ -24,7 +24,13 @@
       "autoEnter": true
     },
     "contentAdaptation": "auto-fit",
-    "layoutMode": "presentation"
+    "layoutMode": "presentation",
+    "window": {
+      "topBarTrigger": "none",
+      "topBarShowCastCode": true,
+      "topBarShowDebug": false,
+      "startupWindowMode": "fullscreen"
+    }
   },
   "settingsPersistence": true,
   "settingsOwner": "receiver",

@@ -438,7 +438,10 @@ void Run() {
     require(expected && fingerprint==expected,"test refuses original audio dependency");
     Rpc rpc(host);auto caps=rpc.Success("cast.getControlCapabilities",Json::object());
     require(rpc.Call("cast.getControlCapabilities",Json::array())["status"]["code"]==10,"non-object parameters retain type through Axent and are rejected");
-    require(caps.at("presentationSettings").at("fields").size()==18&&caps.contains("meetingPresentation"),"actual product advertises canvas, automatic entry and primary selection preferences");
+    const auto fields=caps.at("presentationSettings").at("fields");
+    for(const auto* key:{"topBarTrigger","topBarShowCastCode","topBarShowDebug","startupWindowMode"})
+        require(std::find(fields.begin(),fields.end(),key)!=fields.end(),"actual product advertises window preferences");
+    require(caps.contains("meetingPresentation"),"actual product advertises meeting preferences");
     const auto info=rpc.Success("device.getInfo",Json::object());require(info["identity"]["deviceId"]=="endpoint/isolated-control-host","device info independent of HID leases");
     wire->opened();host.Poll();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");
     host.Poll();host.Poll();require(codeHandoffs==1,"opt-in startup WebCast code handoff occurs exactly once before first source");

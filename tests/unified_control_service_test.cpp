@@ -73,6 +73,8 @@ struct Fixture {
         options.startup["capacity"]=2;options.startup["contentAdaptation"]="fixed";options.startup["audioControlMode"]="automatic";
         options.defaults["capacity"]=2;options.defaults["contentAdaptation"]="fixed";options.defaults["audioControlMode"]="automatic";
         options.monotonicNow=[this]{return now;};if(configure)configure(options);
+        for(const auto* field:{"topBarTrigger","topBarShowCastCode","topBarShowDebug","startupWindowMode"})
+            if(options.startup.contains(field))state["windowPreferences"][field]=options.startup.at(field);
         UnifiedControlOwner owner;
         owner.capture=[this]{return state;};
         owner.publish=[this](auto batch){for(auto& event:batch)events.push_back(std::move(event));return true;};
@@ -103,6 +105,7 @@ struct Fixture {
             if(field=="layoutMode")state["presentation"]["layoutMode"]=value;
             if(field=="audioControlMode")state["audioPolicy"]["controlMode"]=value;
             if(field=="audioMixMode")state["audioPolicy"]["mixMode"]=value;
+            if(state.contains("windowPreferences")&&state["windowPreferences"].contains(field))state["windowPreferences"][field]=value;
             const std::map<std::string,std::string> meetingFields={{"presentationAutoEnter","autoEnter"},{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationGridOnDoubleClick","gridOnDoubleClick"}};
             if(const auto key=meetingFields.find(field);key!=meetingFields.end())state["presentation"]["meeting"][key->second]=value;
             return UnifiedOwnerResult{true,true,Status::success(),"INTENT_APPLIED","notApplicable"};
@@ -551,6 +554,28 @@ void MeetingContracts(){
     Require(!f.service->Call("cast.setPresentationFocus",invalid).status.ok(),"Focus rejects page rather than partially mutating");
     std::cout<<"Meeting exact target, dedup, revision and field persistence passed\n";
 }
+void WindowPreferences(){
+    Fixture f;
+    const std::vector<std::pair<std::string,Json>> live={{"topBarTrigger","canvas-click"},{"topBarShowCastCode",false},{"topBarShowDebug",true}};
+    const auto start=f.Snapshot()["presentationSettings"];
+    Require(start["configured"].value("topBarTrigger",std::string{})=="none", "fresh RX hides top bar");
+    Require(start["configured"]["topBarShowCastCode"]==true&&start["configured"]["topBarShowDebug"]==false,"top bar defaults to code on and debug off");
+    Require(start["activeStartup"]["startupWindowMode"]=="fullscreen","fresh RX starts fullscreen");
+    for(const auto& [field,value]:live){
+        const auto command=f.Settings(field,value,true);
+        Require(f.service->Call("cast.setPresentationSettings",command).status.ok(),"window policy accepts advertised values");
+        Require(f.Wait(command)["settingsResult"]["applicationStatus"]=="applied","window policy is confirmed by the owner");
+        Require(f.Snapshot()["presentationSettings"]["applied"][field]==value&&f.store->Read().overrides[field]==value,"live window preference is reported and saved");
+    }
+    const auto invalid=f.Settings("topBarShowDebug","true",false);
+    Require(!f.service->Call("cast.setPresentationSettings",invalid).status.ok(),"window booleans require JSON boolean values");
+    const auto calls=f.liveCalls;
+    const auto windowed=f.Settings("startupWindowMode","windowed",true);
+    Require(f.service->Call("cast.setPresentationSettings",windowed).status.ok(),"windowed startup accepted");
+    Require(f.Wait(windowed)["settingsResult"]["applicationStatus"]=="pendingRestart"&&f.liveCalls==calls,"startup setting never changes the running window");
+    const auto after=f.Snapshot()["presentationSettings"];
+    Require(after["activeStartup"]["startupWindowMode"]=="fullscreen"&&after["persistedValues"]["startupWindowMode"]=="windowed","active and next-start window modes stay separate");
 }
-int main(){try{LegacySourceProjection();P0();WebCastBackendContracts();CanvasLimits();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();MeetingContracts();std::cout<<"Unified control service and real store tests passed\n";return 0;}
+}
+int main(){try{LegacySourceProjection();P0();WebCastBackendContracts();CanvasLimits();Settings();Files();LimitsAndRaces();SettingsContracts();Synchronization();EncodingAndPrivacy();ConcurrentCommitBoundary();FailureObservations();MeetingContracts();WindowPreferences();std::cout<<"Unified control service and real store tests passed\n";return 0;}
 catch(const std::exception& error){std::cout<<"FAIL: "<<error.what()<<'\n';return 1;}}

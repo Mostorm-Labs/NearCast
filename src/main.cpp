@@ -1354,7 +1354,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand)
         const auto stored=unified?nearcast::control::ReadPresentationSettingsFile(nearcast::control::ReceiverSettingsFilePath()):
             nearcast::control::SettingsStoreObservation{};
         const auto overrides=nlohmann::json::parse(parsed.options.presentationStartupOverrides);
-        auto startup=nearcast::control::ResolvePresentationSettings(nearcast::control::DefaultUnifiedControlOptions().defaults,stored,overrides);
+        auto startup=nearcast::control::ResolvePresentationSettings(nearcast::control::DefaultUnifiedControlOptions().defaults,
+            stored,overrides,unified&&parsed.options.internalDebug);
         startup["profileHint"]=profile;
         const bool supported=profile=="legacy"?overrides.empty():(!parsed.options.legacyCaptureOptionsExplicit &&
             parsed.options.sourceMode==AppSourceMode::All && parsed.options.airplay.authMode!=AirPlayAuthMode::FixedPassword &&

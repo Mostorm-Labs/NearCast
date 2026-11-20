@@ -11,7 +11,8 @@ export const settingsDefaults: JsonObject = {
   layoutMode: "presentation", contentAdaptation: "auto-fit", audioControlMode: "manual", audioMixMode: "exclusive",
   capacity: 1, enabledProtocols: ["hid", "airplay"], profileHint: "unified",
   presentationAutoEnter: true, presentationMode: "automatic", presentationSidebar: "right", presentationAudioFollow: true, presentationFocusOnDoubleClick: true, presentationGridOnDoubleClick: false,
-  canvasMode: "adaptive", baseWidth: 1280, baseHeight: 720, maxWidth: 1920, maxHeight: 1080
+  canvasMode: "adaptive", baseWidth: 1280, baseHeight: 720, maxWidth: 1920, maxHeight: 1080,
+  topBarTrigger: "none", topBarShowCastCode: true, topBarShowDebug: false, startupWindowMode: "fullscreen"
 };
 const mutations = new Set(["cast.stopPresentation", "cast.setSessionAudioEnabled", "cast.setPresentationSettings", "cast.setPresentationFocus"]);
 const featureEvents = new Set(["cast.receiversChanged", "cast.sessionsChanged", "cast.presentationChanged",

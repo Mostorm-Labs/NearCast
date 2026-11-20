@@ -10,6 +10,12 @@ inline constexpr unsigned PresentationExitCommand=0xC002;
 struct PresentationWindowState {
     bool exists=false,visible=false,minimized=false,maximized=false,fullscreen=false;
 };
+enum class TopBarTrigger { None, TopClick, CanvasClick };
+struct PresentationTopBarOptions {
+    TopBarTrigger trigger=TopBarTrigger::None;
+    bool showCastCode=true;
+    bool showDebug=false;
+};
 // Product-owned shared UI surface, independent of protocol/graph lifecycles.
 // Stop the media runtime before destroying this borrowed video HWND owner.
 class PresentationControlsHost {
@@ -19,7 +25,8 @@ public:
     // Creates hidden windows. Media/pre-share activity may show the presentation;
     // auth alone uses a separate AirPlay-only prompt when allowDisplay is true.
     // Explicit control-plane raise remains available.
-    bool Start(bool allowDisplay=true,bool internalDebug=false);
+    bool Start(bool allowDisplay=true,PresentationTopBarOptions topBar={},bool startupFullscreen=false);
+    bool SetTopBarOptions(PresentationTopBarOptions);
     PresentationWindowState WindowState() const;
     // Visual strip state is separate from its transparent drag input region.
     bool ControlsVisible() const;

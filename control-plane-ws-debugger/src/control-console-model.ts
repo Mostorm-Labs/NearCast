@@ -1,6 +1,6 @@
 import type { JsonObject, JsonValue } from "./unified-control";
 
-export type SettingDefinition = { key: string; label: string; group: string; choices?: JsonValue[]; restart?: boolean; kind?: "protocols" | "capacity" | "dimension" };
+export type SettingDefinition = { key: string; label: string; group: string; choices?: JsonValue[]; choiceLabels?: Record<string, string>; restart?: boolean; kind?: "protocols" | "capacity" | "dimension" };
 export const settingDefinitions: SettingDefinition[] = [
   { key: "layoutMode", label: "Layout", group: "Layout & audio", choices: ["grid", "presentation"] },
   { key: "contentAdaptation", label: "Content adaptation", group: "Layout & audio", choices: ["auto-fit", "fixed"] },
@@ -17,6 +17,12 @@ export const settingDefinitions: SettingDefinition[] = [
   { key: "baseHeight", label: "Base height", group: "Canvas", kind: "dimension" },
   { key: "maxWidth", label: "Maximum width", group: "Canvas", kind: "dimension" },
   { key: "maxHeight", label: "Maximum height", group: "Canvas", kind: "dimension" },
+  { key: "topBarTrigger", label: "Show top bar", group: "Window", choices: ["none", "top-click", "canvas-click"],
+    choiceLabels: { none: "Never", "top-click": "Click the top of the picture", "canvas-click": "Click anywhere on the picture" } },
+  { key: "topBarShowCastCode", label: "Cast Code in top bar", group: "Window", choices: [true, false] },
+  { key: "topBarShowDebug", label: "Debug settings button", group: "Window", choices: [true, false] },
+  { key: "startupWindowMode", label: "Window on startup", group: "Window", choices: ["fullscreen", "windowed"],
+    choiceLabels: { fullscreen: "Fullscreen", windowed: "Windowed" }, restart: true },
   { key: "capacity", label: "Source capacity", group: "Next startup", kind: "capacity", choices: [1, 2, 4, 9, 16], restart: true },
   { key: "enabledProtocols", label: "Enabled receivers", group: "Next startup", kind: "protocols", restart: true },
   { key: "profileHint", label: "Receiver profile", group: "Next startup", choices: ["unified", "legacy"], restart: true }

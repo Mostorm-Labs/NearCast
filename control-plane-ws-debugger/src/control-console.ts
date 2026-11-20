@@ -135,7 +135,7 @@ export class ControlConsole {
           ${panel("settings", "settings-workspace", `
             <p class="settings-help"></p>
             <nav class="setting-tabs" aria-label="Settings groups">
-              ${["Layout & audio", "Meeting", "Canvas", "Next startup"].map((group, i) =>
+              ${[...new Set(settingDefinitions.map(d => d.group))].map((group, i) =>
                 `<button data-group="${escape(group)}" aria-pressed="${i === 0}">${escape(group)}</button>`).join("")}
             </nav>
             <div class="setting-rows">
@@ -151,8 +151,8 @@ export class ControlConsole {
                       </fieldset>` : d.kind === "dimension" ?
                         `<input type="number" min="1" max="${canvasDimensionLimit(d.key)}" step="1" aria-label="${d.label}">` :
                         `<select aria-label="${d.label}">${(d.choices ?? []).map(value =>
-                          `<option value="${escape(JSON.stringify(value))}">${escape(displayValue(value))}</option>`).join("")}</select>`}
-                    <button class="secondary-action" data-apply="${d.key}">${d.restart ? "Preview command" : "Apply"}</button>
+                          `<option value="${escape(JSON.stringify(value))}">${escape(d.choiceLabels?.[String(value)] ?? displayValue(value))}</option>`).join("")}</select>`}
+                    <button class="secondary-action" data-apply="${d.key}">${d.restart ? "Save for next launch" : "Apply"}</button>
                   </div>
                   <div class="setting-values"></div>
                   <div class="setting-flags" role="status"></div>
@@ -260,7 +260,7 @@ export class ControlConsole {
         if (button.dataset.apply) {
           const key = button.dataset.apply, row = root.querySelector<HTMLElement>(`[data-field="${key}"]`)!;
           const restart=settingDefinitions.find(d=>d.key===key)?.restart===true;
-          if(restart&&!this.supportsReceiverSettings()){this.previewStartup();return;}
+          if(restart&&key!=="startupWindowMode"&&!this.supportsReceiverSettings()){this.previewStartup();return;}
           const value = this.readDraft(row), persist = restart || root.querySelector<HTMLInputElement>("[data-console-persist]")!.checked;
           this.mutate("cast.setPresentationSettings", { patch: { [key]: value }, persist });
           return;
@@ -500,7 +500,8 @@ export class ControlConsole {
     for (const definition of settingDefinitions) {
       const row = this.root.querySelector<HTMLElement>(`[data-field="${definition.key}"]`)!, facts = settingFacts(snapshot, caps, definition.key);
       const value = this.drafts.get(definition.key) ?? facts.configured;
-      const disabled=locked || !facts.supported || facts.locked || (managed && definition.restart===true && !canPersist);
+      const disabled=locked || !facts.supported || facts.locked ||
+        (definition.restart===true&&(managed||definition.key==="startupWindowMode")&&!canPersist);
       row.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input,select").forEach(input => {
         input.disabled = disabled;
         if (definition.kind === "dimension" && input instanceof HTMLInputElement)
@@ -511,7 +512,7 @@ export class ControlConsole {
       });
       const apply=row.querySelector<HTMLButtonElement>("[data-apply]")!;
       apply.disabled=disabled;
-      if(definition.restart)apply.textContent=managed?"Save for next launch":"Preview command";
+      if(definition.restart)apply.textContent=managed||definition.key==="startupWindowMode"?"Save for next launch":"Preview command";
       if(definition.key==="layoutMode")row.querySelector<HTMLOptionElement>('option[value=\'"presentation"\']')!.disabled=unified.targets().length===0;
       row.querySelector(".setting-values")!.textContent = `Configured: ${displayValue(facts.configured)}  ·  Applied: ${displayValue(facts.applied)}  ·  Saved: ${displayValue(facts.saved)}${definition.restart ? `  ·  Startup: ${displayValue(facts.startup)}` : ""}`;
       const draft = this.drafts.has(definition.key) && JSON.stringify(value) !== JSON.stringify(facts.configured);

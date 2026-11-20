@@ -1944,6 +1944,9 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME PresentationChromeMaterialTest COMMAND PresentationControlsWebViewTest --material-only)
     add_test(NAME PresentationNativeBackdropTest COMMAND PresentationControlsWebViewTest --native-backdrop-only)
     add_test(NAME PresentationControlsPageTest COMMAND PresentationControlsWebViewTest --page-only)
+    add_test(NAME PresentationWindowPreferencesTest COMMAND PresentationControlsWebViewTest --window-preferences-only)
+    set_tests_properties(PresentationWindowPreferencesTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
+        ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     find_program(NEARCAST_TEST_NODE NAMES node)
     if(NEARCAST_TEST_NODE AND EXISTS "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
         add_test(NAME PresentationLayoutSelectorTest COMMAND "${NEARCAST_TEST_NODE}"

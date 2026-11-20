@@ -119,7 +119,7 @@ bool AirPlayPasswordToast::Paint(){
             }
             continue;
         }
-        text(wide(entry.label),{left,px(7),right,px(23)},11,RGB(148,163,184),L"Segoe UI",FW_NORMAL);
+        text(webcast_?L"Cast Code":L"AirPlay Code",{left,px(7),right,px(23)},11,RGB(148,163,184),L"Segoe UI",FW_NORMAL);
         surface.Text(wide(entry.code),{left,px(23),right,px(49)},px(24),RGB(255,255,255),L"Consolas",FW_SEMIBOLD,px(3));
     }
     return surface.Present(window_);

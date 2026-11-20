@@ -408,6 +408,27 @@ try {
   assert.equal(await page.locator('[data-apply="capacity"]').isDisabled(),true);
   await page.waitForFunction(()=>document.querySelector('[data-airplay-rename]').textContent==='Rename for this run'&&!document.querySelector('[data-airplay-rename]').disabled,undefined,{timeout:2500});
   assert.equal(writes.length,19,'read-only mode sends no extra requests that change settings');
+  await page.locator('[data-group="Window"]').click();
+  assert.equal(await page.locator('[data-apply="topBarTrigger"]').isDisabled(),true);
+  const windowDefaults={topBarTrigger:'none',topBarShowCastCode:true,topBarShowDebug:false,startupWindowMode:'fullscreen'};
+  caps.presentationSettings.fields.push(...Object.keys(windowDefaults));
+  caps.presentationSettings.supportsPersistence=true;prefs.supportsPersistence=true;
+  for(const key of ['configured','applied','persistedValues'])
+    Object.assign(snapshot.presentationSettings[key],windowDefaults);
+  snapshot.presentationSettings.activeStartup.startupWindowMode='fullscreen';
+  await page.locator('[data-refresh]').click();
+  await page.waitForFunction(()=>!document.querySelector('[data-apply="topBarTrigger"]').disabled);
+  assert.equal(await page.locator('[data-field="topBarTrigger"] select').inputValue(),'"none"');
+  await page.locator('[data-field="topBarTrigger"] select').selectOption('"top-click"');
+  await page.locator('[data-apply="topBarTrigger"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-field="topBarTrigger"] .setting-values').textContent.includes('Configured: top-click'));
+  assert.deepEqual(writes.at(-1).params.patch,{topBarTrigger:'top-click'});
+  assert.equal(writes.at(-1).params.persist,false);
+  await page.locator('[data-field="startupWindowMode"] select').selectOption('"windowed"');
+  await page.locator('[data-apply="startupWindowMode"]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-field="startupWindowMode"] .setting-flags').textContent.includes('Restart pending'));
+  assert.deepEqual(writes.at(-1).params.patch,{startupWindowMode:'windowed'});
+  assert.equal(writes.at(-1).params.persist,true);
   const out=process.env.NEARCAST_UI_ARTIFACTS;
   if (out) {
     await mkdir(out,{recursive:true});

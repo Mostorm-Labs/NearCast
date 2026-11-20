@@ -69,5 +69,5 @@ private:
 std::string NewControlUuid();
 UnifiedControlOptions DefaultUnifiedControlOptions();
 ControlJson ResolvePresentationSettings(const ControlJson& defaults, const SettingsStoreObservation& stored,
-    const ControlJson& startupOverrides = ControlJson::object());
+    const ControlJson& startupOverrides = ControlJson::object(), bool internalDebug = false);
 } // namespace nearcast::control

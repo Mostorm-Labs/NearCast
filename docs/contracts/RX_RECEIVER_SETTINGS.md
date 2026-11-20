@@ -14,6 +14,10 @@ Unified RX 是接收端偏好的保存方。配置文件位于
 | AirPlay - 随机密码开关 | 关闭 | `--airplay-password` | `cast.setReceiverSettings` 的 `airplayRandomPassword`，重启后生效 |
 | 呈现 - 布局、音频与画布 | 见启动合同与能力回报 | 仍接受已有呈现参数，本次运行覆盖 | `cast.setPresentationSettings`，按能力中声明的即时或重启生效 |
 | 画布 - 基准与上限 | 基准 1280×720，上限 1920×1080 | 读取 RX 的画布偏好 | `cast.setPresentationSettings` 写入 `baseWidth`、`baseHeight`、`maxWidth` 或 `maxHeight` |
+| 窗口 - 顶栏显示方式 | 不显示 | 读取 RX 的窗口偏好 | `topBarTrigger` - `none` 不显示、`top-click` 点击画面顶部、`canvas-click` 点击画面任意位置，即时生效 |
+| 窗口 - 顶栏 Cast Code | 显示 | 读取 RX 的窗口偏好 | `topBarShowCastCode` - 布尔值，即时生效 |
+| 窗口 - 调试设置按钮 | 不显示 | 读取 RX 的窗口偏好 | `topBarShowDebug` - 布尔值，即时生效 |
+| 窗口 - 启动模式 | 全屏 | 读取 RX 的窗口偏好 | `startupWindowMode` - `fullscreen` 全屏、`windowed` 窗口，下次启动生效 |
 
 对每个字段依次使用本次显式参数、已保存值、内置默认值。上表前四项的有效启动
 参数在 RX 启动后作为一次写入保存，其他字段保持原值。未传参数时读取已保存偏好。
@@ -26,6 +30,11 @@ AirPlay。后续只传 `-r` 即可复用已保存的密码开关。旧 Launcher 
 `--launch-check` 只读配置并预览解析结果。实际启动时，可从 Launcher 的结果文件
 查看生效值和 `settingsStorageState`。若本次参数已用于启动但未能落盘，通过
 `settingsPersistError` 和启动提示报告。
+
+接收端按启动模式准备窗口，收到投屏或共享请求时按既有规则显示。F11
+可切换当前全屏状态，Esc 可退出全屏。反控期间顶栏收起，避免遮挡远程输入。
+`--internal-debug` 在未保存相应字段时，为本次启动选用点击顶部和显示调试按钮。
+桌面上方的独立弹窗显示 `Cast Code` 或 `AirPlay Code`，按原有的配对与认证流程显示。
 
 ## WS
 

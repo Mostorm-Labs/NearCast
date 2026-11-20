@@ -22,6 +22,12 @@ namespace {
 using Json=control::ControlJson;
 using Status=axent::control::ControlStatus;
 namespace gst=media::gstreamer::presentation;
+ui::PresentationTopBarOptions TopBarOptions(const Json& settings){
+    const auto& trigger=settings.at("topBarTrigger");
+    return {trigger=="canvas-click"?ui::TopBarTrigger::CanvasClick:
+        trigger=="top-click"?ui::TopBarTrigger::TopClick:ui::TopBarTrigger::None,
+        settings.at("topBarShowCastCode").get<bool>(),settings.at("topBarShowDebug").get<bool>()};
+}
 Json TouchTarget(const Json& t){return {{"sessionId",t.at("session").at("id")},{"sessionGeneration",t.at("session").at("generation")},
     {"slotId",std::to_string(t.at("slotId").get<std::uint32_t>())},{"bindingGeneration",t.at("bindingGeneration")},{"lifecycleGeneration",t.at("lifecycleGeneration")}};}
 std::optional<presentation::PresentationControlTarget> ParseTouchTarget(const Json& value){
@@ -86,6 +92,7 @@ public:
 struct UnifiedCastHost::Impl {
     UnifiedCastHostOptions options;
     Json airplayPreferences;
+    Json appliedWindowPreferences;
     std::string automaticAirPlayName;
     std::shared_ptr<gst::HidConcurrentPresentationRuntime> runtime;
     std::unique_ptr<ui::PresentationControlsHost> ui;
@@ -1028,7 +1035,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
             config.lockedFields.push_back("profileHint");
             observed.overrides.erase("profileHint");
         }
-        s.startup=control::ResolvePresentationSettings(config.defaults,observed,s.options.startupOverrides);
+        s.startup=control::ResolvePresentationSettings(config.defaults,observed,s.options.startupOverrides,s.options.internalDebug);
         s.startup["profileHint"]="unified";
         s.automaticAirPlayName=s.options.airplay.name;
         s.airplayPreferences=control::ResolveAirPlayPreferences(observed,s.options.startupPreferences,s.options.airplay.randomPassword);
@@ -1041,7 +1048,15 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         bootstrap.runtimeBinDirectory=(root/"bin").u8string();bootstrap.pluginPath=(root/"lib/gstreamer-1.0").u8string();
         bootstrap.pluginSystemPath=bootstrap.pluginPath;bootstrap.pluginScanner=(root/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();
         if(!media::gstreamer::ConfigureGStreamerRuntime(bootstrap))throw std::runtime_error("GStreamer bootstrap failed");
-        if(s.options.controls) {s.ui=std::make_unique<ui::PresentationControlsHost>();if(!s.ui->Start(s.options.visible,s.options.internalDebug))throw std::runtime_error(s.ui->Error());}
+        s.appliedWindowPreferences=Json::object();
+        if(s.options.controls){
+            s.ui=std::make_unique<ui::PresentationControlsHost>();
+            if(!s.ui->Start(s.options.visible,TopBarOptions(s.startup),s.startup.at("startupWindowMode")=="fullscreen"))
+                throw std::runtime_error(s.ui->Error());
+            for(const auto* field:{"topBarTrigger","topBarShowCastCode","topBarShowDebug"})
+                s.appliedWindowPreferences[field]=s.startup.at(field);
+            s.appliedWindowPreferences["startupWindowMode"]=s.ui->WindowState().fullscreen?"fullscreen":"windowed";
+        }
         s.runtime=std::make_shared<gst::HidConcurrentPresentationRuntime>();gst::HidUnifiedPresentationOptions output;
         output.outputMode=s.options.syntheticOutput?gst::PresentationOutputMode::SyntheticTest:gst::PresentationOutputMode::Product;
         output.mediaDiagnostics=s.options.mediaDiagnostics;
@@ -1120,6 +1135,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         control::UnifiedControlOwner callbacks;
         callbacks.capture=[&s]{
             auto projection=s.adapter->Capture();
+            projection["windowPreferences"]=s.appliedWindowPreferences;
             webcast::WebCastBackendObservation backend;
             if(s.web)backend=s.web->BackendObservation();
             else if(s.Enabled("webcast")) {
@@ -1140,7 +1156,14 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         };
         callbacks.mutatePresentation=[&s](const auto& target,bool stop,bool enabled){return s.adapter->Mutate(target,stop,enabled);};
         callbacks.mutateFocus=[&s](const auto& command){return s.adapter->MutateFocus(command);};
-        callbacks.applySetting=[&s](const auto& field,const auto& value){return s.adapter->ApplySetting(field,value);};
+        callbacks.applySetting=[&s](const auto& field,const auto& value){
+            if(field.rfind("topBar",0)!=0)return s.adapter->ApplySetting(field,value);
+            auto next=s.appliedWindowPreferences;
+            next[field]=value;
+            if(!s.ui||!s.ui->SetTopBarOptions(TopBarOptions(next)))return control::UnifiedOwnerResult{};
+            s.appliedWindowPreferences=std::move(next);
+            return control::UnifiedOwnerResult{true,false,Status::success(),"WINDOW_POLICY_APPLIED","notApplicable"};
+        };
         callbacks.publish=[&s](auto events){return s.endpoint.PublishUnifiedEvents(std::move(events));};
         s.touchback.observe=[&s](const Json& target){return s.ObserveTouchback(target);};
         s.touchback.observeMaster=[&s]{return s.MasterState();};

@@ -144,6 +144,8 @@ if($Executable) {
         if($debugProcess.ExitCode){throw "Internal debug launch check failed: $debugErrors"}
         $debugActual=$debugJson|ConvertFrom-Json
         if($debugActual.internalDebug -ne $debugEnabled -or $debugActual.runtimeInitialized -or $debugActual.startup.capacity -ne 4 -or ($debugActual.startup.enabledProtocols -join ',') -ne 'webcast' -or $debugActual.ignoredOptions.Count){throw 'Internal debug flag must not alter protocols/capacity or initialize the receiver'}
+        $expectedTrigger=if($debugEnabled){'top-click'}else{'none'}
+        if($debugActual.startup.topBarTrigger -ne $expectedTrigger -or $debugActual.startup.topBarShowDebug -ne $debugEnabled){throw 'Internal debug window defaults drifted'}
     }
     $start=[Diagnostics.ProcessStartInfo]::new([IO.Path]::GetFullPath($Executable));$start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
     $start.EnvironmentVariables['NEARCAST_RX_SETTINGS_FILE']=$settingsFile
@@ -153,6 +155,9 @@ if($Executable) {
     $actual=$json|ConvertFrom-Json
     foreach($pair in @(@('layoutMode','layoutMode'),@('capacity','capacity'),@('contentAdaptation','contentAdaptation'),@('audioControlMode','audioControl'),@('audioMixMode','audioMix'),@('profileHint','profile'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.($pair[1])){throw 'Machine contract drifted from EXE defaults'}}
     foreach($pair in @(@('presentationAutoEnter','autoEnter'),@('presentationMode','mode'),@('presentationSidebar','sidebar'),@('presentationAudioFollow','audioFollow'),@('presentationFocusOnDoubleClick','focusOnDoubleClick'),@('presentationGridOnDoubleClick','gridOnDoubleClick'))) {if($actual.startup.($pair[0]) -ne $contract.defaults.presentation.($pair[1])){throw 'Presentation launch contract default drift'}}
+    foreach($setting in $contract.defaults.window.PSObject.Properties) {
+        if($actual.startup.($setting.Name) -ne $setting.Value){throw "Window launch contract default drift: $($setting.Name)"}
+    }
     if((($actual.startup.enabledProtocols|Sort-Object) -join ',') -ne (($contract.defaults.protocols|Sort-Object) -join ',') -or
         !$actual.settingsPersistence -or $actual.runtimeInitialized -or $actual.settingsStorageState -ne 'absent' -or
         $actual.airplayAuthentication -ne 'none' -or $actual.airplayName -notmatch '^nearcast-[0-9a-z]{4}$' -or

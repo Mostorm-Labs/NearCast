@@ -915,7 +915,7 @@ void backgroundHost(){
 }
 void authPromptHost(){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    PresentationControlsHost host;check(host.Start(),host.Error().c_str());
+    PresentationControlsHost host;check(host.Start(true,{TopBarTrigger::CanvasClick}),host.Error().c_str());
     const HWND video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
     const DWORD uiThread=GetWindowThreadProcessId(parent,nullptr);
     const auto prompt=[&]{
@@ -996,7 +996,8 @@ void authPromptHost(){
     wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"owned presentation is actually foreground before testing in-window auth");
     // Activation changes foreground before its queued caption click is handled.
     // Observe that activity first, then wait for its lease to expire.
-    wait([&]{return host.ControlsVisible();},"owned activation input is processed before observing idle chrome");
+    SendMessageW(video,WM_LBUTTONDOWN,0,MAKELPARAM(180,24));
+    wait([&]{return host.ControlsVisible();},"an explicit click reveals the top bar before its idle timeout");
     RECT idleBounds{};GetWindowRect(parent,&idleBounds);
     // This phase tests an idle foreground window. Keep ambient operator mouse
     // input outside it, while the independent desktop prompt stays onscreen.
@@ -1079,7 +1080,7 @@ void authPromptHost(){
 }
 void embeddedHost(bool windowClose){
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
-    PresentationControlsHost host;const bool started=host.Start(false);check(started,host.Error().c_str());
+    PresentationControlsHost host;const bool started=host.Start(false,{TopBarTrigger::CanvasClick});check(started,host.Error().c_str());
     const auto window=host.VideoWindowHandle();check(IsWindow(reinterpret_cast<HWND>(window)),"product host exposes real borrowed video HWND");
     nearcast::presentation::PresentationControlTarget a{{"host-A",1},0,1,1},b{{"host-B",1},1,1,1};
     ControlsFrame input{1280,720,{{a,{0,0,0,640,720},true,true},{b,{1,640,0,640,720},false,false}}};
@@ -1747,7 +1748,7 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
 void nativeVideoChromeMaterial(){
     std::cout<<"native backdrop: starting owned host"<<std::endl;
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    PresentationControlsHost host;check(host.Start(true,true),host.Error().c_str());
+    PresentationControlsHost host;check(host.Start(true,{TopBarTrigger::TopClick,true,true}),host.Error().c_str());
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle());const auto parent=GetParent(video);
     std::cout<<"native backdrop: positioning owned host"<<std::endl;
     const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
@@ -1764,7 +1765,7 @@ void nativeVideoChromeMaterial(){
     const int headerY=MulDiv(28,GetDpiForWindow(parent),96);
     unsigned titlePulse=0;
     const auto paint=[&](bool warm,int pitch=4){
-        SendMessageW(parent,WM_MOUSEMOVE,0,MAKELPARAM(MulDiv(180,GetDpiForWindow(parent),96)+(++titlePulse%3),headerY));
+        SendMessageW(parent,WM_LBUTTONDOWN,0,MAKELPARAM(MulDiv(180,GetDpiForWindow(parent),96)+(++titlePulse%3),headerY));
         const auto dc=GetDC(pattern);
         for(int x=0;x<client.right;x+=pitch){const bool alternate=x%(pitch*2)==0;const auto brush=CreateSolidBrush(warm?(alternate?RGB(240,180,20):RGB(240,100,20)):(alternate?RGB(240,240,240):RGB(20,80,200)));
             RECT stripe{x,0,x+pitch,client.bottom};FillRect(dc,&stripe,brush);DeleteObject(brush);}
@@ -1889,6 +1890,28 @@ void nativeVideoChromeMaterial(){
     host.Stop();SetThreadDpiAwarenessContext(previousDpi);
     std::cout<<"Native video: sharp picture, live matte title and minimized/closed chrome cleanup passed\n";
 }
+void windowPreferencesHost(){
+    PresentationControlsHost host;
+    const bool started=host.Start(false,{},true);
+    check(started,host.Error().c_str());
+    const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()), window=GetParent(video);
+    check(host.WindowState().fullscreen&&!host.WindowState().visible,"fullscreen is prepared before showing the receiver");
+    RECT bounds{};GetWindowRect(window,&bounds);
+    MONITORINFO monitor{sizeof(monitor)};
+    check(GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor)&&
+        EqualRect(&bounds,&monitor.rcMonitor),"initial fullscreen uses the monitor bounds");
+    ShowWindow(window,SW_SHOWNOACTIVATE);
+    const auto click=[&](int y){SendMessageW(video,WM_LBUTTONDOWN,0,MAKELPARAM(120,y));return host.ControlsVisible();};
+    check(!click(20),"default policy suppresses the top bar");
+    check(host.SetTopBarOptions({TopBarTrigger::TopClick}),"native window accepts top-click");
+    SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(120,20));
+    check(!host.ControlsVisible()&&!click(180)&&click(20),"top-click accepts only a click in the top strip");
+    check(host.SetTopBarOptions({TopBarTrigger::CanvasClick,false,true}),"native window accepts canvas-click");
+    check(click(180),"canvas-click reveals the bar from the picture body");
+    check(host.SetTopBarOptions({})&&!host.ControlsVisible(),"a live change to never closes the visible bar");
+    SendMessageW(window,WM_KEYDOWN,VK_ESCAPE,0);
+    check(!host.WindowState().fullscreen,"Escape can leave fullscreen with chrome disabled");
+}
 int main(int argc,char** argv){try{
     const std::string mode=argc>1?argv[1]:"";
     if(mode=="--dump-page"&&argc==3){std::ofstream output(argv[2],std::ios::binary);output<<utf8(PresentationControlsPage());check(output.good(),"export product page for headless DOM regression");return 0;}
@@ -1901,6 +1924,7 @@ int main(int argc,char** argv){try{
     if(mode=="--source-pattern-only"){nativeSourceControlsMaterial(true,false,false,true);return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
+    if(mode=="--window-preferences-only"){windowPreferencesHost();return 0;}
     if(mode=="--auth-only"){authPromptHost();return 0;}
     if(mode=="--frame-only"){backgroundHost();return 0;}
     if(mode=="--drag-only"){captionDragHost();return 0;}

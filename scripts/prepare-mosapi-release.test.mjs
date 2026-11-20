@@ -4,12 +4,26 @@ import {mkdtemp, writeFile, rm} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publicAssets, releaseAssets, verifyAssetHashes} from './prepare-mosapi-release.mjs';
+import {publicAssets, releaseAssets, verifyAssetHashes, signedReleasePublished} from './prepare-mosapi-release.mjs';
 
 const tag = 'v1.0.12.160';
 const names = ['NearCast-1.0.12.160-windows-x64.msi', 'NearCast-v1.0.12.160-script-tools.zip'];
 const release = {tag_name:tag, draft:false, published_at:'2026-11-16T16:48:39Z',
   assets:names.flatMap(name => [{name}, {name:name + '.sha256'}])};
+test('a release run can validate a source from another branch only after signed publication', () => {
+  const source = 'a'.repeat(40), tooling = 'c'.repeat(40);
+  const run = {path:'.github/workflows/windows-release.yml', event:'workflow_dispatch',
+    head_sha:tooling, display_title:`Windows 1.0.12 · source codex/source @ ${source}`};
+  const jobs = [
+    {name:'Sign Windows Release / Sign Windows packages', conclusion:'success'},
+    {name:'Publish signed GitHub Release', conclusion:'success'},
+  ];
+  assert.equal(signedReleasePublished(run, jobs, source, tooling), true);
+  assert.equal(signedReleasePublished(run, jobs.slice(0, 1), source, tooling), false);
+  assert.equal(signedReleasePublished(run, [{...jobs[0], conclusion:'failure'}, jobs[1]], source, tooling), false);
+  assert.equal(signedReleasePublished({...run, path:'.github/workflows/windows-build.yml'}, jobs, source, tooling), false);
+  assert.equal(signedReleasePublished(run, jobs, 'b'.repeat(40), tooling), false);
+});
 test('only exact published asset pairs are eligible', () => {
   assert.equal(releaseAssets(tag, release).length, 4);
   assert.throws(() => releaseAssets('v1.0.12', release), /exact/);

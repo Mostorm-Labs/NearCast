@@ -1,0 +1,82 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+\.\d+$')][string]$Tag,
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$SourceCommit,
+    [Parameter(Mandatory)][string]$InputRoot,
+    [Parameter(Mandatory)][string]$OutputRoot
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$version = $Tag.Substring(1)
+$runtime = "NearCast-$Tag-windows-x64"
+$symbols = "$runtime-symbols"
+$tools = "NearCast-$Tag-script-tools"
+$sign = Join-Path $PSScriptRoot 'Invoke-NearCastAuthenticode.ps1'
+$temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$tempRoot = (Get-Item -LiteralPath $temp).FullName
+$stage = [IO.Path]::GetFullPath((Join-Path $tempRoot ('nearcast-release-' + [guid]::NewGuid())))
+if ([IO.Path]::GetDirectoryName($stage) -ne $tempRoot) { throw 'Invalid release staging location.' }
+
+function Write-Checksum([string]$File) {
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash
+    "$hash  $([IO.Path]::GetFileName($File))" | Set-Content -LiteralPath "$File.sha256" -Encoding ASCII
+}
+
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+    foreach ($package in $runtime, $tools, $symbols) {
+        $zip = Join-Path $InputRoot "$package.zip"
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+        $checksum = (Get-Content -LiteralPath "$zip.sha256" -Raw).Trim()
+        if ($checksum -ine "$hash  $package.zip") { throw "Checksum mismatch for $package.zip" }
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $stage $package))
+    }
+
+    $packageRoot = Join-Path $stage $runtime
+    $toolsRoot = Join-Path $stage $tools
+    $symbolsRoot = Join-Path $stage $symbols
+    $executable = Join-Path $packageRoot 'nearcast.exe'
+    $provenance = Get-Content -LiteralPath (Join-Path $packageRoot 'build-provenance.json') -Raw | ConvertFrom-Json
+    $receipt = Get-Content -LiteralPath (Join-Path $packageRoot 'nearcast-launch-package.json') -Raw | ConvertFrom-Json
+    $unsignedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $executable).Hash
+    if ($provenance.sourceCommit -ne $SourceCommit -or $provenance.sourceDirty -ne $false -or
+        $receipt.packageVersion -ne $version -or $receipt.executableSha256 -ine $unsignedHash) {
+        throw 'Package source, version or executable hash differs from the validated release.'
+    }
+
+    # Product binaries are at the archive roots. Bundled vendor runtimes keep their original bytes.
+    $binaries = @(Get-ChildItem -LiteralPath $packageRoot, $toolsRoot -Filter '*.exe' -File)
+    & $sign -Path $binaries.FullName
+
+    $signedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $executable).Hash
+    foreach ($manifest in (Join-Path $packageRoot 'VERSION.txt'),
+            (Join-Path $symbolsRoot 'VERSION.txt'), (Join-Path $symbolsRoot 'SYMBOLS_MANIFEST.txt')) {
+        $lines = @(Get-Content -LiteralPath $manifest)
+        $expected = "executableSha256=$unsignedHash"
+        if (@($lines | Where-Object { $_ -ieq $expected }).Count -ne 1) {
+            throw "Missing expected executable hash in $manifest"
+        }
+        $lines -ireplace "=$unsignedHash$", "=$signedHash" | Set-Content -LiteralPath $manifest -Encoding ASCII
+    }
+    & (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $packageRoot `
+        -Version $version -SourceRevision $receipt.sourceRevision
+
+    New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
+    foreach ($package in $runtime, $tools, $symbols) {
+        $zip = Join-Path $OutputRoot "$package.zip"
+        [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $stage $package), $zip)
+        Write-Checksum $zip
+    }
+    & (Join-Path $PSScriptRoot 'Test-NearCastLaunchPackage.ps1') -PackageRoot $packageRoot `
+        -ToolsArchive (Join-Path $OutputRoot "$tools.zip")
+
+    & (Join-Path $PSScriptRoot 'Build-NearCastMsi.ps1') -PackageRoot $packageRoot `
+        -OutputRoot $OutputRoot -Version $Tag
+    $msi = Join-Path $OutputRoot "NearCast-$version-windows-x64.msi"
+    & $sign -Path $msi
+    Write-Checksum $msi
+    Copy-Item -LiteralPath (Join-Path $InputRoot 'release-notes.md') -Destination $OutputRoot
+} finally {
+    Remove-Item -LiteralPath $stage -Recurse -Force
+}

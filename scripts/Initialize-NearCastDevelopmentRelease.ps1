@@ -52,13 +52,14 @@ if ($CreateTag) {
     Invoke-GitChecked push origin "refs/tags/$tag" | Out-Null
 } else {
     $notes = Join-Path $env:RUNNER_TEMP 'nearcast-development-release-notes.md'
+    $sourceSubject = Invoke-GitChecked log -1 --format=%s $SourceCommit
     @"
 NearCast $tag development test release (Windows x64).
 
 - Product source: Mostorm-Labs/NearCast@$SourceCommit ($SourceBranch).
 - Release tooling: $ToolingCommit. Product source is checked out separately without modification.
 - AXTP R2 uses an unpublished, hash-verified development snapshot. This is not a formal protocol release; use matching TX/NA20 firmware.
-- Includes native input and gesture control, 2000 ms long-press / two-finger right click, scrolling changes, and crash diagnostics.
+- Source change at this revision: $sourceSubject.
 - Known issue: the original Windows full-screen green-frame / stop-sharing crash has not been proven fixed. Subsequent user retest and automated stress tests passed; diagnostics are included for further investigation.
 - For development testing only. Does not replace the latest stable release. Published to Mosapi alpha for matched-client testing.
 "@ | Set-Content -LiteralPath $notes -Encoding utf8

@@ -12,6 +12,10 @@ CMake 先生成当前版本供测试／配置读取，应用目标通过 `nearca
 
 同一批构建的 EXE 版本、包文件名、版本声明、GitHub tag/release 和 Mosapi 版本一致，tag 为 `vX.Y.Z.Build`。发布流程先完成测试和打包，再将 tag 指向验证的 main 提交，发布 GitHub 正式 Release，上传 Mosapi alpha；Mosapi 的 beta/release 提升由人工处理。旧三段版本保留历史兼容。本规则修改本身不执行发布或创建远端计数分支。
 
+`Windows Release` 在 GitHub 托管 runner 编译和测试，将 ZIP 和校验文件暂存为保留一天的 Actions artifact。`windows-sign-release.yml` 使用 `nearcast-windows-signing` Runner group，对主程序及工具 EXE 签名并重建三份 ZIP，再用已签名的程序生成并签名 MSI。签名必须匹配主机的 `cer.cer` 且具有有效时间戳。GitHub 发布前会核对八个资产的 SHA-256，Mosapi 上传后会下载四个公开资产，与 GitHub 上的文件比对。
+
+Runner group 需要允许 `Mostorm-Labs/NearCast` 使用 `Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@refs/heads/main`。签名 runner 使用 `self-hosted`、`Windows`、`X64` 标签，运行账号需能访问签名令牌和时间戳服务。签名工具默认从 runner 安装目录下的 `signingtool` 读取，也可以通过 Actions Variable `WINDOWS_SIGNING_TOOL_DIR` 指定路径。`MOSAPI_TOKEN` 沿用仓库的 Actions Secret。
+
 Windows 文件版本资源的每段受 16 位限制，Build 最大为 65535；到达上限前必须迁移构建身份方案，流程不会悄然回绕。Windows Installer 的 ProductVersion 只比较前三段，安装包文件名和 EXE 显示完整四段。相同 X.Y.Z 不同 Build 的替换不能依赖 MSI 第四段比较；通过相同产品版本的重大升级机制处理，必须验证升级和回滚路径。版本选择与脚本包校验始终精确比较完整四段，旧三段版本按 Build 0 排序。
 
 ## 分支测试版与 Mosapi 补传

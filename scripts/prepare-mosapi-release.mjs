@@ -75,6 +75,15 @@ export async function verifyAssetHashes(directory, names) {
   }
 }
 
+export function signedReleasePublished(run, jobs, sourceCommit, toolingCommit) {
+  return run.event === 'workflow_dispatch' &&
+    run.path?.split('@')[0] === '.github/workflows/windows-release.yml' &&
+    run.head_sha === toolingCommit &&
+    run.display_title?.endsWith(` @ ${sourceCommit}`) &&
+    jobs.some(job => job.name.endsWith(' / Sign Windows packages') && job.conclusion === 'success') &&
+    jobs.some(job => job.name === 'Publish signed GitHub Release' && job.conclusion === 'success');
+}
+
 async function main() {
   const [tag, destination = 'dist', mode] = process.argv.slice(2);
   if (mode && mode !== 'verify-only') throw Error('Unknown verification mode');
@@ -92,14 +101,29 @@ async function main() {
   const release = api(`releases/tags/${encodeURIComponent(tag ?? '')}`);
   const names = releaseAssets(tag, release);
   let ref = api(`git/ref/tags/${tag}`).object;
-  while (ref.type === 'tag') ref = api(`git/tags/${ref.sha}`).object;
+  let releaseRunId, toolingCommit;
+  while (ref.type === 'tag') {
+    const annotation = api(`git/tags/${ref.sha}`);
+    if (!releaseRunId) {
+      releaseRunId = annotation.message.match(/^Windows Release run: ([1-9]\d*)$/m)?.[1];
+      toolingCommit = annotation.message.match(/^Tooling: ([a-f0-9]{40})$/m)?.[1];
+    }
+    ref = annotation.object;
+  }
   if (ref.type !== 'commit' || !/^[a-f0-9]{40}$/.test(ref.sha)) throw Error('Tag does not resolve to commit');
-  const runs = api(`actions/workflows/windows-release.yml/runs?head_sha=${ref.sha}&per_page=100`).workflow_runs;
-  let verified = runs.some(run => run.head_sha === ref.sha && run.conclusion === 'success');
-  const current = runs.find(run => String(run.id) === process.env.GITHUB_RUN_ID && run.head_sha === ref.sha);
-  if (!verified && current) {
-    verified = api(`actions/runs/${current.id}/jobs?per_page=100`).jobs.some(job =>
-      job.name === 'Build And Release Windows x64' && job.conclusion === 'success');
+  let verified;
+  if (releaseRunId) {
+    const run = api(`actions/runs/${releaseRunId}`);
+    const {jobs} = api(`actions/runs/${releaseRunId}/jobs?filter=all&per_page=100`);
+    verified = Boolean(toolingCommit) && signedReleasePublished(run, jobs, ref.sha, toolingCommit);
+  } else {
+    const runs = api(`actions/workflows/windows-release.yml/runs?head_sha=${ref.sha}&per_page=100`).workflow_runs;
+    verified = runs.some(run => run.head_sha === ref.sha && run.conclusion === 'success');
+    const current = runs.find(run => String(run.id) === process.env.GITHUB_RUN_ID && run.head_sha === ref.sha);
+    if (!verified && current) {
+      verified = api(`actions/runs/${current.id}/jobs?per_page=100`).jobs.some(job =>
+        job.name === 'Build And Release Windows x64' && job.conclusion === 'success');
+    }
   }
   if (!verified) throw Error('No successful Windows release validation for exact tag source');
 

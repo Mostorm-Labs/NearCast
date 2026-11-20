@@ -99,6 +99,11 @@ jobs:
           $tooling = Join-Path $env:RELEASE_TOOLING 'scripts/Initialize-NearCastWindowsRunner.ps1'
           & $tooling -NativeBuild
 
+      - name: Prepare the self-hosted Windows build environment
+        if: inputs.self_hosted
+        shell: powershell
+        run: ./scripts/Initialize-NearCastWindowsRunner.ps1 -NativeBuild
+
       - name: Setup build counter runtime
         uses: actions/setup-node@v4
         with:

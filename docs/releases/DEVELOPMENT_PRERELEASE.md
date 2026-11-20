@@ -50,7 +50,9 @@ Set `self_hosted=true` to build, test, sign, and publish on the registered
 and transfers artifacts between jobs when GitHub-hosted compute is unavailable.
 The runner account needs x64 MSVC 14.50 or newer, a Windows SDK, CMake, Ninja,
 Git for Windows, GitHub CLI, Bonjour, and an interactive session for UI tests.
-The workflow installs Node and the Rust toolchain. If the installed Visual
+The workflow installs Node. Put the x64 MSVC Rust toolchain and Cargo under
+the host's `NearCastReleaseCI\rustup` and `NearCastReleaseCI\cargo`
+directories when the ControlPlane debugger needs rebuilding. If the installed Visual
 Studio provides an older compiler, the runner can use an x64 MSVC toolset under
 `%LOCALAPPDATA%\NearCastReleaseCI\MSVC` with the installed Windows SDK.
 A local dependency archive named `<locked-sha256>.zip` under

@@ -20,7 +20,7 @@ if ([IO.Path]::GetDirectoryName($stage) -ne $tempRoot) { throw 'Invalid release 
 
 function Write-Checksum([string]$File) {
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $File).Hash
-    "$hash  $([IO.Path]::GetFileName($File))" | Set-Content -LiteralPath "$File.sha256" -Encoding ASCII
+    [IO.File]::WriteAllText("$File.sha256", "$hash  $([IO.Path]::GetFileName($File))`n", [Text.Encoding]::ASCII)
 }
 
 New-Item -ItemType Directory -Path $stage | Out-Null

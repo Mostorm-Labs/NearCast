@@ -18,7 +18,7 @@ export const settingDefinitions: SettingDefinition[] = [
   { key: "maxWidth", label: "Maximum width", group: "Canvas", kind: "dimension" },
   { key: "maxHeight", label: "Maximum height", group: "Canvas", kind: "dimension" },
   { key: "topBarTrigger", label: "When to show enabled elements", group: "Window", choices: ["always", "none", "top-click", "canvas-click"],
-    choiceLabels: { always: "Always", none: "Never", "top-click": "Click the top of the picture", "canvas-click": "Click anywhere on the picture" } },
+    choiceLabels: { always: "Always", none: "Never", "top-click": "Click the top · Auto-hide after 4 s idle", "canvas-click": "Click anywhere · Auto-hide after 4 s idle" } },
   { key: "topBarShowLayout", label: "Layout selector", group: "Window", choices: [true, false] },
   { key: "topBarShowDebug", label: "Debug settings button", group: "Window", choices: [true, false] },
   { key: "topBarShowMinimize", label: "Minimize button", group: "Window", choices: [true, false] },

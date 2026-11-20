@@ -3,6 +3,7 @@ import "./touchback-view.css";
 import "./control-console.css";
 import { settingDefinitions, settingFacts, displayValue, decodeSettingDraft, canvasDimensionLimit } from "./control-console-model";
 import type { CastCodes } from "./cast-codes";
+import { ReceiverRestartControls } from "./receiver-restart";
 import { selectTab, wireTabNavigation } from "./workspace-shell";
 import { decimal, object, touchbackMethod, type JsonObject, type JsonValue, type UnifiedDebugState, type WebCastBackendDebugState } from "./unified-control";
 
@@ -11,6 +12,7 @@ type ConsoleState = { unified: UnifiedDebugState; backend: WebCastBackendDebugSt
   codes: CastCodes; refreshCodes: () => void;
   syncMessage?: string;
   endpoint?: string;
+  reconnectAfterRestart: (endpoint: string) => void;
   send: (method: string, params: JsonObject) => number | undefined; refresh: () => void; error: (message: string, error: unknown) => void };
 
 const receiverModules = {
@@ -51,6 +53,7 @@ export class ControlConsole {
   private masterFailed=false;
   private masterError="";
   private touchbackPanel: TouchbackPanel;
+  private receiverRestart: ReceiverRestartControls;
   constructor(private readonly root: HTMLElement, icon: (name: ReceiverModuleIcon | "refresh") => string) {
     const panel = (id: ReceiverModule, css: string, content: string, actions = "") => `
       <section id="receiver-${id}-panel" class="receiver-module ${css}" data-console-module-panel="${id}"
@@ -134,6 +137,16 @@ export class ControlConsole {
             '<button class="secondary-action" data-refresh-codes>Refresh codes</button>')}
           ${panel("settings", "settings-workspace", `
             <p class="settings-help"></p>
+            <section class="receiver-restart" hidden aria-label="Restart receiver">
+              <button class="secondary-action" data-plan-restart>Restart receiver…</button>
+              <pre class="restart-command" data-restart-command tabindex="0" aria-label="Restart command" hidden></pre>
+              <div class="restart-confirmation" data-restart-confirmation hidden>
+                <span>Active casts will end. Saved settings take effect on restart.</span>
+                <button class="secondary-action" data-confirm-restart>Confirm restart</button>
+                <button class="secondary-action" data-cancel-restart>Cancel</button>
+              </div>
+              <p class="source-note" data-restart-status role="status" hidden></p>
+            </section>
             <nav class="setting-tabs" aria-label="Settings groups">
               ${[...new Set(settingDefinitions.map(d => d.group))].map((group, i) =>
                 `<button data-group="${escape(group)}" aria-pressed="${i === 0}">${escape(group)}</button>`).join("")}
@@ -198,6 +211,8 @@ export class ControlConsole {
       try { this.drafts.set(row.dataset.field!, this.readDraft(row)); this.update(this.state!); }
       catch (error) { this.state?.error("Invalid setting", error); }
     });
+    this.receiverRestart = new ReceiverRestartControls(root.querySelector<HTMLElement>(".receiver-restart")!,
+      () => { if (this.state) this.update(this.state); });
     root.querySelector<HTMLInputElement>("[data-airplay-name]")!.addEventListener("input",()=>this.nameDirty=true);
     root.querySelector<HTMLSelectElement>("[data-airplay-password-policy]")!.addEventListener("change", () => this.passwordDirty = true);
     root.addEventListener("click", e => {
@@ -412,7 +427,8 @@ export class ControlConsole {
     if (!connected && this.busyCommand) this.resumeQueryAfterSync = true;
     if(!connected){this.invalidateMaster();this.invalidateReceiverSettings(true);this.modeQueries.clear();this.inputModes.clear();}
     if(!connected&&this.legacyPending)this.requestTimedOut(this.legacyPending);
-    const fresh = connected && !unified.stale && !!snapshot, locked = !fresh || !!this.busyCommand || this.legacyPending!==undefined;
+    const fresh = connected && !unified.stale && !!snapshot;
+    const locked = !fresh || this.receiverRestart.busy || !!this.busyCommand || this.legacyPending!==undefined;
     if (fresh && this.busyCommand && this.resumeQueryAfterSync) {
       this.resumeQueryAfterSync = false; this.polling = 0; this.scheduleQuery();
     }
@@ -432,6 +448,8 @@ export class ControlConsole {
     ].map(([title,value])=>`<div><span>${escape(title)}</span><strong>${fresh?escape(value):"—"}</strong></div>`).join("");
     const supported=Array.isArray(caps?.methods)?caps.methods:[];
     const managed=this.supportsReceiverSettings(), settings=object(snapshot?.presentationSettings);
+    this.receiverRestart.update({endpoint: state.endpoint?.trim() ?? "", runtime: String(caps?.runtimeInstanceId ?? ""),
+      enabled: managed && !locked, reconnect: state.reconnectAfterRestart});
     const storeVersion=settings?.storeRevision ?? "0";
     const canPersist=object(caps?.presentationSettings)?.supportsPersistence===true;
     if(fresh && managed && this.receiverSettingsRead===undefined && this.receiverSettingsVersion!==storeVersion){

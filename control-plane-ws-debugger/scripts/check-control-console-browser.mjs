@@ -17,6 +17,21 @@ try {
   const epoch='00000000-0000-4000-8000-000000000001';
   const target={session:{id:'fixture-webcast',generation:'18446744073709551614'},slotId:0,bindingGeneration:'9007199254740993',lifecycleGeneration:'12'};
   const values={layoutMode:'grid',contentAdaptation:'auto-fit',audioControlMode:'manual',audioMixMode:'exclusive',capacity:2,enabledProtocols:['hid','airplay','webcast'],profileHint:'unified',presentationAutoEnter:true,presentationMode:'manual',presentationSidebar:'right',presentationAudioFollow:true,presentationFocusOnDoubleClick:true,presentationGridOnDoubleClick:false,canvasMode:'adaptive',baseWidth:1280,baseHeight:720,maxWidth:1920,maxHeight:1080};
+  const restartCalls=[];
+  const commandLine='"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -File "C:\\Receiver Build\\Run-NearCast.ps1" -r -path "C:\\Receiver Build\\nearcast.exe" --control-bind 127.0.0.1 --control-port 18720';
+  const plan={processId:42,startTicks:'639307614096777003',executable:'C:\\Receiver Build\\nearcast.exe',port:18720,binding:'127.0.0.1',receiptHash:'abc',commandLine};
+  await page.exposeFunction('testRestartInvoke', (method, args) => {
+    restartCalls.push({method,args});
+    if(method==='receiver_restart_plan')return plan;
+    assert.equal(method,'restart_receiver');
+    const newRuntime='00000000-0000-4000-8000-000000000002';
+    caps.runtimeInstanceId=snapshot.controlSync.runtimeInstanceId=prefs.runtimeInstanceId=newRuntime;
+    return {processId:43,commandLine};
+  });
+  await page.addInitScript(()=>{
+    window.isTauri=true;
+    window.__TAURI_INTERNALS__={invoke:(method,args)=>window.testRestartInvoke(method,args)};
+  });
   const caps={runtimeInstanceId:epoch,supportedControlVersions:[1],methods:['cast.setPresentationSettings','cast.stopPresentation','cast.setSessionAudioEnabled','cast.setPresentationFocus','cast.getControlOperation','cast.setMuted','cast.stopSession','cast.setWindowState','cast.setAirPlayName','cast.getTouchbackState','cast.setTouchbackEnabled','cast.setTouchbackResolutionPreference','cast.getInputMode','cast.setInputMode','cast.getTouchbackMaster','cast.setTouchbackMaster'],events:["cast.presentationChanged","cast.presentationSettingsChanged","cast.audioPolicyChanged","cast.controlOperationChanged","cast.touchbackChanged"],audioPolicy:{supportsPerSessionEnable:true,supportsMasterMute:true},presentationSettings:{fields:Object.keys(values),supportsPersistence:true,canvasMaxWidth:1920,canvasMaxHeight:1080},meetingPresentation:{supportsFocusView:true},touchback:{protocols:['webcast'],inputTypes:['touch'],formats:['input-sample-v1'],supportsPerTarget:true,supportsControlPlane:true},airplayControl:{supportsLiveRename:true}};
   const snapshot={controlSync:{controlVersion:1,runtimeInstanceId:epoch,revision:'9007199254740993',eventSequence:'10'},receivers:[{receiverId:'webcast',protocol:'webcast',state:'ready'}],sessions:[{receiverId:'webcast',protocol:'webcast',session:target.session}],presentation:{layoutMode:'grid',contentAdaptation:'auto-fit',lifecycleGeneration:'12',slots:[{occupied:true,slotId:0,bindingGeneration:target.bindingGeneration,target}],meeting:{revision:'23',autoEnter:true,autoEnterSuppressed:false,mode:'manual',sidebar:'right',audioFollow:true,focusOnDoubleClick:true,gridOnDoubleClick:false,sidebarPage:0,sidebarPageCount:2}},touchback:[{target:{sessionId:target.session.id,sessionGeneration:target.session.generation,slotId:'0',bindingGeneration:target.bindingGeneration,lifecycleGeneration:target.lifecycleGeneration},receiverOptIn:true,controllerRequested:false,effectiveEnabled:false,acceptedInputTypes:[],lifecycleState:'inactive',format:'input-sample-v1',canvasRevision:'12',geometryRevision:'9',revision:'0',diagnosticReason:'DISABLED',resolutionPreference:'inherit'}],airplay:{enabled:true,displayName:'NearCast browser fixture',publishState:'published',randomPasswordEnabled:true,attempts:[{attemptId:'18446744073709551614',state:'waitingForPassword'}]},audioPolicy:{masterMuted:false,enabledSessions:[],effectiveAudioSessions:[]},window:{},presentationSettings:{settingsRevision:'9007199254740993',settingsEventSequence:'20',lockedFields:[],configured:{...values},applied:{...values},activeStartup:{...values},persistedValues:{...values},pendingRestart:[],unsavedFields:[],unappliedFields:[],storageState:'ready',storeRevision:'5',appliedControlRevision:'9007199254740993'}};
   // A connected HID device and an ended connection are session records, not
@@ -410,7 +425,7 @@ try {
   assert.equal(writes.length,19,'read-only mode sends no extra requests that change settings');
   await page.locator('[data-group="Window"]').click();
   assert.equal(await page.locator('[data-apply="topBarTrigger"]').isDisabled(),true);
-  const windowDefaults={topBarTrigger:'always',topBarShowLayout:true,topBarShowDebug:false,topBarShowMinimize:false,
+  const windowDefaults={topBarTrigger:'canvas-click',topBarShowLayout:true,topBarShowDebug:false,topBarShowMinimize:false,
     topBarShowMaximize:false,topBarShowCastCode:false,topBarShowBackground:false,startupWindowMode:'fullscreen'};
   caps.presentationSettings.fields.push(...Object.keys(windowDefaults));
   caps.presentationSettings.supportsPersistence=true;prefs.supportsPersistence=true;
@@ -419,7 +434,8 @@ try {
   snapshot.presentationSettings.activeStartup.startupWindowMode='fullscreen';
   await page.locator('[data-refresh]').click();
   await page.waitForFunction(()=>!document.querySelector('[data-apply="topBarTrigger"]').disabled);
-  assert.equal(await page.locator('[data-field="topBarTrigger"] select').inputValue(),'"always"');
+  assert.equal(await page.locator('[data-field="topBarTrigger"] select').inputValue(),'"canvas-click"');
+  assert.match(await page.locator('[data-field="topBarTrigger"] option:checked').textContent(),/Auto-hide after 4 s idle/);
   await page.locator('[data-field="topBarTrigger"] select').selectOption('"top-click"');
   await page.locator('[data-apply="topBarTrigger"]').click();
   await page.waitForFunction(()=>document.querySelector('[data-field="topBarTrigger"] .setting-values').textContent.includes('Configured: top-click'));
@@ -437,8 +453,22 @@ try {
     await openModule('Overview');
     await page.screenshot({path:path.join(out,'control-console.png')});
   }
+  await openModule('Receiver settings');
+  await page.locator('[data-plan-restart]').click();
+  await page.locator('[data-confirm-restart]').waitFor();
+  assert.equal(await page.locator('[data-restart-command]').textContent(),commandLine);
+  const targetEndpoint={address:'127.0.0.1',port:18720};
+  assert.deepEqual(restartCalls,[{method:'receiver_restart_plan',args:targetEndpoint}]);
+  await page.locator('[data-cancel-restart]').click();
+  assert.equal(await page.locator('[data-restart-command]').isVisible(),false);
+  assert.equal(restartCalls.length,1,'canceling a restart only discards its preview');
+  await page.locator('[data-plan-restart]').click();
+  await page.locator('[data-confirm-restart]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-restart-status]').textContent.includes('restarted and connected'));
+  assert.deepEqual(restartCalls.at(-1),{method:'restart_receiver',args:{...targetEndpoint,expected:plan}});
+  assert.equal(await page.locator('[data-restart-command]').textContent(),commandLine);
   await page.locator('#disconnectButton').click();
   await page.waitForFunction(()=>document.querySelector('#credentialQueryResult').hidden&&document.querySelector('#credentialQueryJson').textContent==='');
   assert.deepEqual(errors,[]);
-  console.log('PASS: console DOM/AXTP, presentation settings, startup saves, AirPlay policy, backup/default restore, read-only and historical receiver compatibility.');
+  console.log('PASS: console DOM/AXTP, presentation settings, startup saves and restart, AirPlay policy, backup/default restore, read-only and historical receiver compatibility.');
 } finally {await browser?.close();await server.close();}

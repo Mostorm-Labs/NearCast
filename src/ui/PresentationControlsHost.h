@@ -12,7 +12,7 @@ struct PresentationWindowState {
 };
 enum class TopBarTrigger { None, TopClick, CanvasClick, Always };
 struct PresentationTopBarOptions {
-    TopBarTrigger trigger=TopBarTrigger::Always;
+    TopBarTrigger trigger=TopBarTrigger::CanvasClick;
     bool showLayout=true;
     bool showDebug=false;
     bool showMinimize=false;

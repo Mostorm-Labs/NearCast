@@ -14,7 +14,7 @@ Unified RX 是接收端偏好的保存方。配置文件位于
 | AirPlay - 随机密码开关 | 关闭 | `--airplay-password` | `cast.setReceiverSettings` 的 `airplayRandomPassword`，重启后生效 |
 | 呈现 - 布局、音频与画布 | 见启动合同与能力回报 | 仍接受已有呈现参数，本次运行覆盖 | `cast.setPresentationSettings`，按能力中声明的即时或重启生效 |
 | 画布 - 基准与上限 | 基准 1280×720，上限 1920×1080 | 读取 RX 的画布偏好 | `cast.setPresentationSettings` 写入 `baseWidth`、`baseHeight`、`maxWidth` 或 `maxHeight` |
-| 窗口 - 顶部元素出现方式 | 常显所选元素 | 读取 RX 的窗口偏好 | `topBarTrigger` - `always` 常显、`none` 不显示、`top-click` 点击画面顶部、`canvas-click` 点击画面任意位置，即时生效 |
+| 窗口 - 顶部元素出现方式 | 点击画面后显示，空闲 4 秒后隐藏 | 读取 RX 的窗口偏好 | `topBarTrigger` - `canvas-click` 点击画面任意位置、`top-click` 点击画面顶部、`always` 常显、`none` 不显示，即时生效。两种点击模式都在空闲 4 秒后隐藏 |
 | 窗口 - 布局选择按钮 | 显示 | 读取 RX 的窗口偏好 | `topBarShowLayout` - 布尔值，即时生效 |
 | 窗口 - 调试设置按钮 | 不显示 | 读取 RX 的窗口偏好 | `topBarShowDebug` - 布尔值，即时生效 |
 | 窗口 - 最小化按钮 | 不显示 | 读取 RX 的窗口偏好 | `topBarShowMinimize` - 布尔值，即时生效。仅开启最小化时靠右 |
@@ -48,6 +48,10 @@ AirPlay。后续只传 `-r` 即可复用已保存的密码开关。旧 Launcher 
 `pendingRestart`。用已有的 `cast.setPresentationSettings` 提交一项 patch，
 并用 `cast.getControlOperation` 查看最终保存与应用结果。需要跨进程保存时传
 `persist:true`。临时改动传 `persist:false`。RX 界面的偏好修改请求保存。
+
+Windows 桌面控制台的 Receiver settings 可预览并确认重启同机 RX。控制台从本机
+WS 监听端口识别进程及安装目录，用同一版本的启动脚本重启并重新连接。保存的配置
+由 RX 在启动时读取，现有投屏会随此前进程结束。
 
 手动构造请求时，以 `cast.getStatus` 的 `presentationSettings.settingsRevision`
 填入 `expectedSettingsRevision`。同一客户端实例内，每次新修改使用新的

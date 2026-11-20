@@ -558,10 +558,10 @@ void MeetingContracts(){
 }
 void WindowPreferences(){
     Fixture f;
-    const std::vector<std::pair<std::string,Json>> live={{"topBarTrigger","canvas-click"},{"topBarShowLayout",false},
+    const std::vector<std::pair<std::string,Json>> live={{"topBarTrigger","always"},{"topBarShowLayout",false},
         {"topBarShowCastCode",true},{"topBarShowDebug",true},{"topBarShowMinimize",true},{"topBarShowMaximize",true},{"topBarShowBackground",true}};
     const auto start=f.Snapshot()["presentationSettings"];
-    Require(start["configured"].value("topBarTrigger",std::string{})=="always","enabled elements default to always visible");
+    Require(start["configured"].value("topBarTrigger",std::string{})=="canvas-click","enabled elements default to click and auto-hide");
     for(const auto* field:kTopBarVisibilityFields)
         Require(start["configured"][field]==(std::string(field)=="topBarShowLayout"),"only the layout selector is enabled by default");
     Require(start["activeStartup"]["startupWindowMode"]=="fullscreen","fresh RX starts fullscreen");

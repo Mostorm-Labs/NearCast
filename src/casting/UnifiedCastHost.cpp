@@ -24,8 +24,8 @@ using Status=axent::control::ControlStatus;
 namespace gst=media::gstreamer::presentation;
 ui::PresentationTopBarOptions TopBarOptions(const Json& settings){
     const auto& trigger=settings.at("topBarTrigger");
-    auto timing=ui::TopBarTrigger::Always;
-    if(trigger=="canvas-click")timing=ui::TopBarTrigger::CanvasClick;
+    auto timing=ui::TopBarTrigger::CanvasClick;
+    if(trigger=="always")timing=ui::TopBarTrigger::Always;
     if(trigger=="top-click")timing=ui::TopBarTrigger::TopClick;
     if(trigger=="none")timing=ui::TopBarTrigger::None;
     return {timing,settings.at("topBarShowLayout").get<bool>(),settings.at("topBarShowDebug").get<bool>(),

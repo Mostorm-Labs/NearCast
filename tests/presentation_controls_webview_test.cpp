@@ -1903,7 +1903,14 @@ void windowPreferencesHost(){
     ControlsFrame frame;frame.supportsMeeting=true;host.Update(frame);
     ShowWindow(window,SW_SHOWNOACTIVATE);
     SendMessageW(window,WM_TIMER,1,0);
-    check(host.ControlsVisible(),"default layout selector floats without a click");
+    const auto click=[&](int y){SendMessageW(video,WM_LBUTTONDOWN,0,MAKELPARAM(120,y));return host.ControlsVisible();};
+    SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(120,180));
+    check(!host.ControlsVisible(),"default layout selector starts hidden and ignores pointer motion");
+    const auto revealTime=GetTickCount64();
+    check(click(180),"a click in the picture reveals the default layout selector");
+    wait([&]{return !host.ControlsVisible();},"the default selector hides after four seconds without input",6000);
+    check(GetTickCount64()-revealTime>=3900,"the default selector remains visible for the idle interval");
+    check(host.SetTopBarOptions({TopBarTrigger::Always})&&host.ControlsVisible(),"always-visible mode shows enabled elements without a click");
     const auto chrome=controlsWindow(window);
     const auto containsChrome=[&](int x,int y){
         const auto region=CreateRectRgn(0,0,0,0);GetWindowRgn(chrome,region);
@@ -1912,11 +1919,11 @@ void windowPreferencesHost(){
     RECT client{};GetClientRect(window,&client);const auto dpi=GetDpiForWindow(window);
     const int point=MulDiv(28,dpi,96),right=client.right-point;
     check(chrome&&containsChrome(point,point)&&!containsChrome(client.right/2,point)&&!containsChrome(right,point),
-        "the default clip region includes the layout button and leaves the picture and right edge exposed");
+        "the clip region includes the layout button and leaves the picture and right edge exposed");
     PresentationTopBarOptions minimize;minimize.showMinimize=true;
+    minimize.trigger=TopBarTrigger::Always;
     check(host.SetTopBarOptions(minimize)&&containsChrome(right,point)&&!containsChrome(right-MulDiv(52,dpi,96),point),
         "minimize gets the far-right native hit region when it is the only right button");
-    const auto click=[&](int y){SendMessageW(video,WM_LBUTTONDOWN,0,MAKELPARAM(120,y));return host.ControlsVisible();};
     check(host.SetTopBarOptions({TopBarTrigger::None})&&!click(20),"never suppresses enabled top elements");
     check(host.SetTopBarOptions({TopBarTrigger::TopClick}),"native window accepts top-click");
     SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(120,20));

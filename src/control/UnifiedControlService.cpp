@@ -86,7 +86,7 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
     options.defaults["baseHeight"]=presentation::kDefaultCanvasHeight;
     options.defaults["maxWidth"]=presentation::kCanvasMaxWidth;
     options.defaults["maxHeight"]=presentation::kCanvasMaxHeight;
-    options.defaults["topBarTrigger"]="always";
+    options.defaults["topBarTrigger"]="canvas-click";
     for(const auto* field:kTopBarVisibilityFields)options.defaults[field]=false;
     options.defaults["topBarShowLayout"]=true;
     options.defaults["startupWindowMode"]="fullscreen";

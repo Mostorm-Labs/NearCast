@@ -687,6 +687,14 @@ function disconnect(): void {
   updateControls();
 }
 
+function reconnectAfterRestart(endpoint: string): void {
+  if (endpointInput.value.trim() !== endpoint) return;
+  const previous = socket;
+  socket = null;
+  previous?.close(1000, "receiver restarted");
+  connect();
+}
+
 function handleIncoming(data: unknown): void {
   const parsed = parseIncomingData(data);
   if (!parsed.ok) {
@@ -996,7 +1004,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
 
 function renderUnified(): void {
   renderCodeQuery();
-  operatorConsole.update({ unified, backend: webcastBackend, codes:castCodes, refreshCodes:()=>{castCodes.query(sendRequest);renderUnified();}, connected: isIdentified(), syncMessage:unifiedMessage, endpoint:endpointInput.value, send: sendRequest,
+  operatorConsole.update({ unified, backend: webcastBackend, codes:castCodes, refreshCodes:()=>{castCodes.query(sendRequest);renderUnified();}, connected: isIdentified(), syncMessage:unifiedMessage, endpoint:endpointInput.value, send: sendRequest, reconnectAfterRestart,
     refresh: () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); }, error: (message, error) => { operatorConsole.showError(message); addErrorLog(message, error); } });
   const selected = targetSelect.value;
   const targets = unified.targets();

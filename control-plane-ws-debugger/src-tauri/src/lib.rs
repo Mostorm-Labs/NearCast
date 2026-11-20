@@ -1,4 +1,5 @@
 use tauri::{Manager, PhysicalPosition, PhysicalSize};
+mod receiver_restart;
 
 fn available_inner(work: PhysicalSize<u32>, frame: PhysicalSize<u32>) -> PhysicalSize<u32> {
     PhysicalSize::new(
@@ -35,6 +36,10 @@ fn fit_to_work_area(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 
 pub fn run() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            receiver_restart::receiver_restart_plan,
+            receiver_restart::restart_receiver
+        ])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 if let Err(error) = fit_to_work_area(&window) {

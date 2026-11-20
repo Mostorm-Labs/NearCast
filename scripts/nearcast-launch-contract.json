@@ -26,7 +26,7 @@
     "contentAdaptation": "auto-fit",
     "layoutMode": "presentation",
     "window": {
-      "topBarTrigger": "always",
+      "topBarTrigger": "canvas-click",
       "topBarShowLayout": true,
       "topBarShowDebug": false,
       "topBarShowMinimize": false,

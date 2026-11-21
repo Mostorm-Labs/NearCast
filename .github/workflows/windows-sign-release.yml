@@ -40,7 +40,7 @@ jobs:
       - name: Checkout reviewed signing tooling
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 85cb37973c9d5a7bc97b3e47939589c03201556d
+          ref: a819afb331b53cf96d5e4fc70a6f8d972aa8754d
           persist-credentials: false
           sparse-checkout: scripts
       - name: Check host signing tools

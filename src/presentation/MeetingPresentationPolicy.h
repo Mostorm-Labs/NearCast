@@ -33,7 +33,8 @@ class MeetingPresentationPolicy {
 public:
     const MeetingSettings& Settings()const{return settings_;}
     void Configure(const MeetingSettings&);
-    void Reconcile(const std::vector<SessionKey>& presented,const std::vector<SessionKey>& admissions);
+    void Reconcile(const std::vector<SessionKey>& presented,const std::vector<SessionKey>& admissions,
+        const std::vector<SessionKey>& controlledSources={});
     bool SetLayout(bool presentation);
     bool PresentationSelected()const{return presentationSelected_;}
     bool AutoEnterSuppressed()const{return autoEnterSuppressed_;}

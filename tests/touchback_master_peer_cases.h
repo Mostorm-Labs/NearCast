@@ -1,11 +1,16 @@
 #pragma once
 // Hidden product host + actual WebRTC + independent framed input endpoint.
 // No injected desktop input, interactive window or public signaling service.
-void CheckTouchbackMasterPeer(){
+void CheckTouchbackMasterPeer(bool presentationOnly=false){
     const auto dir=std::filesystem::temp_directory_path()/("nearcast-master-peer-"+control::NewControlUuid());
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
     options.syntheticOutput=true;options.visible=false;options.controlPort=0;options.installationEndpoint="master-peer-fixture";
     options.startupOverrides={{"enabledProtocols",Json::array({"webcast"})}};
+    if(presentationOnly){
+        options.startupOverrides={{"enabledProtocols",Json::array({"webcast","hid"})},{"capacity",4},
+            {"layoutMode","grid"},{"contentAdaptation","fixed"},{"presentationAutoEnter",true},{"presentationMode","automatic"}};
+        auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
+    }
     options.webcast.localFallback=false;options.webcast.stunServer="";options.webcast.local.bindAddress="127.0.0.1";options.webcast.local.port=0;options.webcast.local.dataDirectory=dir;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     std::string error;require(host.Start(std::move(options),error),"hidden master peer product starts");
@@ -36,6 +41,42 @@ void CheckTouchbackMasterPeer(){
     require(state().at("acceptedInputTypes")==Json::array({"mouse"})&&endpoint.openedTypes.front()==Json::array({"mouse"}),"sender-initiated control uses the RX gesture default too");
     require(!host.Controls()->ControlsVisible(),"successful control cannot expose native top bar while hidden");
     const auto target=state().at("target");
+    if(presentationOnly){
+        const auto initial=host.Runtime()->Snapshot();
+        const auto controlled=initial.presentedSessions.front();
+        const auto slot=std::find_if(initial.slots.begin(),initial.slots.end(),[&](const auto& s){return s.occupant==controlled;});
+        require(slot!=initial.slots.end(),"controlled session occupies a slot");
+        const presentation::PresentationControlTarget capture{controlled,slot->slotId,slot->bindingGeneration,initial.lifecycleGeneration};
+        require(initial.meetingView==presentation::MeetingView::Split&&!initial.primarySession,
+            "single controlled cast starts in Grid with auto-entry enabled");
+        const auto activeStream=endpoint.activeStream;
+        auto admit=[&](const std::string& id){
+            const auto session=SubmitHidFixtureCast(host,id,pump);
+            wait([&]{const auto sessions=host.Runtime()->Snapshot().presentedSessions;
+                return std::find(sessions.begin(),sessions.end(),session)!=sessions.end();},"new cast commits a presentation slot");
+            return session;
+        };
+        admit("second-cast");
+        auto current=host.Runtime()->Snapshot();
+        require(current.meetingView==presentation::MeetingView::Sidebar&&current.primarySession==controlled,
+            "auto-entry keeps the controlled cast in the main pane when a second source appears");
+        admit("third-cast");
+        current=host.Runtime()->Snapshot();
+        require(current.primarySession==controlled,
+            "another admission in Presentation does not move the controlled cast to a preview");
+        const auto main=std::find_if(current.slotGeometry.begin(),current.slotGeometry.end(),[&](const auto& g){return g.slotId==capture.slotId;});
+        require(main!=current.slotGeometry.end()&&main->visible&&main->width>current.presentationSurfaceWidth/2.0,
+            "controlled source remains in the video compositor's main pane");
+        const auto active=rpc.Success("cast.getTouchbackState",{{"target",target}});
+        require(endpoint.activeStream==activeStream&&active.at("lifecycleState")=="active"&&host.Controls()->TouchbackArmed(capture),
+            "automatic layout changes retain native capture and the same typed control stream");
+        rpc.Success("cast.setTouchbackEnabled",{{"target",target},{"enabled",false},{"commandId","rx-stop-presentation"}});
+        wait([&]{return endpoint.activeStream==0;},"explicit Off releases the protected control stream");
+        require(host.Runtime()->Snapshot().primarySession==controlled,"turning off control does not change the current main pane");
+        const auto fourth=admit("fourth-cast");
+        require(host.Runtime()->Snapshot().primarySession==fourth,"after Off the next new cast becomes primary again");
+        host.Stop();return;
+    }
     // The receiver's local opt-in remains set while its controller gate stops;
     // this allows a later RX-side request without fabricating new UI consent.
     rpc.Success("cast.setTouchbackEnabled",{{"target",target},{"enabled",false},{"commandId","rx-stop"}});wait([&]{return endpoint.activeStream==0;},"receiver can stop its owned route");

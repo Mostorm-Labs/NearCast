@@ -1916,7 +1916,7 @@ void windowPreferencesHost(){
     MONITORINFO monitor{sizeof(monitor)};
     check(GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor)&&
         EqualRect(&bounds,&monitor.rcMonitor),"initial fullscreen uses the monitor bounds");
-    ControlsFrame frame;frame.supportsMeeting=true;host.Update(frame);
+    ControlsFrame frame;frame.supportsMeeting=true;frame.presentationCapacity=2;host.Update(frame);
     ShowWindow(window,SW_SHOWNOACTIVATE);
     SendMessageW(window,WM_TIMER,1,0);
     const auto click=[&](int y){SendMessageW(video,WM_LBUTTONDOWN,0,MAKELPARAM(120,y));return host.ControlsVisible();};
@@ -1936,6 +1936,19 @@ void windowPreferencesHost(){
     const int point=MulDiv(28,dpi,96),right=client.right-point;
     check(chrome&&containsChrome(point,point)&&!containsChrome(client.right/2,point)&&!containsChrome(right,point),
         "the clip region includes the layout button and leaves the picture and right edge exposed");
+    const int secondLeft=point+MulDiv(52,dpi,96);
+    PresentationTopBarOptions leftButtons;leftButtons.trigger=TopBarTrigger::Always;leftButtons.showDebug=true;
+    check(host.SetTopBarOptions(leftButtons)&&containsChrome(point,point)&&containsChrome(secondLeft,point),
+        "two-slot capacity exposes both top-left buttons even without a cast");
+    frame.presentationCapacity=1;host.Update(frame);SendMessageW(window,WM_TIMER,1,0);
+    check(containsChrome(point,point)&&!containsChrome(secondLeft,point),
+        "single-slot capacity removes the layout selector and places the debug button at the left");
+    check(host.SetTopBarOptions({TopBarTrigger::Always})&&!host.ControlsVisible(),
+        "single-slot capacity with only the layout preference enabled has no chrome");
+    frame.presentationCapacity=4;host.Update(frame);SendMessageW(window,WM_TIMER,1,0);
+    leftButtons.showLayout=false;
+    check(host.SetTopBarOptions(leftButtons)&&containsChrome(point,point)&&!containsChrome(secondLeft,point),
+        "layout preference can also hide the selector at a multi-slot capacity");
     PresentationTopBarOptions minimize;minimize.showMinimize=true;
     minimize.trigger=TopBarTrigger::Always;
     check(host.SetTopBarOptions(minimize)&&containsChrome(right,point)&&!containsChrome(right-MulDiv(52,dpi,96),point),

@@ -39,9 +39,14 @@ directory. The probe reads and resolves preferences without starting receivers
 or writing preferences. The runner forwards supplied options. Historical
 binaries use their own runner.
 
-Unified RX starts in fullscreen. By default, a click on the picture reveals
-the layout selector and four seconds of inactivity hide it. The launcher or
-WS console can save visibility preferences using `cast.setPresentationSettings`.
+Unified RX starts in fullscreen. With a startup capacity of at least two and
+the layout selector enabled, a click on the picture reveals it by default.
+Four seconds of inactivity hide it. Its menu lets users choose Grid or
+Presentation and save the automatic entry preference. In Grid, automatic
+entry selects Presentation once at least two sources are sharing. Selecting
+Grid while sources are sharing pauses automatic entry for that round.
+The launcher or WS console can save visibility preferences using
+`cast.setPresentationSettings`.
 The next launch reads the saved window mode. The legacy `--internal-debug`
 switch enables the debug settings button for the current run.
 

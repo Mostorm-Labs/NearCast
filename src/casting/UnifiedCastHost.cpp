@@ -132,12 +132,26 @@ struct UnifiedCastHost::Impl {
     std::string lastScrollDiagnostic;
     std::chrono::steady_clock::time_point nextScrollDiagnostic{};
     static Json NativeTouchTarget(const presentation::PresentationControlTarget& t){return {{"sessionId",t.session.id},{"sessionGeneration",std::to_string(t.session.generation)},{"slotId",std::to_string(t.slotId)},{"bindingGeneration",std::to_string(t.bindingGeneration)},{"lifecycleGeneration",std::to_string(t.lifecycleGeneration)}};}
+    void SyncTouchbackLayoutProtection(const std::optional<presentation::PresentationControlTarget>& arming={}){
+        std::vector<presentation::PresentationControlTarget> targets;
+        if(touchbackMasterEnabled){
+            for(const auto& [key,requested]:touchbackRequests){
+                if(!requested||inputModeFailed.count(key))continue;
+                const auto optIn=touchbackOptIn.find(key);
+                if(optIn==touchbackOptIn.end()||!optIn->second)continue;
+                if(const auto target=ParseTouchTarget(Json::parse(key)))targets.push_back(*target);
+            }
+            if(arming&&std::find(targets.begin(),targets.end(),*arming)==targets.end())targets.push_back(*arming);
+        }
+        runtime->SetTouchbackLayoutProtection(std::move(targets));
+    }
     Json MasterState()const{return {{"enabled",touchbackMasterEnabled},{"revision",std::to_string(touchbackMasterRevision)},{"runtimeInstanceId",options.webcast.runtimeInstanceId}};}
     bool SetMaster(bool enabled){
         if(touchbackMasterEnabled==enabled)return true;
         touchbackMasterEnabled=enabled;++touchbackMasterRevision;
         if(ui)ui->SetTouchbackMasterEnabled(enabled);
         if(!enabled){
+            SyncTouchbackLayoutProtection();
             std::vector<Json> targets;for(const auto& entry:touchbackRequests)targets.push_back(Json::parse(entry.first));
             for(const auto& target:targets){touchbackOptIn[target.dump()]=false;EnableTouchback(target,false);touchback.Refresh(target);}
         }
@@ -260,6 +274,7 @@ struct UnifiedCastHost::Impl {
             if(enabled&&!touchbackOptIn[key])return false;
             if(!enabled){
                 touchbackRequests[key]=false;ui->SetTouchbackEnabled(*parsed,false);
+                SyncTouchbackLayoutProtection();
                 touchbackFailures.erase(key);inputModeFailed.erase(key);inputModeSwitching.erase(key);
                 return hid->SetTouchbackEnabled(*parsed,false);
             }
@@ -269,10 +284,16 @@ struct UnifiedCastHost::Impl {
                 Log::Write(Log::LogLevel::Error,Log::LogCategory::Hid,L"HID input enable failed: %hs",touchbackFailures[key].c_str());return false;
             }
             const auto input=hid->InputSnapshot(*parsed);
-            if(!input||input->state!=sources::UnifiedInputState::Active||!ui->SetTouchbackEnabled(*parsed,true,input->maxContacts,input->limits,InputMode(key),GestureSettings(key))){
-                hid->SetTouchbackEnabled(*parsed,false);return false;
+            if(input&&input->state==sources::UnifiedInputState::Active){
+                // Publish protection before the native UI starts routing input.
+                SyncTouchbackLayoutProtection(parsed);
+                if(ui->SetTouchbackEnabled(*parsed,true,input->maxContacts,input->limits,InputMode(key),GestureSettings(key))){
+                    touchbackFailures.erase(key);inputModeFailed.erase(key);inputModeSwitching.erase(key);
+                    touchbackRequests[key]=true;return true;
+                }
+                SyncTouchbackLayoutProtection();
             }
-            touchbackFailures.erase(key);inputModeFailed.erase(key);inputModeSwitching.erase(key);touchbackRequests[key]=true;return true;
+            hid->SetTouchbackEnabled(*parsed,false);return false;
         }
         const auto parsed=ParseTouchTarget(target);if(!parsed||!ui||!web||!ObserveTouchback(target))return false;const auto key=target.dump();
         if(enabled&&!touchbackOptIn[key])return false;
@@ -282,6 +303,7 @@ struct UnifiedCastHost::Impl {
         if(enabled&&current&&(current->state==webcast::TouchbackStreamState::CleanupBlocked||current->state==webcast::TouchbackStreamState::Closing))return false;
         if(enabled){touchbackFailures.erase(key);inputModeFailed.erase(key);}
         touchbackRequests[key]=enabled;touchbackAttempted[key]=false;touchbackCleanupAttempted[key]=false;
+        SyncTouchbackLayoutProtection();
         if(!enabled){touchbackRebinding.erase(key);inputModeSwitching.erase(key);inputModeFailed.erase(key);}
         if(!enabled){ui->SetTouchbackEnabled(*parsed,false);CloseTouchback(target);return true;}
         const auto b=web->TouchbackBindingFor(*parsed);
@@ -916,6 +938,9 @@ struct UnifiedCastHost::Impl {
             TryOpenTouchback(target);
         }
         for(const auto& sample:ui->TakeTouchSamples())SendTouch(sample);
+        // Retire rejected, disconnected or locally disarmed routes. Pending
+        // consent and geometry rebinds keep their protection while wanted.
+        SyncTouchbackLayoutProtection();
         if(std::chrono::steady_clock::now()>=nextScrollDiagnostic){
             nextScrollDiagnostic=std::chrono::steady_clock::now()+std::chrono::seconds(1);
             auto scroll=Json::parse(ui->ScrollDiagnosticsJson());
@@ -958,6 +983,7 @@ struct UnifiedCastHost::Impl {
         ui::ControlsFrame frame;
         frame.canvasWidth=state.presentationSurfaceWidth;
         frame.canvasHeight=state.presentationSurfaceHeight;
+        frame.presentationCapacity=state.presentationCapacity;
         frame.supportsMeeting=true;frame.presentationSelected=state.presentationSelected;frame.meeting=state.meeting;frame.meetingView=state.meetingView;frame.primary=state.primarySession;frame.meetingRevision=state.meetingRevision;
         frame.preferredPrimary=state.preferredPrimarySession;frame.contentAdaptation=state.layoutMode;
         frame.sidebarPage=state.sidebarPage;frame.sidebarPageCount=state.sidebarPageCount;frame.canPersist=static_cast<bool>(store);frame.touchbackMasterEnabled=touchbackMasterEnabled;

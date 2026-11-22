@@ -83,6 +83,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     std::vector<nearcast::presentation::SlotGeometry> slotGeometry;
     nearcast::presentation::PresentationLayoutEngine layoutEngine;
     nearcast::presentation::MeetingPresentationPolicy meeting;
+    std::vector<nearcast::presentation::PresentationControlTarget> touchbackLayoutTargets;
     std::uint64_t lastLayoutApplyMs = 0;
     bool layoutGeometryPending = false;
     std::optional<SessionKey> audioFocus;
@@ -542,7 +543,17 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         // Coordinator CandidateActivated follows SlotBindingCommit. Ordinary
         // recovery readiness does not emit it and cannot reset saved intent.
         audioPolicy.ReconcilePresented(presented,admissions,admissions);
-        meeting.Reconcile(presented,admissions);
+        std::vector<SessionKey> controlledSources;
+        if(!touchbackLayoutTargets.empty()){
+            for(const auto& slot:coordinator.Slots()){
+                if(!slot.occupant)continue;
+                const nearcast::presentation::PresentationControlTarget current{
+                    *slot.occupant,slot.slotId,slot.bindingGeneration,lifecycleGeneration};
+                if(std::find(touchbackLayoutTargets.begin(),touchbackLayoutTargets.end(),current)!=touchbackLayoutTargets.end())
+                    controlledSources.push_back(current.session);
+            }
+        }
+        meeting.Reconcile(presented,admissions,controlledSources);
         audioPolicy.FollowPrimary(meeting.Settings().enabled&&meeting.Settings().audioFollow?meeting.Primary():std::nullopt);
         audioFocus = audioPolicy.Focus();
     }
@@ -891,6 +902,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         audioFocus.reset();
         audioPolicy = nearcast::presentation::AudioPolicyEngine{};
         meeting=nearcast::presentation::MeetingPresentationPolicy{};audioGains.clear();
+        touchbackLayoutTargets.clear();
         audioAdmissionCursor = 0;
         audibleSessions.clear();
         if (audio) audio->Stop();
@@ -1481,6 +1493,15 @@ bool HidConcurrentPresentationRuntime::SetPresentationLayout(bool presentation)
     if(!runtime_->started || runtime_->clockRecoveryFrozen)return false;
     if(!runtime_->meeting.SetLayout(presentation))return false;
     runtime_->ProcessPresentationLocked();runtime_->RequestPresentationPoll();return true;
+}
+
+void HidConcurrentPresentationRuntime::SetTouchbackLayoutProtection(
+    std::vector<nearcast::presentation::PresentationControlTarget> targets)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if(!runtime_->started||runtime_->touchbackLayoutTargets==targets)return;
+    runtime_->touchbackLayoutTargets=std::move(targets);
+    runtime_->RequestPresentationPoll();
 }
 
 bool HidConcurrentPresentationRuntime::SetMasterMuted(bool muted)

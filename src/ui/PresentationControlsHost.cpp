@@ -38,6 +38,9 @@ enum TopBarOptionFlag : LPARAM {
     topBarLayout=1,topBarDebug=2,topBarMinimize=4,topBarMaximize=8,topBarCastCode=16,topBarBackground=32
 };
 constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
+bool ShowLayoutSelector(const PresentationTopBarOptions& options,const ControlsFrame& frame){
+    return options.showLayout&&frame.supportsMeeting&&frame.presentationCapacity>=2;
+}
 std::uint64_t TouchClockFrequency(){
     static const auto value=[]()->std::uint64_t{LARGE_INTEGER frequency{};return QueryPerformanceFrequency(&frequency)&&frequency.QuadPart>0?std::uint64_t(frequency.QuadPart):0;}();return value;
 }
@@ -372,7 +375,7 @@ struct PresentationControlsHost::Impl {
         nlohmann::json message={{"type","frame"},{"locale",UiLanguageTag(language)},{"nativeMaterial",true},{"internalDebug",topBar.showDebug},{"rows",nlohmann::json::array()}};
         HRGN region=CreateRectRgn(0,0,0,0);const double d=std::max(1U,dpi)/96.0;
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
-        const bool showLayout=topBar.showLayout&&latest.supportsMeeting;
+        const bool showLayout=ShowLayoutSelector(topBar,latest);
         const unsigned leftButtons=unsigned(showLayout)+unsigned(topBar.showDebug);
         const unsigned rightButtons=unsigned(topBar.showMinimize)+unsigned(topBar.showMaximize);
         if(captionLeftButtons!=leftButtons||captionRightButtons!=rightButtons){
@@ -1090,8 +1093,8 @@ struct PresentationControlsHost::Impl {
             chromeHeld=held&&chromeShown;if(chromeHeld)chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();return S_OK;
         }
         if(j.value("type",nlohmann::json{})=="layout-menu"&&j.contains("open")&&j["open"].is_boolean()){
-            bool supported=false;{std::lock_guard<std::mutex> lock(mutex);supported=frame.supportsMeeting;}
-            layoutMenuOpen=chromeShown&&topBar.showLayout&&supported&&j["open"].get<bool>();if(layoutMenuOpen)meetingMenuOpen=false;
+            bool showLayout=false;{std::lock_guard<std::mutex> lock(mutex);showLayout=ShowLayoutSelector(topBar,frame);}
+            layoutMenuOpen=chromeShown&&showLayout&&j["open"].get<bool>();if(layoutMenuOpen)meetingMenuOpen=false;
             chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();return S_OK;
         }
         if(j.value("type",nlohmann::json{})=="meeting-menu"&&chromeShown&&topBar.showDebug&&j.contains("open")&&j["open"].is_boolean()){
@@ -1127,8 +1130,13 @@ struct PresentationControlsHost::Impl {
             }
         }else if(auto c=ParsePresentationControl(bytes)){
             bool accepted=false;
-            {std::lock_guard<std::mutex> lock(mutex);if(!interactionClosed&&commands.size()<32&&
-                ((!c->settingField.empty()&&frame.supportsMeeting&&(topBar.showDebug||c->settingField=="layoutMode")&&c->expectedSettingsRevision==frame.settingsRevision)||
+            {std::lock_guard<std::mutex> lock(mutex);
+            const bool publicLayoutSetting=layoutMenuOpen&&chromeShown&&ShowLayoutSelector(topBar,frame)&&
+                (c->settingField=="layoutMode"||c->settingField=="presentationAutoEnter");
+            if(!interactionClosed&&commands.size()<32&&
+                ((!c->settingField.empty()&&frame.supportsMeeting&&
+                  (topBar.showDebug||publicLayoutSetting)&&
+                  c->expectedSettingsRevision==frame.settingsRevision)||
                  (c->settingField.empty()&&CurrentTarget(c->target)&&
                   (c->expectedMeetingRevision?*c->expectedMeetingRevision==frame.meetingRevision:model.ControlAllowed(c->target,GetTickCount64()))))){commands.push_back(*c);accepted=true;}}
             if(!accepted)Post({{"type","ack"},{"requestId",c->requestId},{"accepted",false}});
@@ -1327,7 +1335,9 @@ bool PresentationControlsHost::TouchbackArmed(const nearcast::presentation::Pres
 std::string PresentationControlsHost::Error()const{std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->error;}
 void PresentationControlsHost::Update(ControlsFrame frame){
     std::lock_guard<std::mutex> lock(impl_->mutex);if(impl_->interactionClosed)return;impl_->frame=std::move(frame);
-    impl_->commands.erase(std::remove_if(impl_->commands.begin(),impl_->commands.end(),[&](const auto& c){return !impl_->CurrentTarget(c.target);}),impl_->commands.end());
+    impl_->commands.erase(std::remove_if(impl_->commands.begin(),impl_->commands.end(),[&](const auto& c){
+        return c.settingField.empty()&&!impl_->CurrentTarget(c.target);
+    }),impl_->commands.end());
     if(!impl_->updatePending){impl_->updatePending=true;PostMessageW(impl_->window,updateMessage,0,0);}
 }
 void PresentationControlsHost::SetTouchbackMasterEnabled(bool enabled){

@@ -65,9 +65,9 @@ try {
   const target={session:{id:'layout-fixture',generation:'9007199254740993'},slotId:0,bindingGeneration:'4',lifecycleGeneration:'7'};
   let frame={type:'frame',nativeMaterial:true,internalDebug:false,rows:[],
     window:{visible:true,bounds:{x:0,y:0,width:1280,height:56}},
-    meeting:{supported:true,enabled:true,view:'split',mode:'automatic',layoutMode:'grid',contentAdaptation:'auto-fit',
+    meeting:{supported:true,enabled:true,autoEnter:true,view:'split',mode:'automatic',layoutMode:'grid',contentAdaptation:'auto-fit',
       revision:'9007199254740993',settingsRevision:'9007199254740994',menuOpen:false,layoutMenuOpen:false,
-      layoutMenuBounds:{x:8,y:60,width:260,height:132},presentationTarget:target,page:0,pageCount:1},
+      layoutMenuBounds:{x:8,y:60,width:260,height:248},presentationTarget:target,page:0,pageCount:1},
     touchback:{available:true,masterEnabled:true,targets:[]}};
   const send=()=>js(`__rxReceive({data:${JSON.stringify(frame)}})`);
   const messages=()=>js('__rxMessages.splice(0)');
@@ -96,11 +96,39 @@ try {
   assert.equal(await js('document.getElementById("layout-presentation").disabled'),true,'no presented source disables Presentation Mode');
   assert.equal(await js('getComputedStyle(document.getElementById("layout-presentation")).cursor'),'default','unavailable is not a pending operation');
   assert.equal(await js('document.getElementById("layout-presentation").title'),'Start sharing to use Presentation Mode');
+  const autoEnter='document.getElementById("layout-auto-enter")';
+  assert.equal(await js(`${autoEnter}?.getAttribute("role")`),'switch','auto-entry is available from the public layout menu');
+  assert.equal(await js(`${autoEnter}.disabled`),false,'auto-entry can be configured before anyone shares');
+  assert.equal(await js(`${autoEnter}.getAttribute("aria-checked")`),'true','the switch displays the authoritative preference');
+  await js(`${autoEnter}.click();${autoEnter}.click()`);
+  const autoCommands=(await messages()).filter(m=>m.type==='meeting-setting');
+  assert.equal(autoCommands.length,1,'a pending switch ignores a second click');
+  assert.equal(autoCommands[0].field,'presentationAutoEnter');
+  assert.equal(autoCommands[0].value,false);
+  assert.equal(autoCommands[0].expectedSettingsRevision,frame.meeting.settingsRevision);
+  assert.equal(await js(`${autoEnter}.getAttribute("aria-checked")`),'true','the switch waits for committed state');
+  const pendingMenu=await js(`(()=>{
+    const menu=document.getElementById('layout-menu');
+    return {overflow:menu.scrollHeight-menu.clientHeight,gutter:menu.offsetWidth-menu.clientWidth-2*menu.clientLeft,
+      scrollbar:getComputedStyle(menu).scrollbarWidth};
+  })()`);
+  assert.equal(pendingMenu.gutter,0,'the pending auto-entry message does not expose a scrollbar gutter: '+JSON.stringify(pendingMenu));
+  assert.equal(pendingMenu.scrollbar,'none','the pending menu also hides overlay scrollbars');
+  frame.meeting.autoEnter=false;await send();
+  await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:autoCommands[0].requestId,accepted:true})}})`);
+  assert.equal(await js(`${autoEnter}.getAttribute("aria-checked")`),'false');
+  assert.equal(await js('document.getElementById("layout-menu").hidden'),false,'saving auto-entry keeps the menu open');
+  await js(`${autoEnter}.click()`);
+  const retry=(await messages()).find(m=>m.type==='meeting-setting');
+  assert.equal(retry.value,true,'the confirmed Off state can be turned back On');
+  await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:retry.requestId,accepted:false})}})`);
+  assert.equal(await js(`${autoEnter}.getAttribute("aria-checked")`),'false','a rejected change leaves the switch unchanged');
+  assert.equal(await js(`${autoEnter}.disabled`),false,'a rejected change remains retryable');
   frame.meeting.presentationTarget=target;await send();
   assert.equal(await js('document.getElementById("layout-menu").hidden'),false);
   assert.equal(await js('document.getElementById("layout-grid").getAttribute("aria-checked")'),'true');
   assert.deepEqual(await js('["layout-grid-label","layout-presentation-label"].map(id=>document.getElementById(id).textContent)'),['Grid Mode','Presentation Mode']);
-  assert.deepEqual(await js('(()=>{const r=document.getElementById("layout-menu").getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()'),[8,60,260,132]);
+  assert.deepEqual(await js('(()=>{const r=document.getElementById("layout-menu").getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()'),[8,60,260,248]);
   const icon=await js('(async()=>{const image=document.querySelector("#layout-toggle img");await image.decode();const r=image.getBoundingClientRect();return {w:image.naturalWidth,h:image.naturalHeight,rendered:r.width,local:image.src.startsWith("data:image/svg+xml,")}})()');
   assert.equal(icon.local,true,'layout glyph has no temporary Figma dependency');assert.equal(icon.w,48);assert.equal(icon.h,48);
   assert(Math.abs(icon.rendered-16)<.05,'complete SVG is scaled with the entire 48px icon slot');
@@ -159,19 +187,29 @@ try {
   await js('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
   assert((await messages()).some(m=>m.type==='layout-menu'&&m.open===false),'Escape dismisses the layout menu');
   await cdp('Emulation.setDeviceMetricsOverride',{width:300,height:240,deviceScaleFactor:1.5,mobile:false});
-  frame.window.bounds.width=300;frame.meeting.layoutMenuBounds={x:8,y:60,width:260,height:132};await send();
+  frame.window.bounds.width=300;frame.meeting.layoutMenuBounds={x:8,y:60,width:260,height:172};await send();
   const geometry=await js('(()=>{const menu=document.getElementById("layout-menu").getBoundingClientRect();return {right:menu.right,bottom:menu.bottom,scroll:document.documentElement.scrollWidth}})()');
   assert(geometry.right<=300&&geometry.bottom<=240&&geometry.scroll<=300,'compact viewport retains both modes without overflow');
+  await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:120,y:182,deltaX:0,deltaY:96});
+  for(let i=0;i<30&&!(await js('document.getElementById("layout-menu").scrollTop>0'));++i)await sleep(20);
+  assert.equal(await js('document.getElementById("layout-menu").scrollTop>0'),true,'a short layout menu still scrolls with the wheel');
   await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
-  frame.window.bounds.width=1280;await send();
+  frame.window.bounds.width=1280;frame.meeting.layoutMenuBounds.height=248;await send();
   const screenshot=await cdp('Page.captureScreenshot',{format:'png'});
   await writeFile(path.join(outputDirectory,'layout-selector-headless.png'),Buffer.from(screenshot.data,'base64'));
-  for(const [language,wanted] of [['zh-CN',['网格模式','演示模式']],['zh-TW',['網格模式','簡報模式']],['fr-FR',['Grid Mode','Presentation Mode']]]){
+  for(const [language,wanted] of [
+    ['zh-CN',['网格模式','演示模式','自动进入演示模式']],
+    ['zh-TW',['網格模式','簡報模式','自動進入簡報模式']],
+    ['ja-JP',['グリッドモード','プレゼンテーションモード','プレゼンテーションに自動切替']],
+    ['de-DE',['Rastermodus','Präsentationsmodus','Automatisch zur Präsentation']],
+    ['fr-FR',['Grid Mode','Presentation Mode','Auto-enter Presentation']]
+  ]){
     await cdp('Network.setUserAgentOverride',{userAgent,acceptLanguage:language});
     await navigate();
     for(let i=0;i<100&&!(await js('typeof __rxReceive===\"function\"&&!!document.getElementById("layout-toggle")'));++i)await sleep(30);
     await send();
-    assert.deepEqual(await js('["layout-grid-label","layout-presentation-label"].map(id=>document.getElementById(id).textContent)'),wanted,'mode labels follow the user language and English fallback');
+    assert.deepEqual(await js('["layout-grid-label","layout-presentation-label","layout-auto-enter-label"].map(id=>document.getElementById(id).textContent)'),wanted,'layout controls follow the user language and English fallback');
+    assert.equal(await js('document.getElementById("layout-menu").scrollHeight<=document.getElementById("layout-menu").clientHeight'),true,'mode choices and the localized switch fit the regular menu');
   }
   console.log('Headless layout selector: default/debug gates, fenced commands, confirmed selection, rejection, Escape, geometry, Figma glyph, hover and translations passed.');
   await cdp('Browser.close').catch(()=>{});

@@ -57,6 +57,20 @@ void sharedPrimarySelection(){
         check(p.Settings()==setting,"arrival and Focus transitions do not rewrite user settings");
     }
 }
+void automaticLayoutDuringTouchback(){
+    MeetingPresentationPolicy p;
+    auto settings=p.Settings();
+    settings.autoEnter=true;
+    p.Configure(settings);
+    p.Reconcile({a,b},{a,b},{a,b});
+    check(p.View()==MeetingView::Split,"automatic entry waits while two Grid sources are controlled");
+    p.Reconcile({a,b},{},{a});
+    check(p.View()==MeetingView::Sidebar&&p.Primary()==a,"remaining controlled source becomes primary");
+    check(p.SetFocusView(a),"controlled primary enters Focus");
+    p.Reconcile({a,b,c},{c},{a});
+    check(p.View()==MeetingView::Focus&&p.Primary()==a,"automatic arrival keeps the controlled source visible in Focus");
+    check(p.Focus(c,true)&&p.Primary()==c,"explicit selection can still change the primary");
+}
 void policy(){
     MeetingPresentationPolicy p;
     p.Reconcile({a,b},{a,b});
@@ -206,4 +220,4 @@ void focusView(){
         p.Reconcile({},{});check(p.View()==MeetingView::Split,"empty presentation clears transient focus");
     }
 }
-int main(){try{automaticLayoutEntry();automaticDoesNotChooseLayout();sharedPrimarySelection();policy();audio();centeredPreviews();focusView();std::cout<<"Meeting presentation policy passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{automaticLayoutEntry();automaticDoesNotChooseLayout();sharedPrimarySelection();automaticLayoutDuringTouchback();policy();audio();centeredPreviews();focusView();std::cout<<"Meeting presentation policy passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

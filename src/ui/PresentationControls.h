@@ -98,6 +98,7 @@ struct ControlsFrame {
     std::uint64_t meetingRevision=0;
     std::string settingsRevision="0";
     std::uint32_t sidebarPage=0,sidebarPageCount=1;
+    std::uint32_t presentationCapacity=1;
     bool supportsMeeting=false,canPersist=false;
     bool presentationSelected=false;
     bool touchbackMasterEnabled=true;

@@ -23,7 +23,8 @@ void MeetingPresentationPolicy::Configure(const MeetingSettings& s){
     if(!primary_||(old.focusOnDoubleClick&&!s.focusOnDoubleClick))focusView_=false;
     ++revision_;
 }
-void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& presented,const std::vector<SessionKey>& admissions){
+void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& presented,const std::vector<SessionKey>& admissions,
+                                        const std::vector<SessionKey>& controlledSources){
     const auto oldOrder=order_;const auto oldPrimary=primary_;const auto oldSuspended=suspended_;const auto oldPage=page_;
     const auto oldSelected=presentationSelected_,oldSuppressed=autoEnterSuppressed_;
     const auto removeGone=[&](auto& v){v.erase(std::remove_if(v.begin(),v.end(),[&](const auto& k){return !has(presented,k);}),v.end());};
@@ -51,12 +52,15 @@ void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& present
     }
     else if(settings_.enabled){
         if(primary_&&!has(presented,*primary_))primary_.reset();
-        if(!presentationSelected_&&settings_.autoEnter&&!autoEnterSuppressed_&&order_.size()>=2)
+        // Grid can keep several controlled sources in their main tiles.
+        // Delay automatic entry until one primary can preserve control.
+        if(!presentationSelected_&&settings_.autoEnter&&!autoEnterSuppressed_&&order_.size()>=2&&controlledSources.size()<=1)
             presentationSelected_=true;
-        if(presentationSelected_){
-            if(!primary_||(settings_.mode==MeetingMode::Automatic&&newest)){
-                suspended_=false;Select(newest.value_or(admissionOrder_.back()));
-            }
+        if(presentationSelected_&&(!primary_||(settings_.mode==MeetingMode::Automatic&&newest&&!has(controlledSources,*primary_)))){
+            const auto controlled=std::find_if(admissionOrder_.rbegin(),admissionOrder_.rend(),
+                [&](const auto& source){return has(controlledSources,source);});
+            suspended_=false;
+            Select(controlled!=admissionOrder_.rend()?*controlled:newest.value_or(admissionOrder_.back()));
         }
     }
     if(!primary_)focusView_=false;

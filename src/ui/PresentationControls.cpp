@@ -517,7 +517,7 @@ ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
     const double d=std::max(1U,dpi)/96.0;
     if(width<=16*d||height<=68*d)return {};
-    return {8*d,60*d,std::min(260*d,width-16*d),std::min(132*d,height-68*d)};
+    return {8*d,60*d,std::min(260*d,width-16*d),std::min(248*d,height-68*d)};
 }
 void FocusAdmissionNotice::Update(const ControlsFrame& frame,std::uint64_t now){
     using namespace nearcast::presentation;

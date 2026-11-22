@@ -2054,11 +2054,12 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
             add_test(NAME UnifiedControlHostIntegrationTest COMMAND UnifiedControlHostIntegrationTest)
             add_test(NAME UnifiedTouchbackMasterTest COMMAND UnifiedControlHostIntegrationTest --touchback-master-only)
             add_test(NAME UnifiedTouchbackMasterPeerTest COMMAND UnifiedControlHostIntegrationTest --touchback-master-peer-only)
+            add_test(NAME UnifiedTouchbackPresentationTest COMMAND UnifiedControlHostIntegrationTest --touchback-presentation-only)
             add_test(NAME ReceiverSettingsWsTest COMMAND UnifiedControlHostIntegrationTest --receiver-settings-ws-only)
             set_tests_properties(ReceiverSettingsWsTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
                 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
-            set_tests_properties(UnifiedTouchbackMasterTest UnifiedTouchbackMasterPeerTest PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
-            set_tests_properties(UnifiedTouchbackMasterTest UnifiedTouchbackMasterPeerTest PROPERTIES
+            set_tests_properties(UnifiedTouchbackMasterTest UnifiedTouchbackMasterPeerTest UnifiedTouchbackPresentationTest PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+            set_tests_properties(UnifiedTouchbackMasterTest UnifiedTouchbackMasterPeerTest UnifiedTouchbackPresentationTest PROPERTIES
                 ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
             file(READ "${CMAKE_CURRENT_SOURCE_DIR}/resources/dependencies/windows-unified.lock.json" _nearcast_dependency_lock)
             string(JSON _nearcast_audio_test_sha GET "${_nearcast_dependency_lock}" patchedAudioSha256)

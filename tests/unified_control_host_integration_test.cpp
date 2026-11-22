@@ -112,6 +112,32 @@ struct Rpc {
     }
     std::string client=control::NewControlUuid();
 };
+template<typename Pump>
+presentation::SessionKey SubmitHidFixtureCast(casting::UnifiedCastHost& host,const std::string& id,const Pump& pump){
+    auto* bus=host.Hid()->ControlHost();
+    axent::DeviceSnapshot device;device.id=id;device.adapter="fixture";device.endpoint_id="endpoint/"+id;
+    device.connection.online=true;device.connection.transport="hid";
+    bus->upsert_device(device);pump();
+    const auto projections=host.Hid()->Snapshot().provider.projections;
+    const auto projection=std::find_if(projections.begin(),projections.end(),[&](const auto& p){return p.deviceId==id;});
+    require(projection!=projections.end(),"HID fixture gets an Axent session");
+    axent::MediaStreamDescriptor descriptor;descriptor.key={projection->axentSessionId,0x5101,1};
+    descriptor.kind=axent::MediaKind::Video;descriptor.codec=axent::MediaCodec::H264;
+    descriptor.source="wireless_cast_video";descriptor.transport_format="annexb";
+    descriptor.alignment="au";descriptor.cursor_unit="timestampUs";
+    require(bus->publish_media_stream_event(projection->axentSessionId,{axent::MediaStreamEventKind::Opened,descriptor}),
+        "real Axent media lifecycle");
+    for(unsigned i=1;i<=4;++i){
+        axent::MediaFrame frame;frame.session_id=projection->axentSessionId;frame.stream_id=0x5101;frame.generation=1;
+        frame.kind=axent::MediaKind::Video;frame.codec=axent::MediaCodec::H264;frame.sequence_id=i;
+        frame.timestamp_us=frame.cursor=i*33333ULL;
+        frame.flags=axent::MediaFrameFlag::KeyFrame|axent::MediaFrameFlag::EndOfFrame;
+        frame.payload.assign(64*64*4,0x80);
+        require(bus->publish_media_frame(projection->axentSessionId,std::move(frame)),"HID fixture payload through Axent");
+        pump();
+    }
+    return projection->presentationSession;
+}
 #include "touchback_window_pause_cases.h"
 #include "touchback_master_peer_cases.h"
 #include "receiver_settings_ws_cases.h"
@@ -207,7 +233,7 @@ void CheckWindowControl(const std::filesystem::path& data){
         casting::UnifiedCastHostOptions options;
         options.syntheticOutput=true;options.visible=false;options.controlPort=0;options.settingsPath=data/"window-settings.json";
         options.settingsStore=control::OpenPresentationSettingsStore(options.settingsPath);
-        options.startupOverrides={{"enabledProtocols",Json::array()}};
+        options.startupOverrides={{"enabledProtocols",Json::array()},{"capacity",2}};
         std::string error;require(host.Start(std::move(options),error),"isolated UI/control host starts hidden");
     };
     start();Rpc rpc(host);
@@ -217,6 +243,30 @@ void CheckWindowControl(const std::filesystem::path& data){
         "new receiver prepares a fullscreen window without showing it");
     auto raised=rpc.Success("cast.setWindowState",{{"alwaysOnTop",true}});
     require(raised["visible"]==true && raised["alwaysOnTop"]==false,"real AXTP restores hidden window with a raise-once action");
+    const auto video=reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle());
+    SendMessageW(video,WM_LBUTTONDOWN,0,MAKELPARAM(400,180));
+    const auto dpi=GetDpiForWindow(parent);
+    const auto invoke=[&](int x,int y,const char* failure){
+        POINT point{MulDiv(x,dpi,96),MulDiv(y,dpi,96)};ClientToScreen(parent,&point);
+        const auto deadline=std::chrono::steady_clock::now()+5s;
+        do {
+            require(host.Poll(),"receiver polls while waiting for the public layout menu");
+            if(test::InvokePresentationButton(parent,point))return;
+            std::this_thread::sleep_for(30ms);
+        } while(std::chrono::steady_clock::now()<deadline);
+        throw std::runtime_error(failure);
+    };
+    require(host.Runtime()->Snapshot().meeting.autoEnter,"multi-slot product starts with automatic entry on");
+    invoke(28,28,"open the public layout menu with internal debug off");
+    invoke(142,205,"invoke the auto-entry switch from the public layout menu");
+    const auto deadline=std::chrono::steady_clock::now()+5s;
+    while(host.Runtime()->Snapshot().meeting.autoEnter&&std::chrono::steady_clock::now()<deadline) {
+        require(host.Poll(),"receiver drains the public auto-entry setting");
+        std::this_thread::sleep_for(10ms);
+    }
+    require(!host.Runtime()->Snapshot().meeting.autoEnter,"public layout switch applies the live setting");
+    require(control::ReadPresentationSettingsFile(data/"window-settings.json").overrides.value("presentationAutoEnter",true)==false,
+        "public layout switch persists the same receiver preference");
     SendMessageW(parent,WM_CLOSE,0,0);require(!host.Controls()->CloseRequested()&&!IsWindowVisible(parent),"close retains the same listening control host");
     raised=rpc.Success("cast.setWindowState",{{"alwaysOnTop",true}});require(raised["visible"]==true,"control can override manual hide");
     SendMessageW(parent,WM_SYSCOMMAND,SC_MINIMIZE,0);raised=rpc.Success("cast.setWindowState",{{"alwaysOnTop",true}});
@@ -232,6 +282,7 @@ void CheckWindowControl(const std::filesystem::path& data){
         "AXTP saves windowed startup without resizing the running fullscreen window");
     host.Stop();start();Rpc restarted(host);
     const auto next=restarted.Snapshot();
+    require(!host.Runtime()->Snapshot().meeting.autoEnter,"public auto-entry preference survives a real host restart");
     require(next["window"]["mode"]=="normal"&&next["window"]["visible"]==false&&
         next["presentationSettings"]["activeStartup"]["startupWindowMode"]=="windowed"&&
         next["presentationSettings"]["applied"]["startupWindowMode"]=="windowed",
@@ -506,11 +557,7 @@ void Run() {
     wait([&]{return host.WebCast()->Snapshot().audioBuffers>10 && host.Runtime()->Snapshot().presentedSessions.size()==1;},"actual WebCast media reaches shared output");
     require(host.Runtime()->Snapshot().primarySession==host.Runtime()->Snapshot().presentedSessions.front()&&rpc.Snapshot()["presentation"]["layoutMode"]=="presentation","first startup source selects real Presentation primary");
     wait([&]{return !guideClipped();},"first real video removes the guide through the shared product UI");
-    axent::DeviceSnapshot device;device.id="fixture-hid";device.adapter="fixture";device.endpoint_id="endpoint/fixture-hid";device.connection.online=true;device.connection.transport="hid";
-    host.Hid()->ControlHost()->upsert_device(device);host.Poll();const auto projection=host.Hid()->Snapshot().provider.projections.front();
-    axent::MediaStreamDescriptor descriptor;descriptor.key={projection.axentSessionId,0x5101,1};descriptor.kind=axent::MediaKind::Video;descriptor.codec=axent::MediaCodec::H264;descriptor.source="wireless_cast_video";descriptor.transport_format="annexb";descriptor.alignment="au";descriptor.cursor_unit="timestampUs";
-    require(host.Hid()->ControlHost()->publish_media_stream_event(projection.axentSessionId,{axent::MediaStreamEventKind::Opened,descriptor}),"real Axent media lifecycle");
-    for(unsigned i=1;i<=4;++i){axent::MediaFrame frame;frame.session_id=projection.axentSessionId;frame.stream_id=0x5101;frame.generation=1;frame.kind=axent::MediaKind::Video;frame.codec=axent::MediaCodec::H264;frame.sequence_id=i;frame.timestamp_us=frame.cursor=i*33333ULL;frame.flags=axent::MediaFrameFlag::KeyFrame|axent::MediaFrameFlag::EndOfFrame;frame.payload.assign(64*64*4,0x80);require(host.Hid()->ControlHost()->publish_media_frame(projection.axentSessionId,std::move(frame)),"HID fixture payload through Axent");pump();}
+    SubmitHidFixtureCast(host,"fixture-hid",pump);
     wait([&]{return host.Runtime()->Snapshot().presentedSessions.size()==2;},"HID plus WebCast actual runtime slots");
     // Real loopback RTSP/crypto admission, independently encoded fixture
     // ingress into the same provider (not an Apple-device interop claim).
@@ -682,6 +729,7 @@ int main(int argc,char** argv){try{
     if(mode=="--receiver-settings-ws-only"){CheckReceiverSettingsWs();return 0;}
     if(mode=="--touchback-master-only"){CheckTouchbackMaster();return 0;}
     if(mode=="--touchback-master-peer-only"){CheckTouchbackMasterPeer();return 0;}
+    if(mode=="--touchback-presentation-only"){CheckTouchbackMasterPeer(true);return 0;}
     if(mode=="--touchback-window-pause-only"){CheckTouchbackWindowPause();CheckTouchbackWindowPause(true);return 0;}
     if(mode=="--touchback-input-mode-only"){CheckTouchbackWindowPause(false,false,true);return 0;}
     if(mode=="--touchback-monitor-switch-only"){CheckTouchbackWindowPause(false,true);return 0;}

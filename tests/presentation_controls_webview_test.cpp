@@ -19,6 +19,7 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <set>
@@ -83,8 +84,8 @@ void waitForAdmissionCompletion(HWND window){
 }
 std::string utf8(const std::wstring& s){const int n=WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);std::string b(n,0);WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n,nullptr,nullptr);return b;}
 std::wstring wide(const std::string& s){const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);std::wstring b(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n);return b;}
-void activateOwnedFixture(HWND window){
-    if(GetAncestor(GetForegroundWindow(),GA_ROOT)==window){SendMessageW(window,WM_TIMER,1,0);return;}
+void activateOwnedFixture(HWND window,bool clickEvenIfForeground=false){
+    if(!clickEvenIfForeground&&GetAncestor(GetForegroundWindow(),GA_ROOT)==window){SendMessageW(window,WM_TIMER,1,0);return;}
     // A background test runner cannot assume SetForegroundWindow succeeds.
     // Establish the foreground precondition with actual input, fenced to this
     // fixture's current caption. Never send clicks to an unrelated window.
@@ -1034,7 +1035,12 @@ void authPromptHost(){
     wait(promptVisible,"new challenge shows a popup over a covered normal window");
     check(host.WindowState().visible&&!host.WindowState().minimized&&GetForegroundWindow()==other.window,
         "background auth never restores or activates the media window");
-    check(host.RaiseWindow(),"operator returns to foreground media");
+    // The old foreground window belongs to the test thread. Keep that
+    // thread pumping while the receiver synchronously changes activation.
+    auto raise=std::async(std::launch::async,[&]{return host.RaiseWindow();});
+    wait([&]{return raise.wait_for(std::chrono::milliseconds(0))==std::future_status::ready;},
+        "receiver completes the operator raise while the old foreground queue pumps");
+    check(raise.get(),"operator returns to foreground media");
     SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"bringing the main window forward keeps the popup visible");
     SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
     check(host.WindowState().maximized&&promptVisible()&&promptAboveMain(),"maximized presentation still shows the separate AirPlay popup above the receiver");
@@ -1250,10 +1256,11 @@ void sourceExpandHost(){
         POINT hit{static_cast<LONG>(button.x+button.width/2),static_cast<LONG>(button.y+button.height/2)};ClientToScreen(parent,&hit);
         wait([&]{const auto region=CreateRectRgn(0,0,0,0);GetWindowRgn(controlsWindow(parent),region);const bool included=PtInRegion(region,static_cast<int>(button.x+button.width/2),static_cast<int>(button.y+button.height/2));DeleteObject(region);return included;},"source expansion button owns a visible native input region");
         check(GetAncestor(WindowFromPoint(hit),GA_ROOTOWNER)==parent,"only the owned expansion fixture receives input");
-        SetCursorPos(hit.x,hit.y);Sleep(120);
+        check(SetCursorPos(hit.x,hit.y),"place the cursor on the owned expansion button");
         wchar_t hitClass[96]{};GetClassNameW(WindowFromPoint(hit),hitClass,96);
         std::wcout<<L"expand click source="<<source<<L" revision="<<frame.meetingRevision<<L" pixel="<<hit.x<<L","<<hit.y<<L" class="<<hitClass<<std::endl;
-        check(nearcast::test::InvokePresentationButton(parent,hit),"invoke the owned WebView expansion button through accessibility");
+        wait([&]{return nearcast::test::InvokePresentationButton(parent,hit);},
+            "invoke the owned WebView expansion button when its accessibility provider is ready",2500);
     };
     const auto command=[&](unsigned source,nearcast::presentation::PresentationControlAction expected){
         expand(source);std::vector<PresentationControlCommand> result;
@@ -1410,7 +1417,7 @@ void touchbackModeHost(){
     frame.supportsMeeting=true;
     frame.meeting.enabled=true;
     frame.regions[0].desktopSource=true;frame.regions[0].touchbackSupported=true;
-    host.Update(frame);check(host.RaiseWindow(),"owned touchback fixture raised");activateOwnedFixture(parent);
+    host.Update(frame);check(host.RaiseWindow(),"owned touchback fixture raised");
     struct RestoreInput {POINT cursor{};RestoreInput(){GetCursorPos(&cursor);}~RestoreInput(){INPUT up{};up.type=INPUT_MOUSE;up.mi.dwFlags=MOUSEEVENTF_LEFTUP;SendInput(1,&up,sizeof(up));SetCursorPos(cursor.x,cursor.y);}} restore;
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"native touch fixture available");
     NativeTouchInjector touchDevice;
@@ -1428,7 +1435,13 @@ void touchbackModeHost(){
     {
         // Observe both ends of a physical contact going through the same
         // receiver gesture surface that will handle the armed contact.
+        check(SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE),
+            "keep the touch fixture above other windows during native input");
         wait([&]{return WindowFromPoint(picture)==source;},"unarmed picture is owned by the receiver gesture surface");
+        // Keep the physical cursor over the fixture after the activation
+        // click. A transient programmatic foreground alone is insufficient.
+        check(SetCursorPos(picture.x,picture.y),"park the cursor over the unarmed picture");
+        activateOwnedFixture(parent,true);
         struct WarmupCompletion {
             HWND window;
             WNDPROC original;
@@ -1463,6 +1476,8 @@ void touchbackModeHost(){
         queueTrace.hook=SetWindowsHookExW(WH_GETMESSAGE,traceNativeDragQueue,nullptr,GetWindowThreadProcessId(parent,nullptr));
         check(queueTrace.hook!=nullptr,"observe pointer messages on the receiver fixture thread");
         try{
+            check(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent,
+                "unarmed touch requires the owned fixture to stay foreground");
             inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
             wait([&]{return warmup.down.load()!=0;},"warm-up Touch DOWN reaches the unarmed gesture surface");
             Sleep(20);
@@ -1691,27 +1706,40 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);return peak;
     };
     bool patternedSource=false,softwareDecoded=false;unsigned materialRevealPulse=0;
+    const auto submitFrame=[&](COLORREF color){
+        const auto now=clock.Snapshot();
+        if(encoded&&now.nowClockTimeNs<nextEncodedFrameNs)return;
+        IngressSample sample;
+        sample.target.presentationClockEpoch=now.presentationClockEpoch;sample.target.sessionGeneration=sample.target.trackGeneration=sample.target.mapperSegmentId=sample.target.mappingRevision=1;
+        sample.target.targetClockTimeNs=now.nowClockTimeNs+100'000'000;sample.target.durationNs=frameDurationNs;
+        if(encoded)sample.payload=encodedFrames.at(color)[nextAccessUnit];
+        else{sample.payload.resize(64*36*4);for(std::size_t i=0;i<sample.payload.size();i+=4){const auto value=patternedSource?((i/(64*4))%2?RGB(255,255,255):RGB(32,32,32)):color;sample.payload[i]=GetBValue(value);sample.payload[i+1]=GetGValue(value);sample.payload[i+2]=GetRValue(value);sample.payload[i+3]=255;}}
+        const auto submitted=pipeline.Submit(*branch,std::move(sample));
+        check(submitted.status==IngressSubmitStatus::Submitted||submitted.status==IngressSubmitStatus::WouldBlock,"source fixture frame submission remains current");
+        if(encoded&&submitted.status==IngressSubmitStatus::Submitted){
+            // Adjacent IDRs must have distinct picture IDs, including
+            // when the fixture switches between its two color sources.
+            nextAccessUnit=(nextAccessUnit+1)%2;
+            nextEncodedFrameNs=now.nowClockTimeNs+frameDurationNs;
+        }
+    };
+    std::atomic<COLORREF> encodedColor{RGB(32,48,64)};
+    struct EncodedProducer {
+        std::atomic<bool> stopping{false};
+        std::future<void> task;
+        void Stop(){stopping=true;if(task.valid())task.get();}
+        ~EncodedProducer(){stopping=true;if(task.valid())task.wait();}
+    } producer;
     const auto paint=[&](COLORREF color){
         // GStreamer can subclass its borrowed video HWND. Reveal through the
         // product root so sink navigation cannot consume fixture activity.
         SendMessageW(parent,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++materialRevealPulse%11),client.bottom/2));
-        if(d3d){
-            const auto now=clock.Snapshot();
-            if(!encoded||now.nowClockTimeNs>=nextEncodedFrameNs){
-                IngressSample sample;
-                sample.target.presentationClockEpoch=now.presentationClockEpoch;sample.target.sessionGeneration=sample.target.trackGeneration=sample.target.mapperSegmentId=sample.target.mappingRevision=1;
-                sample.target.targetClockTimeNs=now.nowClockTimeNs+100'000'000;sample.target.durationNs=frameDurationNs;
-                if(encoded)sample.payload=encodedFrames.at(color)[nextAccessUnit];
-                else{sample.payload.resize(64*36*4);for(std::size_t i=0;i<sample.payload.size();i+=4){const auto value=patternedSource?((i/(64*4))%2?RGB(255,255,255):RGB(32,32,32)):color;sample.payload[i]=GetBValue(value);sample.payload[i+1]=GetGValue(value);sample.payload[i+2]=GetRValue(value);sample.payload[i+3]=255;}}
-                const auto submitted=pipeline.Submit(*branch,std::move(sample));
-                check(submitted.status==IngressSubmitStatus::Submitted||submitted.status==IngressSubmitStatus::WouldBlock,"source fixture frame submission remains current");
-                if(encoded&&submitted.status==IngressSubmitStatus::Submitted){
-                    // Adjacent IDRs must have distinct picture IDs, including
-                    // when the fixture switches between its two color sources.
-                    nextAccessUnit=(nextAccessUnit+1)%2;
-                    nextEncodedFrameNs=now.nowClockTimeNs+frameDurationNs;
-                }
-            }
+        if(producer.task.valid()){
+            encodedColor=color;
+            if(producer.task.wait_for(std::chrono::milliseconds(0))==std::future_status::ready)
+                producer.task.get();
+        }else if(d3d){
+            submitFrame(color);
         }else{const auto dc=GetDC(video);const auto brush=CreateSolidBrush(color);FillRect(dc,&client,brush);DeleteObject(brush);ReleaseDC(video,dc);}
         DwmFlush();
     };
@@ -1750,6 +1778,16 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         wait([&]{paint(RGB(32,48,64));const auto state=pipeline.Branch(*branch);return state&&state->state==BranchLifecycleState::Ready;},"source material reaches its decoded frame boundary");
         check(pipeline.Activate(*branch).get(),"source material activates its video branch");
         const auto layout=pipeline.ApplyLayout({{*branch,1,{0,0,0,1280,720}}}).get();check(layout.applied&&!layout.handles.empty(),"source material commits its full canvas");branch=layout.handles.front();
+        if(encoded){
+            // Render probes can stall in the compositor. Keep the encoded
+            // source cadence independent of UI messages and screen reads.
+            producer.task=std::async(std::launch::async,[&]{
+                while(!producer.stopping){
+                    submitFrame(encodedColor.load());
+                    std::this_thread::sleep_for(std::chrono::nanoseconds(frameDurationNs));
+                }
+            });
+        }
     }
     try {wait([&]{paint(RGB(32,48,64));return std::abs(int(GetRValue(pixel(100,200)))-32)<=2;},"native solid source is presented before chrome sampling",3000);}
     catch(...){const auto raw=pixel(100,200);std::cout<<"raw fixture d3d="<<d3d<<" rgb="<<int(GetRValue(raw))<<','<<int(GetGValue(raw))<<','<<int(GetBValue(raw))<<std::endl;saveOwnedPreview(parent,L"source-material-d3d-baseline-failure.png");throw;}
@@ -1815,36 +1853,57 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         POINT neutral{client.right/2,client.bottom/2};ClientToScreen(parent,&neutral);
         check(GetAncestor(WindowFromPoint(neutral),GA_ROOTOWNER)==parent&&SetCursorPos(neutral.x,neutral.y),
             "keep the physical cursor inside the fixture and away from all four hoverable buttons");
-        struct FaceProbe {int x,y,background,expected,actual;};
-        patternedSource=true;std::vector<FaceProbe> probes;unsigned revealPulse=0;
+        struct FaceProbe {int y,background,expected,actual;};
+        patternedSource=true;std::vector<FaceProbe> probes;
+        const int backgroundX=static_cast<int>(row.area.x+row.area.width/2);
+        const auto firstButton=SourceControlButtonRect(row,0);
+        const int faceX=static_cast<int>(firstButton.x+firstButton.width*.16);
+        const int top=static_cast<int>(std::floor(firstButton.y));
+        const int height=static_cast<int>(std::ceil(row.toolbar.y+row.toolbar.height))-top;
+        const int width=faceX-backgroundX+1;
+        check(width>0&&height>0,"pattern comparison has an owned screen region");
+        POINT corner{backgroundX,top};ClientToScreen(parent,&corner);
+        ULONGLONG captureMs=0;
         try{wait([&]{
-            SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++revealPulse%11),client.bottom/2));paint(RGB(32,32,32));
+            paint(RGB(32,32,32));
+            for(const auto x:{corner.x,corner.x+width-1})
+                for(const auto y:{corner.y,corner.y+height-1})
+                    check(GetAncestor(WindowFromPoint({x,y}),GA_ROOTOWNER)==parent,"pattern sample stays inside the owned fixture");
+            // Compare the picture and all four faces from the same desktop
+            // frame, even when reading the screen takes multiple refreshes.
+            const auto screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);
+            const auto bitmap=CreateCompatibleBitmap(screen,width,height);const auto old=SelectObject(dc,bitmap);
+            const auto started=GetTickCount64();
+            const bool captured=BitBlt(dc,0,0,width,height,screen,corner.x,corner.y,SRCCOPY|CAPTUREBLT);
+            captureMs=GetTickCount64()-started;
             probes.clear();int low=255,high=0;bool matched=true;
-            for(unsigned i=0;i<4;++i){const auto button=SourceControlButtonRect(row,i);
+            if(captured)for(unsigned i=0;i<4;++i){const auto button=SourceControlButtonRect(row,i);
                 for(const double fraction:{.2,.5,.8}){
                     const int y=static_cast<int>(button.y+button.height*fraction);
-                    const int background=GetRValue(pixel(static_cast<int>(row.area.x+row.area.width/2),y));
+                    const int background=GetRValue(GetPixel(dc,0,y-top));
                     low=std::min(low,background);high=std::max(high,background);
                     const double tint=.1-.08*fraction;
                     const int expected=static_cast<int>(std::round((28*.86+background*.14)*(1-tint)+255*tint));
-                    const int x=static_cast<int>(button.x+button.width*.16);
-                    const int actual=GetRValue(pixel(x,y));
-                    probes.push_back({x,y,background,expected,actual});
+                    const int actual=GetRValue(GetPixel(dc,width-1,y-top));
+                    probes.push_back({y,background,expected,actual});
                     matched=matched&&std::abs(actual-expected)<=5;
                 }
             }
+            SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);
+            check(captured,"copy one owned desktop frame for pattern comparison");
             return matched&&high-low>=100;
         },"each vertical control composites the live source at its own row without blur bands",2500);}
         catch(...){
             const auto region=CreateRectRgn(0,0,0,0);
             const auto clip=GetWindowRgn(overlay,region);
+            std::cout<<"source pattern captureMs="<<captureMs<<'\n';
             for(std::size_t i=0;i<probes.size();++i){
                 const auto& probe=probes[i];
-                POINT point{probe.x,probe.y};ClientToScreen(parent,&point);
+                POINT point{faceX,probe.y};ClientToScreen(parent,&point);
                 const auto hit=WindowFromPoint(point);
                 std::cout<<"source pattern button="<<i/3<<" row="<<i%3<<" background="<<probe.background
                     <<" expected="<<probe.expected<<" actual="<<probe.actual
-                    <<" client="<<probe.x<<','<<probe.y<<" clipped="<<(clip!=ERROR&&!PtInRegion(region,probe.x,probe.y))
+                    <<" client="<<faceX<<','<<probe.y<<" clipped="<<(clip!=ERROR&&!PtInRegion(region,faceX,probe.y))
                     <<" overlayHit="<<(hit==overlay||IsChild(overlay,hit))<<'\n';
             }
             DeleteObject(region);
@@ -1852,7 +1911,7 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         }
     }
     saveOwnedPreview(parent,verifyPattern?L"source-controls-pattern-preview.png":verifyContrast?L"source-controls-contrast-preview.png":L"source-controls-native-material-preview.png");
-    pipeline.Stop();clock.Stop();host.Stop();SetThreadDpiAwarenessContext(previousDpi);
+    producer.Stop();pipeline.Stop();clock.Stop();host.Stop();SetThreadDpiAwarenessContext(previousDpi);
 }
 void nativeVideoChromeMaterial(){
     std::cout<<"native backdrop: starting owned host"<<std::endl;

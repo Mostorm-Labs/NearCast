@@ -1035,12 +1035,15 @@ void authPromptHost(){
     wait(promptVisible,"new challenge shows a popup over a covered normal window");
     check(host.WindowState().visible&&!host.WindowState().minimized&&GetForegroundWindow()==other.window,
         "background auth never restores or activates the media window");
-    // The old foreground window belongs to the test thread. Keep that
-    // thread pumping while the receiver synchronously changes activation.
-    auto raise=std::async(std::launch::async,[&]{return host.RaiseWindow();});
-    wait([&]{return raise.wait_for(std::chrono::milliseconds(0))==std::future_status::ready;},
-        "receiver completes the operator raise while the old foreground queue pumps");
-    check(raise.get(),"operator returns to foreground media");
+    const auto raiseWhilePumping=[&](const char* failure){
+        // The previous foreground window belongs to this test thread,
+        // including when minimizing the receiver activates it again.
+        auto raise=std::async(std::launch::async,[&]{return host.RaiseWindow();});
+        wait([&]{return raise.wait_for(std::chrono::milliseconds(0))==std::future_status::ready;},
+            "receiver completes the operator raise while the old foreground queue pumps");
+        check(raise.get(),failure);
+    };
+    raiseWhilePumping("operator returns to foreground media");
     SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"bringing the main window forward keeps the popup visible");
     SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
     check(host.WindowState().maximized&&promptVisible()&&promptAboveMain(),"maximized presentation still shows the separate AirPlay popup above the receiver");
@@ -1063,7 +1066,8 @@ void authPromptHost(){
     wait(promptVisible,"minimized media window shows the separate password prompt");
     checkIsland();
     check(host.WindowState().minimized,"password request cannot undo operator minimization");
-    check(host.RaiseWindow(),"explicit operator raise restores presentation");
+    raiseWhilePumping("explicit operator raise restores presentation");
+    check(host.WindowState().visible&&!host.WindowState().minimized,"operator restore makes the media window visible");
     SendMessageW(parent,WM_TIMER,1,0);check(promptVisible(),"raising a minimized window does not withdraw its password popup");
     SendMessageW(parent,WM_CLOSE,0,0);
     wait(promptVisible,"hidden presentation keeps its pending auth visible in the small prompt");
@@ -1432,6 +1436,36 @@ void touchbackModeHost(){
         touchDevice.Send(std::move(contacts));
     };
     const auto inject=[&](DWORD flags){injectFrame({{1,flags}});};
+    struct TouchReceipt {
+        HWND window;
+        WNDPROC original;
+        std::atomic<UINT32> down{0},up{0};
+        std::atomic<unsigned> completedUps{0};
+        static LRESULT CALLBACK Dispatch(HWND window,UINT message,WPARAM w,LPARAM l){
+            auto& self=*static_cast<TouchReceipt*>(GetPropW(window,L"NearCastTouchReceipt"));
+            const auto id=GET_POINTERID_WPARAM(w);
+            POINTER_INPUT_TYPE type{};
+            const bool touchDown=message==WM_POINTERDOWN&&GetPointerType(id,&type)&&type==PT_TOUCH;
+            const bool touchUp=message==WM_POINTERUP&&id==self.down;
+            const auto result=CallWindowProcW(self.original,window,message,w,l);
+            if(touchDown)self.down=id;
+            if(touchUp){self.up=id;++self.completedUps;}
+            return result;
+        }
+        explicit TouchReceipt(HWND value):window(value),original(reinterpret_cast<WNDPROC>(GetWindowLongPtrW(value,GWLP_WNDPROC))){
+            check(original&&SetPropW(window,L"NearCastTouchReceipt",this),"observe fixture gesture surface");
+            if(!SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(Dispatch))){
+                RemovePropW(window,L"NearCastTouchReceipt");
+                check(false,"install fixture touch observer");
+            }
+        }
+        ~TouchReceipt(){
+            if(!IsWindow(window))return;
+            SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(original));
+            SendMessageW(window,WM_NULL,0,0);
+            RemovePropW(window,L"NearCastTouchReceipt");
+        }
+    } receipt(source);
     {
         // Observe both ends of a physical contact going through the same
         // receiver gesture surface that will handle the armed contact.
@@ -1442,34 +1476,6 @@ void touchbackModeHost(){
         // click. A transient programmatic foreground alone is insufficient.
         check(SetCursorPos(picture.x,picture.y),"park the cursor over the unarmed picture");
         activateOwnedFixture(parent,true);
-        struct WarmupCompletion {
-            HWND window;
-            WNDPROC original;
-            std::atomic<UINT32> down{0};
-            std::atomic<bool> up{false};
-            static LRESULT CALLBACK Dispatch(HWND window,UINT message,WPARAM w,LPARAM l){
-                auto& self=*static_cast<WarmupCompletion*>(GetPropW(window,L"NearCastWarmupCompletion"));
-                const auto id=GET_POINTERID_WPARAM(w);
-                POINTER_INPUT_TYPE type{};
-                const bool touchDown=message==WM_POINTERDOWN&&GetPointerType(id,&type)&&type==PT_TOUCH;
-                const auto result=CallWindowProcW(self.original,window,message,w,l);
-                if(touchDown)self.down=id;
-                if(message==WM_POINTERUP&&self.down==id)self.up=true;
-                return result;
-            }
-            explicit WarmupCompletion(HWND value):window(value),original(reinterpret_cast<WNDPROC>(GetWindowLongPtrW(value,GWLP_WNDPROC))){
-                check(original&&SetPropW(window,L"NearCastWarmupCompletion",this),"observe unarmed gesture surface");
-                if(!SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(Dispatch))){
-                    RemovePropW(window,L"NearCastWarmupCompletion");
-                    check(false,"install unarmed touch observer");
-                }
-            }
-            ~WarmupCompletion(){
-                SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(original));
-                SendMessageW(window,WM_NULL,0,0);
-                RemovePropW(window,L"NearCastWarmupCompletion");
-            }
-        } warmup(source);
         NativeDragTrace queueTrace;
         queueTrace.parent=parent;
         nativeDragTrace=&queueTrace;
@@ -1479,10 +1485,10 @@ void touchbackModeHost(){
             check(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent,
                 "unarmed touch requires the owned fixture to stay foreground");
             inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
-            wait([&]{return warmup.down.load()!=0;},"warm-up Touch DOWN reaches the unarmed gesture surface");
+            wait([&]{return receipt.down.load()!=0;},"warm-up Touch DOWN reaches the unarmed gesture surface");
             Sleep(20);
             inject(POINTER_FLAG_UP);
-            wait([&]{return warmup.up.load();},"warm-up Touch UP completes before arming input");
+            wait([&]{return receipt.up.load()==receipt.down.load();},"warm-up Touch UP completes before arming input");
         }catch(...){
             std::lock_guard<std::mutex> lock(queueTrace.mutex);
             std::cerr<<"warm-up Touch queued="<<queueTrace.messages.size()
@@ -1528,14 +1534,37 @@ void touchbackModeHost(){
     // Cancel proves disabling completed, regardless of intermediate samples.
     wait([&]{collect();return std::any_of(samples.begin(),samples.end(),[&](const auto& sample){return sample.target==target&&std::any_of(sample.contacts.begin(),sample.contacts.end(),[](const auto& contact){return contact.phase==PresentationTouchPhase::Cancel;});});},"control plane disable releases active contact");
     check(samples.back().contacts[0].phase==PresentationTouchPhase::Cancel&&samples.back().target==target,"native exit cancels old target");
-    inject(POINTER_FLAG_UP);Sleep(20);check(host.TakeTouchSamples().empty(),"late physical Up after exit is discarded");
-    check(host.SetTouchbackEnabled(target,true,10,touchOnly),"new native context arms after cleanup");Sleep(20);samples.clear();
+    const auto releasedId=receipt.down.load();
+    const auto completedUps=receipt.completedUps.load();
+    check(releasedId!=0,"the canceled native contact has an observed Windows pointer ID");
+    inject(POINTER_FLAG_UP);
+    wait([&]{return receipt.completedUps.load()>completedUps&&receipt.up.load()==releasedId;},
+        "late physical Up finishes dispatch before opening the next context");
+    check(host.TakeTouchSamples().empty(),"late physical Up after exit is discarded");
+    activateOwnedFixture(parent,true);
+    check(host.SetTouchbackEnabled(target,true,10,touchOnly),"new native context arms after cleanup");
+    wait([&]{return host.TouchbackEnabled(target)&&GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent;},
+        "the new touch context is active in the foreground fixture");
+    Sleep(20);samples.clear();
     const auto down=POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
     const auto move=POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
     injectFrame({{1,down},{2,down}});
     const auto twoDown=[](const auto& s){return s.contacts.size()==2&&s.contacts[0].phase==PresentationTouchPhase::Down&&s.contacts[1].phase==PresentationTouchPhase::Down;};
     const auto hasUp=[](const auto& s){return std::any_of(s.contacts.begin(),s.contacts.end(),[](const auto& c){return c.phase==PresentationTouchPhase::Up;});};
-    wait([&]{collect();return std::any_of(samples.begin(),samples.end(),twoDown);},"one Windows frame produces one complete two-finger Down sample");
+    try{
+        wait([&]{collect();return std::any_of(samples.begin(),samples.end(),twoDown);},"one Windows frame produces one complete two-finger Down sample");
+    }catch(...){
+        std::cerr<<"two-finger Touch foreground="<<(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent)
+            <<" enabled="<<host.TouchbackEnabled(target)<<" samples="<<samples.size()
+            <<" lastNativeDown="<<receipt.down.load()<<" lastNativeUp="<<receipt.up.load()<<'\n';
+        for(std::size_t i=0;i<std::min<std::size_t>(8,samples.size());++i){
+            std::cerr<<"touch sample "<<i;
+            for(const auto& c:samples[i].contacts)
+                std::cerr<<" id="<<c.contactId<<" phase="<<static_cast<int>(c.phase);
+            std::cerr<<'\n';
+        }
+        throw;
+    }
     samples.clear();Sleep(20);injectFrame({{1,POINTER_FLAG_UP},{2,move}});
     wait([&]{collect();return std::any_of(samples.begin(),samples.end(),hasUp);},"mixed terminal native sample is collected");
     const auto mixed=std::find_if(samples.begin(),samples.end(),hasUp);

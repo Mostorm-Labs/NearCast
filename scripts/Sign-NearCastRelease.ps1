@@ -47,8 +47,12 @@ try {
         throw 'Package source, version or executable hash differs from the validated release.'
     }
 
-    # Product binaries are at the archive roots. Bundled vendor runtimes keep their original bytes.
-    $binaries = @(Get-ChildItem -LiteralPath $packageRoot, $toolsRoot -Filter '*.exe' -File)
+    # The tools archive contains project-built utilities, including nested ones.
+    # The runtime archive also contains vendor redistributables below its root.
+    $binaries = @(
+        Get-ChildItem -LiteralPath $packageRoot -Filter '*.exe' -File
+        Get-ChildItem -LiteralPath $toolsRoot -Filter '*.exe' -File -Recurse
+    )
     & $sign -Path $binaries.FullName
 
     $signedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $executable).Hash

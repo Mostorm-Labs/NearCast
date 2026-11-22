@@ -1,23 +1,29 @@
 #pragma once
 #include <windows.h>
 #include <condition_variable>
+#include <functional>
 #include <future>
 #include <map>
 #include <mutex>
 #include <thread>
 #include <vector>
 #include <stdexcept>
+#include <utility>
 
 // Windows cancels an injected contact if its owner stops updating it. Keep the
 // simulated device clock independent of slow UI Automation and RPC assertions.
 class NativeTouchInjector {
+public:
+    using Inject = std::function<BOOL(UINT32, const POINTER_TOUCH_INFO*)>;
+private:
+    Inject inject_;
     std::mutex mutex_;
     std::condition_variable wake_;
     std::vector<POINTER_TOUCH_INFO> pending_;
     std::promise<void> completion_;
     bool requested_=false,stop_=false;
-    std::thread thread_;
     std::exception_ptr failure_;
+    std::thread thread_;
     void Run(){
         std::map<UINT32,POINTER_TOUCH_INFO> held;
         for(;;){
@@ -25,8 +31,9 @@ class NativeTouchInjector {
             wake_.wait_for(lock,std::chrono::milliseconds(20),[&]{return stop_||requested_;});
             if(stop_){
                 std::vector<POINTER_TOUCH_INFO> release;
-                for(const auto& entry:held){auto point=entry.second;point.pointerInfo.pointerFlags=POINTER_FLAG_UP|POINTER_FLAG_CANCELED;point.pointerInfo.PerformanceCount=0;release.push_back(point);}
-                if(!release.empty())InjectTouchInput(UINT32(release.size()),release.data());
+                LARGE_INTEGER now{};QueryPerformanceCounter(&now);
+                for(const auto& entry:held){auto point=entry.second;point.pointerInfo.pointerFlags=POINTER_FLAG_UP|POINTER_FLAG_CANCELED;point.pointerInfo.PerformanceCount=now.QuadPart;release.push_back(point);}
+                if(!release.empty())inject_(UINT32(release.size()),release.data());
                 return;
             }
             const bool command=requested_;
@@ -39,7 +46,7 @@ class NativeTouchInjector {
                     LARGE_INTEGER now{};
                     if(!QueryPerformanceCounter(&now))throw std::runtime_error("native fixture performance clock failed");
                     for(auto& point:frame)point.pointerInfo.PerformanceCount=now.QuadPart;
-                    if(!InjectTouchInput(UINT32(frame.size()),frame.data()))throw std::runtime_error("native fixture InjectTouchInput failed: "+std::to_string(GetLastError()));
+                    if(!inject_(UINT32(frame.size()),frame.data()))throw std::runtime_error("native fixture touch injection failed: "+std::to_string(GetLastError()));
                     for(const auto& point:frame){const auto& info=point.pointerInfo;if(info.pointerFlags&POINTER_FLAG_UP)held.erase(info.pointerId);else held[info.pointerId]=point;}
                 }
                 if(command)completion_.set_value();
@@ -47,7 +54,7 @@ class NativeTouchInjector {
         }
     }
 public:
-    NativeTouchInjector():thread_([this]{Run();}){}
+    explicit NativeTouchInjector(Inject inject=InjectTouchInput):inject_(std::move(inject)),thread_([this]{Run();}){}
     ~NativeTouchInjector(){ {std::lock_guard<std::mutex> lock(mutex_);stop_=true;}wake_.notify_one();thread_.join();}
     void Send(std::vector<POINTER_TOUCH_INFO> frame){
         std::future<void> done;

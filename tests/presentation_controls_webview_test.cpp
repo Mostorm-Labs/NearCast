@@ -1426,16 +1426,18 @@ void touchbackModeHost(){
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"native touch fixture available");
     NativeTouchInjector touchDevice;
     POINT picture{400,300};ClientToScreen(parent,&picture);
-    const auto injectFrame=[&](std::initializer_list<std::pair<UINT32,DWORD>> points){
+    const auto injectFrame=[&](NativeTouchInjector& injector,std::initializer_list<std::pair<UINT32,DWORD>> points){
         picture={400,300};ClientToScreen(parent,&picture);
         std::vector<POINTER_TOUCH_INFO> contacts;
         for(const auto& point:points){POINTER_TOUCH_INFO contact{};contact.pointerInfo.pointerType=PT_TOUCH;contact.pointerInfo.pointerId=point.first;
             contact.pointerInfo.ptPixelLocation={picture.x+LONG((point.first-1)*60),picture.y};contact.pointerInfo.pointerFlags=point.second;
+            const auto position=contact.pointerInfo.ptPixelLocation;
+            contact.touchMask=TOUCH_MASK_CONTACTAREA;contact.rcContact={position.x-2,position.y-2,position.x+2,position.y+2};
             LARGE_INTEGER injectedAt{};check(QueryPerformanceCounter(&injectedAt)!=FALSE,"fixture uses current performance-clock timestamp");contact.pointerInfo.PerformanceCount=injectedAt.QuadPart;
             check(GetAncestor(WindowFromPoint(contact.pointerInfo.ptPixelLocation),GA_ROOT)==parent,"every injection point belongs only to fixture");contacts.push_back(contact);}
-        touchDevice.Send(std::move(contacts));
+        injector.Send(std::move(contacts));
     };
-    const auto inject=[&](DWORD flags){injectFrame({{1,flags}});};
+    const auto inject=[&](DWORD flags){injectFrame(touchDevice,{{1,flags}});};
     struct TouchReceipt {
         HWND window;
         WNDPROC original;
@@ -1546,33 +1548,81 @@ void touchbackModeHost(){
     wait([&]{return host.TouchbackEnabled(target)&&GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent;},
         "the new touch context is active in the foreground fixture");
     Sleep(20);samples.clear();
-    const auto down=POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
-    const auto move=POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
-    injectFrame({{1,down},{2,down}});
-    const auto twoDown=[](const auto& s){return s.contacts.size()==2&&s.contacts[0].phase==PresentationTouchPhase::Down&&s.contacts[1].phase==PresentationTouchPhase::Down;};
-    const auto hasUp=[](const auto& s){return std::any_of(s.contacts.begin(),s.contacts.end(),[](const auto& c){return c.phase==PresentationTouchPhase::Up;});};
-    try{
-        wait([&]{collect();return std::any_of(samples.begin(),samples.end(),twoDown);},"one Windows frame produces one complete two-finger Down sample");
-    }catch(...){
-        std::cerr<<"two-finger Touch foreground="<<(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent)
-            <<" enabled="<<host.TouchbackEnabled(target)<<" samples="<<samples.size()
-            <<" lastNativeDown="<<receipt.down.load()<<" lastNativeUp="<<receipt.up.load()<<'\n';
-        for(std::size_t i=0;i<std::min<std::size_t>(8,samples.size());++i){
-            std::cerr<<"touch sample "<<i;
-            for(const auto& c:samples[i].contacts)
-                std::cerr<<" id="<<c.contactId<<" phase="<<static_cast<int>(c.phase);
-            std::cerr<<'\n';
+    {
+        // Exercise Windows' multi-contact dispatcher with one dedicated virtual
+        // device, independently of the single-contact injection context.
+        struct MultiTouchDevice {
+            HSYNTHETICPOINTERDEVICE handle=nullptr;
+            decltype(&InjectSyntheticPointerInput) inject=nullptr;
+            decltype(&DestroySyntheticPointerDevice) destroy=nullptr;
+            const LONG screenX=GetSystemMetrics(SM_XVIRTUALSCREEN),screenY=GetSystemMetrics(SM_YVIRTUALSCREEN);
+            MultiTouchDevice(){
+                const auto library=GetModuleHandleW(L"user32.dll");
+                const auto create=reinterpret_cast<decltype(&CreateSyntheticPointerDevice)>(GetProcAddress(library,"CreateSyntheticPointerDevice"));
+                inject=reinterpret_cast<decltype(inject)>(GetProcAddress(library,"InjectSyntheticPointerInput"));
+                destroy=reinterpret_cast<decltype(destroy)>(GetProcAddress(library,"DestroySyntheticPointerDevice"));
+                if(create&&inject&&destroy){
+                    handle=create(PT_TOUCH,2,POINTER_FEEDBACK_NONE);
+                    check(handle!=nullptr,"create the dedicated Windows fixture touch device");
+                }
+            }
+            ~MultiTouchDevice(){if(handle)destroy(handle);}
+            BOOL Submit(UINT32 count,const POINTER_TOUCH_INFO* contacts) const {
+                if(!handle)return InjectTouchInput(count,contacts);
+                std::array<POINTER_TYPE_INFO,2> frame{};
+                check(count<=frame.size(),"two-contact device receives a bounded frame");
+                for(UINT32 i=0;i<count;++i){
+                    frame[i].type=PT_TOUCH;
+                    auto& point=frame[i].touchInfo;point=contacts[i];
+                    --point.pointerInfo.pointerId;
+                    point.pointerInfo.ptPixelLocation.x-=screenX;point.pointerInfo.ptPixelLocation.y-=screenY;
+                    OffsetRect(&point.rcContact,-screenX,-screenY);
+                }
+                return inject(handle,frame.data(),count);
+            }
+        } multiDevice;
+        NativeTouchInjector multiContact([&](UINT32 count,const POINTER_TOUCH_INFO* contacts){return multiDevice.Submit(count,contacts);});
+        NativeDragTrace multiTrace;
+        multiTrace.parent=parent;
+        nativeDragTrace=&multiTrace;
+        multiTrace.hook=SetWindowsHookExW(WH_GETMESSAGE,traceNativeDragQueue,nullptr,GetWindowThreadProcessId(parent,nullptr));
+        check(multiTrace.hook!=nullptr,"observe where Windows routes the multi-contact test frame");
+        const auto down=POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
+        const auto move=POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
+        injectFrame(multiContact,{{1,down},{2,down}});
+        const auto twoDown=[](const auto& s){return s.contacts.size()==2&&s.contacts[0].phase==PresentationTouchPhase::Down&&s.contacts[1].phase==PresentationTouchPhase::Down;};
+        const auto hasUp=[](const auto& s){return std::any_of(s.contacts.begin(),s.contacts.end(),[](const auto& c){return c.phase==PresentationTouchPhase::Up;});};
+        try{
+            wait([&]{collect();return std::any_of(samples.begin(),samples.end(),twoDown);},"one Windows frame produces one complete two-finger Down sample");
+        }catch(...){
+            std::cerr<<"two-finger Touch foreground="<<(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent)
+                <<" enabled="<<host.TouchbackEnabled(target)<<" samples="<<samples.size()
+                <<" lastNativeDown="<<receipt.down.load()<<" lastNativeUp="<<receipt.up.load()
+                <<" dedicatedDevice="<<(multiDevice.handle!=nullptr)
+                <<" remoteSession="<<GetSystemMetrics(SM_REMOTESESSION)<<'\n';
+            {
+                std::lock_guard<std::mutex> lock(multiTrace.mutex);
+                std::cerr<<"two-finger Touch queued="<<multiTrace.messages.size()<<'\n';
+                for(std::size_t i=0;i<std::min<std::size_t>(16,multiTrace.messages.size());++i)
+                    std::cerr<<multiTrace.messages[i]<<'\n';
+            }
+            for(std::size_t i=0;i<std::min<std::size_t>(8,samples.size());++i){
+                std::cerr<<"touch sample "<<i;
+                for(const auto& c:samples[i].contacts)
+                    std::cerr<<" id="<<c.contactId<<" phase="<<static_cast<int>(c.phase);
+                std::cerr<<'\n';
+            }
+            throw;
         }
-        throw;
+        samples.clear();Sleep(20);injectFrame(multiContact,{{1,POINTER_FLAG_UP},{2,move}});
+        wait([&]{collect();return std::any_of(samples.begin(),samples.end(),hasUp);},"mixed terminal native sample is collected");
+        const auto mixed=std::find_if(samples.begin(),samples.end(),hasUp);
+        check(mixed->contacts.size()==2&&std::count_if(mixed->contacts.begin(),mixed->contacts.end(),[](const auto& c){return c.phase==PresentationTouchPhase::Up;})==1,"Up and stationary finger remain in one native sample");
+        samples.clear();Sleep(20);injectFrame(multiContact,{{2,POINTER_FLAG_UP}});
+        wait([&]{collect();return std::any_of(samples.begin(),samples.end(),hasUp);},"last native finger releases");
+        const auto final=std::find_if(samples.begin(),samples.end(),hasUp);
+        check(final->contacts.size()==1,"terminal finger disappears from following Windows sample");
     }
-    samples.clear();Sleep(20);injectFrame({{1,POINTER_FLAG_UP},{2,move}});
-    wait([&]{collect();return std::any_of(samples.begin(),samples.end(),hasUp);},"mixed terminal native sample is collected");
-    const auto mixed=std::find_if(samples.begin(),samples.end(),hasUp);
-    check(mixed->contacts.size()==2&&std::count_if(mixed->contacts.begin(),mixed->contacts.end(),[](const auto& c){return c.phase==PresentationTouchPhase::Up;})==1,"Up and stationary finger remain in one native sample");
-    samples.clear();Sleep(20);injectFrame({{2,POINTER_FLAG_UP}});
-    wait([&]{collect();return std::any_of(samples.begin(),samples.end(),hasUp);},"last native finger releases");
-    const auto final=std::find_if(samples.begin(),samples.end(),hasUp);
-    check(final->contacts.size()==1,"terminal finger disappears from following Windows sample");
     check(host.TakeCommands().empty(),"touchback picture gestures never issue layout/audio/stop commands");
     check(host.SetTouchbackEnabled(target,false),"retire Touch-only capture");host.TakeTouchSamples();
     axent::input::Limits mouseOnly;mouseOnly.allow_touch=false;mouseOnly.modifier_mask=0;mouseOnly.allow_continuous_wheel=false;

@@ -16,6 +16,7 @@
 #include <WebView2.h>
 #include <wrl.h>
 #include <nlohmann/json.hpp>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -1405,6 +1406,9 @@ void touchbackModeHost(){
     SetWindowPos(parent,nullptr,100,100,1000,700,SWP_NOZORDER|SWP_NOACTIVATE);
     nearcast::presentation::PresentationControlTarget target{{"touch-fixture",1},0,1,1};
     ControlsFrame frame;frame.regions={{target,{0,0,0,1280,720},false,false}};frame.regions[0].protocol="webcast";
+    // Meeting navigation owns picture touches even while remote input is Off.
+    frame.supportsMeeting=true;
+    frame.meeting.enabled=true;
     frame.regions[0].desktopSource=true;frame.regions[0].touchbackSupported=true;
     host.Update(frame);check(host.RaiseWindow(),"owned touchback fixture raised");activateOwnedFixture(parent);
     struct RestoreInput {POINT cursor{};RestoreInput(){GetCursorPos(&cursor);}~RestoreInput(){INPUT up{};up.type=INPUT_MOUSE;up.mi.dwFlags=MOUSEEVENTF_LEFTUP;SendInput(1,&up,sizeof(up));SetCursorPos(cursor.x,cursor.y);}} restore;
@@ -1421,24 +1425,45 @@ void touchbackModeHost(){
         touchDevice.Send(std::move(contacts));
     };
     const auto inject=[&](DWORD flags){injectFrame({{1,flags}});};
-    // Wait until the warm-up UP has actually completed on the owned UI lane.
-    struct WarmupCompletion {
-        HWND window;WNDPROC original;std::atomic<bool> up{false};
-        static LRESULT CALLBACK Dispatch(HWND window,UINT message,WPARAM w,LPARAM l){
-            auto* self=static_cast<WarmupCompletion*>(GetPropW(window,L"NearCastWarmupCompletion"));
-            const auto result=CallWindowProcW(self->original,window,message,w,l);
-            if(message==WM_POINTERUP)self->up=true;
-            return result;
-        }
-        explicit WarmupCompletion(HWND value):window(value),original(reinterpret_cast<WNDPROC>(GetWindowLongPtrW(value,GWLP_WNDPROC))){SetPropW(window,L"NearCastWarmupCompletion",this);SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(Dispatch));}
-        ~WarmupCompletion(){if(IsWindow(window)){SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(original));RemovePropW(window,L"NearCastWarmupCompletion");}}
-    };
-    HWND warmupOwner=nullptr;POINT warmupPoint{400,300};ClientToScreen(parent,&warmupPoint);warmupOwner=WindowFromPoint(warmupPoint);
-    check(GetAncestor(warmupOwner,GA_ROOT)==parent,"warm-up Touch belongs to an owned surface");
-    WarmupCompletion warmup(warmupOwner);
-    inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(20);inject(POINTER_FLAG_UP);
-    wait([&]{return warmup.up.load();},"warm-up Touch UP completes before arming input");
-    check(host.TakeTouchSamples().empty(),"native touch is not forwarded before opt-in");
+    {
+        // Observe both ends of a physical contact going through the same
+        // receiver gesture surface that will handle the armed contact.
+        wait([&]{return WindowFromPoint(picture)==source;},"unarmed picture is owned by the receiver gesture surface");
+        struct WarmupCompletion {
+            HWND window;
+            WNDPROC original;
+            std::atomic<UINT32> down{0};
+            std::atomic<bool> up{false};
+            static LRESULT CALLBACK Dispatch(HWND window,UINT message,WPARAM w,LPARAM l){
+                auto& self=*static_cast<WarmupCompletion*>(GetPropW(window,L"NearCastWarmupCompletion"));
+                const auto id=GET_POINTERID_WPARAM(w);
+                POINTER_INPUT_TYPE type{};
+                const bool touchDown=message==WM_POINTERDOWN&&GetPointerType(id,&type)&&type==PT_TOUCH;
+                const auto result=CallWindowProcW(self.original,window,message,w,l);
+                if(touchDown)self.down=id;
+                if(message==WM_POINTERUP&&self.down==id)self.up=true;
+                return result;
+            }
+            explicit WarmupCompletion(HWND value):window(value),original(reinterpret_cast<WNDPROC>(GetWindowLongPtrW(value,GWLP_WNDPROC))){
+                check(original&&SetPropW(window,L"NearCastWarmupCompletion",this),"observe unarmed gesture surface");
+                if(!SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(Dispatch))){
+                    RemovePropW(window,L"NearCastWarmupCompletion");
+                    check(false,"install unarmed touch observer");
+                }
+            }
+            ~WarmupCompletion(){
+                SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(original));
+                SendMessageW(window,WM_NULL,0,0);
+                RemovePropW(window,L"NearCastWarmupCompletion");
+            }
+        } warmup(source);
+        inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+        wait([&]{return warmup.down.load()!=0;},"warm-up Touch DOWN reaches the unarmed gesture surface");
+        Sleep(20);
+        inject(POINTER_FLAG_UP);
+        wait([&]{return warmup.up.load();},"warm-up Touch UP completes before arming input");
+        check(host.TakeTouchSamples().empty(),"native touch is not forwarded before opt-in");
+    }
     axent::input::Limits touchOnly;touchOnly.allow_mouse=false;
     check(host.SetTouchbackEnabled(target,true,10,touchOnly),"control plane arms the exact target");
     ShowWindow(parent,SW_MINIMIZE);wait([&]{return host.WindowState().minimized;},"window pause fixture actually minimizes");
@@ -1620,7 +1645,10 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     PresentationControlsHost host;check(host.Start(false),host.Error().c_str());
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
     PresentationClockDomainWinGst clock;VideoPresentationPipeline pipeline;std::optional<PresentationBranchHandle> branch;
-    std::map<COLORREF,std::vector<std::uint8_t>> encodedFrames;
+    std::map<COLORREF,std::array<std::vector<std::uint8_t>,2>> encodedFrames;
+    constexpr std::uint64_t frameDurationNs=33'333'333;
+    std::uint64_t nextEncodedFrameNs=0;
+    std::size_t nextAccessUnit=0;
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
     const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
     SetWindowPos(parent,HWND_TOPMOST,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);
@@ -1653,13 +1681,22 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         // product root so sink navigation cannot consume fixture activity.
         SendMessageW(parent,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++materialRevealPulse%11),client.bottom/2));
         if(d3d){
-            const auto now=clock.Snapshot();IngressSample sample;
-            sample.target.presentationClockEpoch=now.presentationClockEpoch;sample.target.sessionGeneration=sample.target.trackGeneration=sample.target.mapperSegmentId=sample.target.mappingRevision=1;
-            sample.target.targetClockTimeNs=now.nowClockTimeNs+100'000'000;sample.target.durationNs=33'333'333;
-            if(encoded)sample.payload=encodedFrames.at(color);
-            else{sample.payload.resize(64*36*4);for(std::size_t i=0;i<sample.payload.size();i+=4){const auto value=patternedSource?((i/(64*4))%2?RGB(255,255,255):RGB(32,32,32)):color;sample.payload[i]=GetBValue(value);sample.payload[i+1]=GetGValue(value);sample.payload[i+2]=GetRValue(value);sample.payload[i+3]=255;}}
-            const auto submitted=pipeline.Submit(*branch,std::move(sample));
-            check(submitted.status==IngressSubmitStatus::Submitted||submitted.status==IngressSubmitStatus::WouldBlock,"source fixture raw-frame submission remains current");
+            const auto now=clock.Snapshot();
+            if(!encoded||now.nowClockTimeNs>=nextEncodedFrameNs){
+                IngressSample sample;
+                sample.target.presentationClockEpoch=now.presentationClockEpoch;sample.target.sessionGeneration=sample.target.trackGeneration=sample.target.mapperSegmentId=sample.target.mappingRevision=1;
+                sample.target.targetClockTimeNs=now.nowClockTimeNs+100'000'000;sample.target.durationNs=frameDurationNs;
+                if(encoded)sample.payload=encodedFrames.at(color)[nextAccessUnit];
+                else{sample.payload.resize(64*36*4);for(std::size_t i=0;i<sample.payload.size();i+=4){const auto value=patternedSource?((i/(64*4))%2?RGB(255,255,255):RGB(32,32,32)):color;sample.payload[i]=GetBValue(value);sample.payload[i+1]=GetGValue(value);sample.payload[i+2]=GetRValue(value);sample.payload[i+3]=255;}}
+                const auto submitted=pipeline.Submit(*branch,std::move(sample));
+                check(submitted.status==IngressSubmitStatus::Submitted||submitted.status==IngressSubmitStatus::WouldBlock,"source fixture frame submission remains current");
+                if(encoded&&submitted.status==IngressSubmitStatus::Submitted){
+                    // Adjacent IDRs must have distinct picture IDs, including
+                    // when the fixture switches between its two color sources.
+                    nextAccessUnit=(nextAccessUnit+1)%2;
+                    nextEncodedFrameNs=now.nowClockTimeNs+frameDurationNs;
+                }
+            }
         }else{const auto dc=GetDC(video);const auto brush=CreateSolidBrush(color);FillRect(dc,&client,brush);DeleteObject(brush);ReleaseDC(video,dc);}
         DwmFlush();
     };
@@ -1679,9 +1716,13 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
                 std::string(softwareDecoded?"h264parse ! avdec_h264 ! videoconvert ! videoscale ! video/x-raw,format=BGRA,width=64,height=36 ! ":"")+"appsink name=out sync=false";
             GError* error=nullptr;auto* generator=gst_parse_launch(specification.c_str(),&error);check(generator&&!error,"independent solid H264 source generator");
             auto* sink=gst_bin_get_by_name(GST_BIN(generator),"out");gst_element_set_state(generator,GST_STATE_PLAYING);
-            auto* image=gst_app_sink_try_pull_sample(GST_APP_SINK(sink),3*GST_SECOND);check(image!=nullptr,"independent H264 source produces an IDR");
-            GstMapInfo map{};check(gst_buffer_map(gst_sample_get_buffer(image),&map,GST_MAP_READ),"map independent H264 access unit");encodedFrames[color].assign(map.data,map.data+map.size);
-            gst_buffer_unmap(gst_sample_get_buffer(image),&map);gst_sample_unref(image);gst_element_set_state(generator,GST_STATE_NULL);gst_object_unref(sink);gst_object_unref(generator);
+            for(auto& frameBytes:encodedFrames[color]){
+                auto* image=gst_app_sink_try_pull_sample(GST_APP_SINK(sink),3*GST_SECOND);check(image!=nullptr,"independent H264 source produces two consecutive frames");
+                GstMapInfo map{};check(gst_buffer_map(gst_sample_get_buffer(image),&map,GST_MAP_READ),"map independent H264 fixture frame");
+                frameBytes.assign(map.data,map.data+map.size);
+                gst_buffer_unmap(gst_sample_get_buffer(image),&map);gst_sample_unref(image);
+            }
+            gst_element_set_state(generator,GST_STATE_NULL);gst_object_unref(sink);gst_object_unref(generator);
         }
         VideoPipelineConfig config;config.windowHandle=host.VideoWindowHandle();config.syntheticHeight=36;check(pipeline.Start(clock,config),"source material uses the product D3D11 sink");
         nearcast::media::EncodedMediaDescriptor descriptor;descriptor.key={"source-material",1,1};descriptor.codec="h264";descriptor.transportFormat="byte-stream";descriptor.alignment="au";descriptor.width=640;descriptor.height=360;descriptor.frameRate=30;
@@ -1739,24 +1780,41 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     }
     }
     if(verifyPattern){
-        patternedSource=true;std::vector<std::vector<int>> lines;unsigned revealPulse=0;
+        struct RestoreCursor {
+            POINT point{};
+            RestoreCursor(){check(GetCursorPos(&point),"save the pattern fixture cursor");}
+            ~RestoreCursor(){SetCursorPos(point.x,point.y);}
+        } cursor;
+        POINT neutral{client.right/2,client.bottom/2};ClientToScreen(parent,&neutral);
+        check(GetAncestor(WindowFromPoint(neutral),GA_ROOTOWNER)==parent&&SetCursorPos(neutral.x,neutral.y),
+            "keep the physical cursor inside the fixture and away from all four hoverable buttons");
+        struct FaceProbe {int background,expected,actual;};
+        patternedSource=true;std::vector<FaceProbe> probes;unsigned revealPulse=0;
         try{wait([&]{
             SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+(++revealPulse%11),client.bottom/2));paint(RGB(32,32,32));
-            lines.clear();std::vector<int> raw;
+            probes.clear();int low=255,high=0;bool matched=true;
             for(unsigned i=0;i<4;++i){const auto button=SourceControlButtonRect(row,i);
-                std::vector<int> values;
                 for(const double fraction:{.2,.5,.8}){
                     const int y=static_cast<int>(button.y+button.height*fraction);
-                    const int background=GetRValue(pixel(static_cast<int>(row.area.x+row.area.width/2),y));raw.push_back(background);
+                    const int background=GetRValue(pixel(static_cast<int>(row.area.x+row.area.width/2),y));
+                    low=std::min(low,background);high=std::max(high,background);
                     const double tint=.1-.08*fraction;
                     const int expected=static_cast<int>(std::round((28*.86+background*.14)*(1-tint)+255*tint));
                     const int actual=GetRValue(pixel(static_cast<int>(button.x+button.width*.16),y));
-                    values.push_back(actual);if(std::abs(actual-expected)>5)return false;
-                }lines.push_back(values);
+                    probes.push_back({background,expected,actual});
+                    matched=matched&&std::abs(actual-expected)<=5;
+                }
             }
-            return *std::max_element(raw.begin(),raw.end())-*std::min_element(raw.begin(),raw.end())>=100;
+            return matched&&high-low>=100;
         },"each vertical control composites the live source at its own row without blur bands",2500);}
-        catch(...){for(const auto& values:lines){std::cout<<"source pattern face reds=";for(const auto value:values)std::cout<<value<<',';std::cout<<std::endl;}saveOwnedPreview(parent,L"source-controls-pattern-failure.png");throw;}
+        catch(...){
+            for(std::size_t i=0;i<probes.size();++i){
+                const auto& probe=probes[i];
+                std::cout<<"source pattern button="<<i/3<<" row="<<i%3<<" background="<<probe.background
+                    <<" expected="<<probe.expected<<" actual="<<probe.actual<<'\n';
+            }
+            saveOwnedPreview(parent,L"source-controls-pattern-failure.png");throw;
+        }
     }
     saveOwnedPreview(parent,verifyPattern?L"source-controls-pattern-preview.png":verifyContrast?L"source-controls-contrast-preview.png":L"source-controls-native-material-preview.png");
     pipeline.Stop();clock.Stop();host.Stop();SetThreadDpiAwarenessContext(previousDpi);
@@ -1769,7 +1827,11 @@ void nativeVideoChromeMaterial(){
     std::cout<<"native backdrop: positioning owned host"<<std::endl;
     const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
     SetWindowPos(parent,HWND_TOPMOST,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);
-    ControlsFrame frame;frame.supportsMeeting=true;frame.pairing={{"Synthetic WebCast","TEST",""}};host.Update(frame);
+    ControlsFrame frame;
+    frame.supportsMeeting=true;
+    frame.presentationCapacity=2;
+    frame.pairing={{"Synthetic WebCast","TEST",""}};
+    host.Update(frame);
     frame.regions={{{{"native-pattern",1},0,1,1},{0,0,0,1280,720},false,false}};host.Update(frame);
     check(host.RaiseWindow(),"owned native-video material fixture raised");
     SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);

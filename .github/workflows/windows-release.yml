@@ -27,6 +27,10 @@ on:
         description: Reviewed receiver test fixture commit for an older development snapshot
         type: string
         default: ""
+      native_touch_diagnostics:
+        description: Run the native touch probe and RX touch cases on the signing host
+        type: boolean
+        default: false
       self_hosted:
         description: Use the configured Windows host for the entire release
         type: boolean
@@ -52,8 +56,67 @@ env:
   MOSAPI_PRODUCT_SLUG: nearcast-rx-windows
 
 jobs:
+  native_touch_diagnostics:
+    name: Diagnose native touch on signing host
+    if: ${{ inputs.native_touch_diagnostics && inputs.self_hosted && github.ref == 'refs/heads/codex-develop' }}
+    runs-on:
+      group: nearcast-windows-signing
+      labels: [self-hosted, Windows, X64]
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: ${{ vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
+    env:
+      NODE_OPTIONS: ${{ vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the self-hosted Windows build environment
+        shell: powershell
+        run: ./scripts/Initialize-NearCastWindowsRunner.ps1 -NativeBuild
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Restore native fixture inputs
+        run: |
+          git -c core.longpaths=true -c 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git' submodule update --init --recursive third_party/axent third_party/uxplay
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic dependency checkout failed' }
+          ./scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD
+          $options = @{}
+          $hash = $env:NEARCAST_AIRPLAY_DEPS_SHA256
+          $sdkCache = Join-Path $env:LOCALAPPDATA "NearCastReleaseCI/dependencies/$hash.zip"
+          if (Test-Path -LiteralPath $sdkCache -PathType Leaf) { $options.ArchivePath = $sdkCache }
+          ./scripts/Restore-AirPlayDependencies.ps1 -RequireSha256 @options
+      - name: Build the native input fixture
+        run: |
+          cmake -S . -B build-touch-diagnostics -G 'Ninja Multi-Config' `
+            -DCMAKE_TRY_COMPILE_CONFIGURATION=Release -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `
+            -DNEARCAST_ENABLE_HID_GSTREAMER=ON -DNEARCAST_ENABLE_NATIVE_TOUCH_DIAGNOSTICS=ON `
+            "-DAXENT_AXTP_SPEC_ROOT=$env:AXTP_SPEC_PATH"
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic configuration failed' }
+          cmake --build build-touch-diagnostics --config Release --target PresentationControlsWebViewTest --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic fixture build failed' }
+      - name: Compare standalone and RX touch delivery
+        env:
+          NEARCAST_TRACE_NATIVE_INPUT: '1'
+        run: |
+          $opensslBin = (Resolve-Path third_party/prebuilt/airplay/vcpkg/installed/x64-windows/bin).Path
+          $env:PATH = "$opensslBin;$env:PATH"
+          $cases = '^(PresentationNativeTouchProbeTest|PresentationTouchbackModeTest|PresentationSelfCaptureInputTest)$'
+          ctest --test-dir build-touch-diagnostics -C Release -R $cases --no-tests=error --output-on-failure -V
+          if ($LASTEXITCODE -ne 0) { throw 'Native input diagnostics recorded failures' }
+      - name: Upload native input logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NearCast-native-touch-${{ github.run_id }}
+          path: build-touch-diagnostics/Testing/Temporary/*.log
+          if-no-files-found: ignore
+          retention-days: 3
+
   release:
-    if: ${{ inputs.existing_tag == '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
+    if: ${{ !inputs.native_touch_diagnostics && inputs.existing_tag == '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
     name: Build and validate Windows x64
     runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || (inputs.development && 'windows-2025-vs2026' || 'windows-2022') }}
     permissions:
@@ -721,7 +784,7 @@ jobs:
       run:
         shell: pwsh
     needs: [release, publish]
-    if: ${{ !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
+    if: ${{ !inputs.native_touch_diagnostics && !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
 
     env:
       RELEASE_TAG: ${{ inputs.existing_tag || needs.release.outputs.tag }}

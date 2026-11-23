@@ -1980,6 +1980,12 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     set_tests_properties(PresentationControlsWebViewTest PresentationChromeMaterialTest PresentationNativeBackdropTest PresentationControlsPageTest PresentationSourceControlsTest PresentationSourceMaterialTest PresentationSourceD3DMaterialTest PresentationSourceH264MaterialTest PresentationSourceContrastTest PresentationSourcePatternTest PresentationSelfCaptureGuardTest PresentationSelfCaptureDefaultTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME PresentationCaptionDragTest COMMAND PresentationControlsWebViewTest --drag-only)
+    option(NEARCAST_ENABLE_NATIVE_TOUCH_DIAGNOSTICS "Register the standalone Win32 touch probe" OFF)
+    if(NEARCAST_ENABLE_NATIVE_TOUCH_DIAGNOSTICS)
+        add_test(NAME PresentationNativeTouchProbeTest COMMAND PresentationControlsWebViewTest --native-touch-probe)
+        set_tests_properties(PresentationNativeTouchProbeTest PROPERTIES TIMEOUT 15 RUN_SERIAL TRUE
+            ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
+    endif()
     add_test(NAME PresentationTouchbackModeTest COMMAND PresentationControlsWebViewTest --touchback-only)
     add_test(NAME PresentationSelfCaptureInputTest COMMAND PresentationControlsWebViewTest --touchback-only)
     set_tests_properties(PresentationSelfCaptureInputTest PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE

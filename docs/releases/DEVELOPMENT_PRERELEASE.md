@@ -54,6 +54,22 @@ verified MSI and script-tools pairs to Mosapi alpha. The version is
 Use matching development TX/NA20 firmware. These packages do not establish a
 published AXTP version. Read release notes for known issues before testing.
 
+## Signer touch diagnostics
+
+Run the standalone Win32 touch probe and the two receiver touchback cases on
+the configured signing host. Keep its desktop logged in, unlocked and idle
+while the fixtures are running.
+
+```powershell
+gh workflow run windows-release.yml --ref codex-develop `
+  -f version=1.0.12 -f self_hosted=true -f native_touch_diagnostics=true
+```
+
+The job checks out the workflow commit and compiles the test fixture. It
+records native input results without reserving a build number or publishing.
+
+## Windows runners
+
 Development builds use the Windows Server 2025 / Visual Studio 2026 runner to
 match the tested local compiler; VS 2022 rejects current embedded UI string
 literals with C2026. Formal builds retain their existing Windows 2022 runner.

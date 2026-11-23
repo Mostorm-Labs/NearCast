@@ -1406,6 +1406,131 @@ static void webcastCodeDisplayHost(){
     wait([&]{return !IsWindowVisible(popup);},"retiring code immediately clears the prompt");
     host.BeginShutdown();check(!host.ShowWebCastCode(),"shutdown prevents a late display request");host.Stop();
 }
+struct MultiTouchDevice {
+    HSYNTHETICPOINTERDEVICE handle=nullptr;
+    decltype(&InjectSyntheticPointerInput) inject=nullptr;
+    decltype(&DestroySyntheticPointerDevice) destroy=nullptr;
+    const LONG screenX=GetSystemMetrics(SM_XVIRTUALSCREEN),screenY=GetSystemMetrics(SM_YVIRTUALSCREEN);
+    MultiTouchDevice(){
+        const auto library=GetModuleHandleW(L"user32.dll");
+        const auto create=reinterpret_cast<decltype(&CreateSyntheticPointerDevice)>(GetProcAddress(library,"CreateSyntheticPointerDevice"));
+        inject=reinterpret_cast<decltype(inject)>(GetProcAddress(library,"InjectSyntheticPointerInput"));
+        destroy=reinterpret_cast<decltype(destroy)>(GetProcAddress(library,"DestroySyntheticPointerDevice"));
+        if(create&&inject&&destroy){
+            handle=create(PT_TOUCH,2,POINTER_FEEDBACK_NONE);
+            check(handle!=nullptr,"create the dedicated Windows fixture touch device");
+        }
+    }
+    ~MultiTouchDevice(){if(handle)destroy(handle);}
+    BOOL Submit(UINT32 count,const POINTER_TOUCH_INFO* contacts) const {
+        if(!handle)return InjectTouchInput(count,contacts);
+        std::array<POINTER_TYPE_INFO,2> frame{};
+        check(count<=frame.size(),"two-contact device receives a bounded frame");
+        for(UINT32 i=0;i<count;++i){
+            frame[i].type=PT_TOUCH;
+            auto& point=frame[i].touchInfo;point=contacts[i];
+            --point.pointerInfo.pointerId;
+            point.pointerInfo.ptPixelLocation.x-=screenX;point.pointerInfo.ptPixelLocation.y-=screenY;
+            OffsetRect(&point.rcContact,-screenX,-screenY);
+        }
+        return inject(handle,frame.data(),count);
+    }
+};
+
+struct NativeTouchProbeState {
+    unsigned messages = 0;
+    bool twoDown = false;
+    std::set<UINT32> upPointers;
+
+    static LRESULT CALLBACK Process(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+        if (message == WM_NCCREATE) {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        }
+        auto* state = reinterpret_cast<NativeTouchProbeState*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (state && (message == WM_POINTERDOWN || message == WM_POINTERUPDATE || message == WM_POINTERUP)) {
+            const auto pointer = GET_POINTERID_WPARAM(wParam);
+            std::array<POINTER_TOUCH_INFO, 2> contacts{};
+            UINT32 count = static_cast<UINT32>(contacts.size());
+            const bool captured = GetPointerFrameTouchInfo(pointer, &count, contacts.data()) != FALSE;
+            const auto error = captured ? ERROR_SUCCESS : GetLastError();
+            if (++state->messages <= 16 || message == WM_POINTERUP) {
+                std::cout << "native probe message=" << message << " pointer=" << pointer
+                          << " contacts=" << count << " frame=" << contacts[0].pointerInfo.frameId
+                          << " flags=" << contacts[0].pointerInfo.pointerFlags << ',' << contacts[1].pointerInfo.pointerFlags
+                          << " error=" << error << '\n';
+            }
+            if (captured && count == contacts.size()) {
+                const auto allHave = [&](POINTER_FLAGS flag) {
+                    return contacts[0].pointerInfo.pointerId != contacts[1].pointerInfo.pointerId
+                        && (contacts[0].pointerInfo.pointerFlags & flag) && (contacts[1].pointerInfo.pointerFlags & flag);
+                };
+                state->twoDown |= allHave(POINTER_FLAG_DOWN);
+            }
+            if (captured && message == WM_POINTERUP) {
+                state->upPointers.insert(pointer);
+            }
+            return 0;
+        }
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+};
+
+void nativeTouchProbe() {
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    NativeTouchProbeState state;
+    WNDCLASSW fixture{};
+    fixture.lpfnWndProc = NativeTouchProbeState::Process;
+    fixture.hInstance = GetModuleHandleW(nullptr);
+    fixture.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    fixture.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
+    fixture.lpszClassName = L"NearCastNativeTouchProbe";
+    check(RegisterClassW(&fixture) != 0, "register standalone native touch fixture");
+    struct ProbeWindow {
+        HWND handle;
+        ~ProbeWindow() { if (handle) DestroyWindow(handle); }
+    } window{CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, fixture.lpszClassName, L"NearCast native touch test",
+        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 480, 320, nullptr, nullptr, fixture.hInstance, &state)};
+    check(window.handle != nullptr, "create standalone native touch fixture");
+    ShowWindow(window.handle, SW_SHOWNORMAL);
+    activateOwnedFixture(window.handle, true);
+
+    RECT bounds{};
+    check(GetClientRect(window.handle, &bounds) != FALSE, "read standalone fixture bounds");
+    std::vector<POINTER_TOUCH_INFO> contacts(2);
+    for (UINT32 i = 0; i < contacts.size(); ++i) {
+        POINT position{bounds.right / 3 * static_cast<LONG>(i + 1), bounds.bottom / 2};
+        check(ClientToScreen(window.handle, &position) && WindowFromPoint(position) == window.handle,
+            "both standalone probe contacts hit the same owned window");
+        auto& contact = contacts[i];
+        contact.pointerInfo.pointerType = PT_TOUCH;
+        contact.pointerInfo.pointerId = i + 1;
+        contact.pointerInfo.pointerFlags = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        contact.pointerInfo.ptPixelLocation = position;
+        contact.touchMask = TOUCH_MASK_CONTACTAREA;
+        contact.rcContact = {position.x - 2, position.y - 2, position.x + 2, position.y + 2};
+        std::cout << "native probe point " << i << " screen=" << position.x << ',' << position.y << '\n';
+    }
+
+    check(InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE) != FALSE, "initialize standalone probe touch injection");
+    MultiTouchDevice device;
+    std::cout << "native probe dedicatedDevice=" << (device.handle != nullptr)
+              << " remoteSession=" << GetSystemMetrics(SM_REMOTESESSION)
+              << " virtualOrigin=" << device.screenX << ',' << device.screenY << std::endl;
+    NativeTouchInjector injector([&](UINT32 count, const POINTER_TOUCH_INFO* frame) { return device.Submit(count, frame); });
+    injector.Send(contacts);
+    try {
+        wait([&] { return state.twoDown; }, "standalone Win32 window receives both Down contacts in one frame", 3000);
+        for (auto& contact : contacts) contact.pointerInfo.pointerFlags = POINTER_FLAG_UP;
+        injector.Send(contacts);
+        wait([&] { return state.upPointers.size() == contacts.size(); }, "standalone Win32 window receives both Up contacts", 3000);
+    } catch (...) {
+        std::cerr << "standalone Win32 probe received " << state.messages << " pointer messages\n";
+        throw;
+    }
+    std::cout << "Standalone Win32 multi-touch frame delivered\n";
+}
+
 void touchbackModeHost(){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     PresentationControlsHost host;check(host.Start(false),"touchback native fixture starts");
@@ -1551,36 +1676,7 @@ void touchbackModeHost(){
     {
         // Exercise Windows' multi-contact dispatcher with one dedicated virtual
         // device, independently of the single-contact injection context.
-        struct MultiTouchDevice {
-            HSYNTHETICPOINTERDEVICE handle=nullptr;
-            decltype(&InjectSyntheticPointerInput) inject=nullptr;
-            decltype(&DestroySyntheticPointerDevice) destroy=nullptr;
-            const LONG screenX=GetSystemMetrics(SM_XVIRTUALSCREEN),screenY=GetSystemMetrics(SM_YVIRTUALSCREEN);
-            MultiTouchDevice(){
-                const auto library=GetModuleHandleW(L"user32.dll");
-                const auto create=reinterpret_cast<decltype(&CreateSyntheticPointerDevice)>(GetProcAddress(library,"CreateSyntheticPointerDevice"));
-                inject=reinterpret_cast<decltype(inject)>(GetProcAddress(library,"InjectSyntheticPointerInput"));
-                destroy=reinterpret_cast<decltype(destroy)>(GetProcAddress(library,"DestroySyntheticPointerDevice"));
-                if(create&&inject&&destroy){
-                    handle=create(PT_TOUCH,2,POINTER_FEEDBACK_NONE);
-                    check(handle!=nullptr,"create the dedicated Windows fixture touch device");
-                }
-            }
-            ~MultiTouchDevice(){if(handle)destroy(handle);}
-            BOOL Submit(UINT32 count,const POINTER_TOUCH_INFO* contacts) const {
-                if(!handle)return InjectTouchInput(count,contacts);
-                std::array<POINTER_TYPE_INFO,2> frame{};
-                check(count<=frame.size(),"two-contact device receives a bounded frame");
-                for(UINT32 i=0;i<count;++i){
-                    frame[i].type=PT_TOUCH;
-                    auto& point=frame[i].touchInfo;point=contacts[i];
-                    --point.pointerInfo.pointerId;
-                    point.pointerInfo.ptPixelLocation.x-=screenX;point.pointerInfo.ptPixelLocation.y-=screenY;
-                    OffsetRect(&point.rcContact,-screenX,-screenY);
-                }
-                return inject(handle,frame.data(),count);
-            }
-        } multiDevice;
+        MultiTouchDevice multiDevice;
         NativeTouchInjector multiContact([&](UINT32 count,const POINTER_TOUCH_INFO* contacts){return multiDevice.Submit(count,contacts);});
         NativeDragTrace multiTrace;
         multiTrace.parent=parent;
@@ -1589,6 +1685,16 @@ void touchbackModeHost(){
         check(multiTrace.hook!=nullptr,"observe where Windows routes the multi-contact test frame");
         const auto down=POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
         const auto move=POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
+        if(GetEnvironmentVariableW(L"NEARCAST_TRACE_NATIVE_INPUT",nullptr,0)>0){
+            for(LONG offset:{0L,60L}){
+                POINT point{400+offset,300};ClientToScreen(parent,&point);
+                const auto hit=WindowFromPoint(point);
+                wchar_t name[96]{};GetClassNameW(hit,name,96);
+                std::cout<<"RX native contact screen="<<point.x<<','<<point.y<<" ownedGesture="<<(hit==source)
+                         <<" sameThread="<<(GetWindowThreadProcessId(hit,nullptr)==GetWindowThreadProcessId(parent,nullptr))
+                         <<" class="<<(GetAncestor(hit,GA_ROOTOWNER)==parent?utf8(name):"foreign")<<'\n';
+            }
+        }
         injectFrame(multiContact,{{1,down},{2,down}});
         const auto twoDown=[](const auto& s){return s.contacts.size()==2&&s.contacts[0].phase==PresentationTouchPhase::Down&&s.contacts[1].phase==PresentationTouchPhase::Down;};
         const auto hasUp=[](const auto& s){return std::any_of(s.contacts.begin(),s.contacts.end(),[](const auto& c){return c.phase==PresentationTouchPhase::Up;});};
@@ -2231,6 +2337,7 @@ int main(int argc,char** argv){try{
     if(mode=="--source-h264-material-only"){nativeSourceControlsMaterial(true,true);return 0;}
     if(mode=="--source-contrast-only"){nativeSourceControlsMaterial(true,false,true);return 0;}
     if(mode=="--source-pattern-only"){nativeSourceControlsMaterial(true,false,false,true);return 0;}
+    if(mode=="--native-touch-probe"){nativeTouchProbe();return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--window-preferences-only"){windowPreferencesHost();return 0;}

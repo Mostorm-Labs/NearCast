@@ -145,8 +145,44 @@ jobs:
         working-directory: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
 
     steps:
+      - name: Clear inherited sparse checkout metadata on the release runner
+        if: inputs.self_hosted
+        shell: powershell
+        working-directory: ${{ github.workspace }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = (Get-Item -LiteralPath $env:GITHUB_WORKSPACE).FullName.TrimEnd('\')
+          $gitPath = Join-Path $workspace '.git'
+          if (!(Test-Path -LiteralPath $gitPath -PathType Container)) { return }
+          $sparse = git -C $workspace config --local --bool --get core.sparseCheckout
+          if ($LASTEXITCODE -notin 0,1) { throw 'Could not inspect the release checkout.' }
+          $promisor = git -C $workspace config --local --bool --get remote.origin.promisor
+          if ($LASTEXITCODE -notin 0,1) { throw 'Could not inspect the release object cache.' }
+          if ($sparse -ne 'true' -and $promisor -ne 'true') { $global:LASTEXITCODE = 0; return }
+
+          $origin = git -C $workspace config --local --get remote.origin.url
+          $gitDirectory = Get-Item -LiteralPath $gitPath -Force
+          $temp = Get-Item -LiteralPath $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0 -or $env:GITHUB_REPOSITORY -ne 'Mostorm-Labs/NearCast' -or
+              $origin -notin 'https://github.com/Mostorm-Labs/NearCast','https://github.com/Mostorm-Labs/NearCast.git' -or
+              [IO.Path]::GetDirectoryName($gitDirectory.FullName) -ne $workspace -or
+              ($gitDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              !$temp.PSIsContainer -or ($temp.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The sparse checkout is not the expected disposable NearCast workspace.'
+          }
+          $retired = Join-Path $temp.FullName ('nearcast-sparse-git-' + [guid]::NewGuid().ToString('N'))
+          if ([IO.Path]::GetDirectoryName($retired) -ne $temp.FullName -or (Test-Path -LiteralPath $retired)) {
+            throw 'Unexpected destination for the old object cache.'
+          }
+          Move-Item -LiteralPath $gitDirectory.FullName -Destination $retired -Force
+          Write-Host 'Moved the sparse Git cache aside for a full checkout.'
+
       - name: Checkout
         uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.https://github.com/.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
         with:
           fetch-depth: 0
           ref: ${{ inputs.development && inputs.source_commit || github.sha }}

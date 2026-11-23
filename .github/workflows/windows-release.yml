@@ -130,6 +130,11 @@ jobs:
       local-release: ${{ steps.release_identity.outputs.local-release }}
 
     env:
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.longpaths
+      GIT_CONFIG_VALUE_0: 'true'
+      GIT_CONFIG_KEY_1: http.https://github.com/.version
+      GIT_CONFIG_VALUE_1: HTTP/1.1
       LOCAL_WINDOWS_RELEASE: >-
         ${{ inputs.self_hosted &&
         ((github.ref == 'refs/heads/main' && !inputs.development) ||
@@ -179,10 +184,6 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v4
-        env:
-          GIT_CONFIG_COUNT: '1'
-          GIT_CONFIG_KEY_0: http.https://github.com/.version
-          GIT_CONFIG_VALUE_0: HTTP/1.1
         with:
           fetch-depth: 0
           ref: ${{ inputs.development && inputs.source_commit || github.sha }}
@@ -468,6 +469,15 @@ jobs:
             if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
               throw "Submodule checkout is incomplete: $requiredPath"
             }
+          }
+          # Git may resolve the physical path when it checks nested worktrees.
+          git submodule foreach --recursive 'git config --local core.longpaths true'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not enable long paths in the recursive dependency checkout.' }
+          $dependencyChanges = @(git status --porcelain --untracked-files=no -- third_party/axent third_party/uxplay)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check the recursive dependency checkout.' }
+          if ($dependencyChanges.Count) {
+            $dependencyChanges | Write-Host
+            throw 'The build dependencies differ from the pinned checkout.'
           }
 
       - name: Validate prerelease tooling

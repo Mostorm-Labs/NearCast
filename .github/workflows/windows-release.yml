@@ -16,10 +16,6 @@ on:
         description: Upload an existing validated GitHub release to Mosapi alpha without rebuilding
         type: string
         default: ""
-      resume_unsigned_run:
-        description: Resume signing from a validated codex-develop Windows Release run
-        type: string
-        default: ""
       source_branch:
         description: Exact side branch for development source
         type: string
@@ -56,52 +52,8 @@ env:
   MOSAPI_PRODUCT_SLUG: nearcast-rx-windows
 
 jobs:
-  recover:
-    name: Verify prior unsigned Windows release
-    if: inputs.resume_unsigned_run != '' && github.ref == 'refs/heads/main'
-    runs-on:
-      group: nearcast-windows-signing
-      labels: [self-hosted, Windows, X64]
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      tag: ${{ steps.artifact.outputs.tag }}
-      artifact-id: ${{ steps.artifact.outputs.artifact_id }}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts
-      - name: Prepare the self-hosted Windows recovery environment
-        shell: powershell
-        run: ./scripts/Initialize-NearCastWindowsRunner.ps1
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Bind recovery to the validated artifact of the original run
-        shell: pwsh
-        id: artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ORIGINAL_RUN: ${{ inputs.resume_unsigned_run }}
-          ORIGINAL_BRANCH: ${{ inputs.source_branch }}
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
-          LOGICAL_VERSION: ${{ inputs.version }}
-          DEVELOPMENT: ${{ inputs.development }}
-          EXISTING_TAG: ${{ inputs.existing_tag }}
-        run: |
-          if ($env:ORIGINAL_BRANCH -cne 'codex-develop' -or $env:DEVELOPMENT -ne 'true' -or $env:EXISTING_TAG) {
-            throw 'Unsigned recovery requires a codex-develop prerelease and an empty existing_tag.'
-          }
-          node --test scripts/verify-windows-release-resume.test.mjs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node scripts/verify-windows-release-resume.mjs $env:ORIGINAL_RUN $env:SOURCE_COMMIT $env:LOGICAL_VERSION
-          exit $LASTEXITCODE
-
   release:
-    if: ${{ inputs.existing_tag == '' && inputs.resume_unsigned_run == '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
+    if: ${{ inputs.existing_tag == '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
     name: Build and validate Windows x64
     runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || (inputs.development && 'windows-2025-vs2026' || 'windows-2022') }}
     permissions:
@@ -111,7 +63,6 @@ jobs:
       tag: ${{ steps.release_identity.outputs.tag }}
       prerelease: ${{ steps.release_identity.outputs.prerelease }}
       make-latest: ${{ steps.release_identity.outputs.make-latest }}
-      artifact-id: ${{ steps.unsigned_artifact.outputs.artifact-id }}
 
     env:
       NEARCAST_RELEASE_WORKSPACE: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}
@@ -685,7 +636,6 @@ jobs:
           Copy-Item -LiteralPath resources/nearcast-app.ico -Destination dist/nearcast-app.ico
 
       - name: Transfer validated packages to the signer
-        id: unsigned_artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nearcast-unsigned-${{ steps.release_identity.outputs.tag }}
@@ -724,92 +674,58 @@ jobs:
 
   sign:
     name: Sign Windows Release
-    needs: [release, recover]
-    if: ${{ !cancelled() && (needs.release.result == 'success' || needs.recover.result == 'success') }}
-    permissions:
-      actions: read
-      contents: read
+    needs: release
     uses: Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@main
     with:
-      tag: ${{ needs.recover.outputs.tag || needs.release.outputs.tag }}
+      tag: ${{ needs.release.outputs.tag }}
       source_commit: ${{ inputs.development && inputs.source_commit || github.sha }}
-      artifact_id: ${{ needs.recover.outputs.artifact-id || needs.release.outputs.artifact-id }}
-      artifact_run: ${{ inputs.resume_unsigned_run || github.run_id }}
 
   publish:
     name: Publish signed GitHub Release
-    runs-on: ${{ (inputs.self_hosted || inputs.resume_unsigned_run != '') && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || 'ubuntu-latest' }}
-    needs: [release, recover, sign]
-    if: ${{ !cancelled() && needs.sign.result == 'success' }}
+    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || 'ubuntu-latest' }}
+    needs: [release, sign]
     permissions:
       contents: write
-      actions: read
     defaults:
       run:
         shell: pwsh
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Checkout the validated publication scripts
-        if: inputs.resume_unsigned_run != ''
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ inputs.source_commit }}
-          path: .release-source
-          persist-credentials: false
-          sparse-checkout: scripts
       - name: Prepare the self-hosted Windows publishing environment
-        if: inputs.self_hosted || inputs.resume_unsigned_run != ''
+        if: inputs.self_hosted
         shell: powershell
         run: ./scripts/Initialize-NearCastWindowsRunner.ps1
-      - name: Retrieve the signed artifact with verified parallel downloads
-        if: inputs.self_hosted || inputs.resume_unsigned_run != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_NAME: nearcast-signed-${{ needs.recover.outputs.tag || needs.release.outputs.tag }}
-        run: |
-          ./scripts/Restore-NearCastReleaseArtifact.ps1 -Name $env:ARTIFACT_NAME -RunId $env:GITHUB_RUN_ID -Destination dist
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: "!inputs.self_hosted && inputs.resume_unsigned_run == ''"
         with:
-          name: nearcast-signed-${{ needs.recover.outputs.tag || needs.release.outputs.tag }}
+          name: nearcast-signed-${{ needs.release.outputs.tag }}
           path: dist
-      - name: Separate the signed tools for a recovered build
-        if: inputs.resume_unsigned_run != ''
-        env:
-          RELEASE_TAG: ${{ needs.recover.outputs.tag }}
-        run: |
-          $separator = './.release-source/scripts/Update-NearCastToolsSigningArchive.ps1'
-          if (Test-Path -LiteralPath $separator -PathType Leaf) {
-            & $separator -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Publish
-          }
       - name: Verify checksums and publish exact signed assets
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.recover.outputs.tag || needs.release.outputs.tag }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
           SOURCE_BRANCH: ${{ inputs.development && inputs.source_branch || 'main' }}
           SOURCE_COMMIT: ${{ inputs.development && inputs.source_commit || github.sha }}
-          PRERELEASE: ${{ needs.recover.outputs.tag != '' && 'true' || needs.release.outputs.prerelease }}
-          MAKE_LATEST: ${{ needs.recover.outputs.tag != '' && 'false' || needs.release.outputs.make-latest }}
-          PUBLISH_SCRIPT: ${{ inputs.resume_unsigned_run != '' && '.release-source/scripts/publish-windows-release.sh' || 'scripts/publish-windows-release.sh' }}
+          PRERELEASE: ${{ needs.release.outputs.prerelease }}
+          MAKE_LATEST: ${{ needs.release.outputs.make-latest }}
         run: |
-          bash $env:PUBLISH_SCRIPT
+          bash scripts/publish-windows-release.sh
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }
 
   upload_windows_artifacts_to_mosapi:
     name: Upload Windows Artifacts To Mosapi CMS
-    runs-on: ${{ (inputs.self_hosted || inputs.resume_unsigned_run != '') && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || 'ubuntu-latest' }}
     permissions:
       contents: read
       actions: read
     defaults:
       run:
         shell: pwsh
-    needs: [release, recover, publish]
-    if: ${{ !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && ((inputs.resume_unsigned_run == '' && inputs.existing_tag != '') || needs.publish.result == 'success') }}
+    needs: [release, publish]
+    if: ${{ !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
 
     env:
-      RELEASE_TAG: ${{ inputs.existing_tag || needs.recover.outputs.tag || needs.release.outputs.tag }}
-      MOSAPI_CHANNEL: ${{ (inputs.existing_tag != '' || needs.recover.outputs.tag != '') && 'alpha' || needs.release.outputs.channel }}
+      RELEASE_TAG: ${{ inputs.existing_tag || needs.release.outputs.tag }}
+      MOSAPI_CHANNEL: ${{ inputs.existing_tag != '' && 'alpha' || needs.release.outputs.channel }}
 
     steps:
       - name: Checkout
@@ -818,7 +734,7 @@ jobs:
           fetch-depth: 0
 
       - name: Prepare the self-hosted Windows publishing environment
-        if: inputs.self_hosted || inputs.resume_unsigned_run != ''
+        if: inputs.self_hosted
         shell: powershell
         run: ./scripts/Initialize-NearCastWindowsRunner.ps1
 

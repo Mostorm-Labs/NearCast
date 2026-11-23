@@ -577,6 +577,10 @@ jobs:
           npm audit --audit-level=high
           if ($LASTEXITCODE -ne 0) { throw "Debugger dependency audit failed" }
           if ('${{ steps.resolve_debugger.outputs.should-build }}' -eq 'true') {
+            if ('${{ inputs.self_hosted }}' -eq 'true') {
+              # Bound peak memory commitment on the Windows signing host.
+              $env:CARGO_BUILD_JOBS = '1'
+            }
             npx tauri build --no-bundle -- --locked
             if ($LASTEXITCODE -ne 0) { throw "Tauri build failed" }
           }

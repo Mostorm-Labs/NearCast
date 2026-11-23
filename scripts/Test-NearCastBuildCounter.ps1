@@ -7,6 +7,7 @@ function Assert($condition,$message){if(!$condition){throw $message}}
 try{
     New-Item -ItemType Directory (Join-Path $fixture 'scripts'),(Join-Path $fixture 'src') -Force|Out-Null
     Copy-Item (Join-Path $repo 'scripts/build-version.mjs') (Join-Path $fixture 'scripts/build-version.mjs')
+    Copy-Item (Join-Path $repo 'scripts/release-git-read.mjs') (Join-Path $fixture 'scripts/release-git-read.mjs')
     Copy-Item (Join-Path $repo 'src/nearcast.rc.in') (Join-Path $fixture 'src/nearcast.rc.in')
     [IO.File]::WriteAllText((Join-Path $fixture 'build-version.json'),'{"logicalVersion":"1.0.12","build":154}',[Text.UTF8Encoding]::new($false))
     $node=(Get-Command node).Source;$generator=Join-Path $repo 'cmake/UpdateBuildVersion.cmake';$binary=Join-Path $fixture 'out'

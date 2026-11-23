@@ -8,7 +8,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 function Invoke-GitChecked {
-    $result = & git @args
+    $result = if ($args[0] -in 'fetch', 'ls-remote') {
+        & node (Join-Path $PSScriptRoot 'release-git-read.mjs') @args
+    } else {
+        & git @args
+    }
     if ($LASTEXITCODE -ne 0) { throw "git failed: $($args -join ' ')" }
     return $result
 }

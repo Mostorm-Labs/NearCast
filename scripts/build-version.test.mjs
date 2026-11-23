@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
-import {spawn,execFileSync} from 'node:child_process';
+import childProcess, {spawn,execFileSync} from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+import timers from 'node:timers/promises';
 import {allocateVersion,currentVersion,reserveRemoteVersion,versionOf} from './build-version.mjs';
 
 async function fixture(t){
@@ -48,7 +50,32 @@ test('CI reservations persist across fresh source checkouts independently of run
   const before=git(['rev-parse','HEAD'],source);
   assert.equal((await reserveRemoteVersion({root:source})).build,155);
   const fresh=join(root,'fresh');git(['clone','--branch','main',bare,fresh]);
-  assert.equal((await reserveRemoteVersion({root:fresh})).build,156);
+  const attempts = new Map([['ls-remote', 0], ['fetch', 0]]);
+  const execute = childProcess.execFileSync;
+  t.mock.method(childProcess, 'execFileSync', (program, args, options) => {
+    const operation = args[0];
+    if (program === 'git' && options?.cwd === fresh && attempts.has(operation)) {
+      const count = attempts.get(operation) + 1;
+      attempts.set(operation, count);
+      if (count === 1) {
+        throw Object.assign(Error('Git remote connection interrupted'), {
+          status: 128,
+          stderr: 'fatal: OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443',
+        });
+      }
+    }
+    return execute(program, args, options);
+  });
+  const sleep = t.mock.method(timers, 'setTimeout', async () => {});
+  syncBuiltinESMExports();
+  try {
+    assert.equal((await reserveRemoteVersion({root:fresh})).build,156);
+    assert.deepEqual([...attempts.values()], [2, 2]);
+    assert.equal(sleep.mock.callCount(), 2);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
   assert.equal(git(['rev-parse','HEAD'],source),before,'reserving metadata never changes product source history');
   assert.equal(JSON.parse(git(['show','refs/heads/build-counter:build-version.json'],bare)).build,156);
 });

@@ -55,6 +55,7 @@ try {
     New-Item -ItemType Directory (Join-Path $tooling 'scripts') | Out-Null
     Copy-Item (Join-Path $scripts 'Initialize-NearCastDevelopmentRelease.ps1') (Join-Path $tooling 'scripts')
     Copy-Item (Join-Path $scripts 'build-version.mjs') (Join-Path $tooling 'scripts')
+    Copy-Item (Join-Path $scripts 'release-git-read.mjs') (Join-Path $tooling 'scripts')
     FixtureGit -C $tooling add scripts | Out-Null
     FixtureGit -C $tooling commit -m tooling | Out-Null
     $toolingCommit = FixtureGit -C $tooling rev-parse HEAD

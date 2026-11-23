@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
+import {readRemoteGit} from './release-git-read.mjs';
 
 export const projectRoot=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export const counterFile='build-version.json';
@@ -43,8 +44,13 @@ export async function reserveRemoteVersion({root=projectRoot,logicalVersion,remo
   if(!/^[A-Za-z0-9_-]+$/.test(remote)||!/^refs\/heads\/[A-Za-z0-9/_-]+$/.test(ref))throw Error('Invalid build counter remote/ref');
   const git=(args,options={})=>execFileSync('git',args,{cwd:root,encoding:'utf8',maxBuffer:1024*1024,...options});
   for(let attempt=0;attempt<5;attempt++){
-    const entry=git(['ls-remote','--heads',remote,ref]).trim();let parent,minimumBuild=0;
-    if(entry){git(['fetch','--no-tags','--no-recurse-submodules',remote,ref]);parent=git(['rev-parse','FETCH_HEAD']).trim();minimumBuild=versionOf(JSON.parse(git(['show',parent+':'+counterFile]))).build;}
+    const entry = (await readRemoteGit(['ls-remote', '--heads', remote, ref], root)).trim();
+    let parent, minimumBuild = 0;
+    if (entry) {
+      await readRemoteGit(['fetch', '--no-tags', '--no-recurse-submodules', remote, ref], root);
+      parent = git(['rev-parse', 'FETCH_HEAD']).trim();
+      minimumBuild = versionOf(JSON.parse(git(['show', parent + ':' + counterFile]))).build;
+    }
     const next=await allocateVersion({root,logicalVersion,minimumBuild});
     const content=JSON.stringify({logicalVersion:next.logicalVersion,build:next.build},null,2)+'\n';
     const blob=git(['hash-object','-w','--stdin'],{input:content}).trim();

@@ -1912,6 +1912,11 @@ void nativeChromeMaterial(){
 }
 void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyContrast=false,bool verifyPattern=false){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    struct RestoreCursor {
+        POINT saved{};
+        RestoreCursor(){check(GetCursorPos(&saved),"save the material fixture cursor");}
+        ~RestoreCursor(){SetCursorPos(saved.x,saved.y);}
+    } cursor;
     PresentationControlsHost host;check(host.Start(false),host.Error().c_str());
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
     PresentationClockDomainWinGst clock;VideoPresentationPipeline pipeline;std::optional<PresentationBranchHandle> branch;
@@ -1927,6 +1932,14 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     RECT client{};GetClientRect(video,&client);const auto dpi=GetDpiForWindow(parent);
     PresentationControls projection;projection.Update(frame,client.right,client.bottom,dpi,0);auto row=projection.Rows(0).at(0);
+    const auto parkCursor = [&] {
+        POINT neutral{client.right / 2, client.bottom / 2};
+        check(ClientToScreen(parent, &neutral) != FALSE, "locate the center of the owned material fixture");
+        wait([&] { return GetAncestor(WindowFromPoint(neutral), GA_ROOTOWNER) == parent; },
+            "the cursor parking point belongs to the material fixture", 2000);
+        check(SetCursorPos(neutral.x, neutral.y) != FALSE, "move the cursor away from all source controls");
+    };
+    parkCursor();
     const auto pixel=[&](int x,int y){
         POINT point{x,y};ClientToScreen(parent,&point);
         check(GetAncestor(WindowFromPoint(point),GA_ROOTOWNER)==parent,"material pixel belongs to the owned source fixture");
@@ -2039,6 +2052,9 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     if(lifecycle==4){SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);SetWindowPos(parent,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOZORDER|SWP_NOACTIVATE);}
     if(lifecycle>=5){frame.regions[0].target.bindingGeneration++;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);}
     GetClientRect(video,&client);projection.Update(frame,client.right,client.bottom,dpi,0);row=projection.Rows(0).at(0);
+    // Maximizing can put a button under the physical cursor despite the
+    // synthetic move used to reveal the controls.
+    parkCursor();
     if(lifecycle==6){const auto button=SourceControlButtonRect(row,1);const auto hit=MAKELPARAM(static_cast<int>(button.x+button.width/2),static_cast<int>(button.y+button.height/2));SendMessageW(video,WM_LBUTTONDOWN,MK_LBUTTON,hit);SendMessageW(video,WM_LBUTTONUP,0,hit);}
     else SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+lifecycle,client.bottom/2));
     wait([&]{
@@ -2085,14 +2101,7 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     }
     }
     if(verifyPattern){
-        struct RestoreCursor {
-            POINT point{};
-            RestoreCursor(){check(GetCursorPos(&point),"save the pattern fixture cursor");}
-            ~RestoreCursor(){SetCursorPos(point.x,point.y);}
-        } cursor;
-        POINT neutral{client.right/2,client.bottom/2};ClientToScreen(parent,&neutral);
-        check(GetAncestor(WindowFromPoint(neutral),GA_ROOTOWNER)==parent&&SetCursorPos(neutral.x,neutral.y),
-            "keep the physical cursor inside the fixture and away from all four hoverable buttons");
+        parkCursor();
         struct FaceProbe {int y,background,expected,actual;};
         patternedSource=true;std::vector<FaceProbe> probes;
         const int backgroundX=static_cast<int>(row.area.x+row.area.width/2);

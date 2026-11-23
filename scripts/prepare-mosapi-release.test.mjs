@@ -24,6 +24,19 @@ test('a release run can validate a source from another branch only after signed 
   assert.equal(signedReleasePublished({...run, path:'.github/workflows/windows-build.yml'}, jobs, source, tooling), false);
   assert.equal(signedReleasePublished(run, jobs, 'b'.repeat(40), tooling), false);
 });
+test('local release requires successful tests, signing and publication on the approved runner', () => {
+  const source = 'a'.repeat(40);
+  const run = {path:'.github/workflows/windows-release.yml', event:'workflow_dispatch',
+    head_sha:source, head_branch:'codex-develop', display_title:'Windows 1.0.12 · source codex-develop @ ' + source};
+  const job = {name:'Build and validate Windows x64', runner_group_name:'nearcast-windows-signing',
+    status:'in_progress', steps:['Test','Sign and verify local Windows packages','Publish local signed GitHub Release']
+      .map(name => ({name, conclusion:'success'}))};
+  assert.equal(signedReleasePublished(run, [job], source, source), true);
+  assert.equal(signedReleasePublished(run, [{...job, steps:job.steps.slice(0, 2)}], source, source), false);
+  assert.equal(signedReleasePublished(run, [{...job, runner_group_name:'Default'}], source, source), false);
+  assert.equal(signedReleasePublished({...run, head_branch:'codex/unreviewed'}, [job], source, source), false);
+});
+
 test('only exact published asset pairs are eligible', () => {
   assert.equal(releaseAssets(tag, release).length, 4);
   const gitHubTools = 'NearCast-Tools-' + tag + '-windows-x64.zip';

@@ -4,6 +4,7 @@ import {appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile} from 'node:
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {setTimeout as sleep} from 'node:timers/promises';
 
 const repository = 'Mostorm-Labs/NearCast';
 const updatesUrl = 'https://mosapi.auditoryworks.co/v1/updates/product/nearcast-rx-windows?limit=1000';
@@ -90,18 +91,46 @@ function tagAssetDigests(message, assets) {
   return digests;
 }
 
+function localReleasePublished(run, jobs, sourceCommit, toolingCommit) {
+  return sourceCommit === toolingCommit &&
+    ['main', 'codex-develop'].includes(run.head_branch) &&
+    jobs.some(job => job.name === 'Build and validate Windows x64' &&
+      job.runner_group_name === 'nearcast-windows-signing' &&
+      ['Test', 'Sign and verify local Windows packages', 'Publish local signed GitHub Release']
+        .every(name => job.steps?.some(step => step.name === name && step.conclusion === 'success')));
+}
+
 export function signedReleasePublished(run, jobs, sourceCommit, toolingCommit) {
   return run.event === 'workflow_dispatch' &&
     run.path?.split('@')[0] === '.github/workflows/windows-release.yml' &&
     run.head_sha === toolingCommit &&
     run.display_title?.endsWith(` @ ${sourceCommit}`) &&
-    jobs.some(job => job.name.endsWith(' / Sign Windows packages') && job.conclusion === 'success') &&
-    jobs.some(job => job.name === 'Publish signed GitHub Release' && job.conclusion === 'success');
+    (localReleasePublished(run, jobs, sourceCommit, toolingCommit) ||
+      (jobs.some(job => job.name.endsWith(' / Sign Windows packages') && job.conclusion === 'success') &&
+       jobs.some(job => job.name === 'Publish signed GitHub Release' && job.conclusion === 'success')));
+}
+
+async function githubJson(route) {
+  const retryDelays = [2000, 5000, 10000];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return JSON.parse(execFileSync('gh', ['api', 'repos/' + repository + '/' + route],
+        {encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:8 * 1024 * 1024, timeout:30000}));
+    } catch (error) {
+      const transient = error.code === 'ETIMEDOUT' ||
+        /\bEOF\b|TLS handshake timeout|SSL_ERROR_SYSCALL|connection reset|i\/o timeout|HTTP 50[234]/i.test(error.stderr ?? '');
+      const delay = retryDelays[attempt];
+      if (!transient || delay === undefined) throw error;
+      console.warn('GitHub metadata request failed. Retrying in ' + delay / 1000 + 's.');
+      await sleep(delay);
+    }
+  }
 }
 
 async function main() {
   const [tag, destination = 'dist', mode] = process.argv.slice(2);
-  if (mode && mode !== 'verify-only') throw Error('Unknown verification mode');
+  if (mode && !['local', 'verify-only'].includes(mode)) throw Error('Unknown verification mode');
+  const useLocal = mode === 'local';
   if (mode === 'verify-only') {
     if (!/^v\d+\.\d+\.\d+\.\d+$/.test(tag)) throw Error('Expected exact release tag');
     const names = [`NearCast-${tag.slice(1)}-windows-x64.msi`, `NearCast-${tag}-script-tools.zip`].flatMap(name => [name, name + '.sha256']);
@@ -112,13 +141,12 @@ async function main() {
     return;
   }
   const gh = (...args) => execFileSync('gh', args, {encoding:'utf8', maxBuffer:8 * 1024 * 1024});
-  const api = route => JSON.parse(gh('api', `repos/${repository}/${route}`));
-  const release = api(`releases/tags/${encodeURIComponent(tag ?? '')}`);
+  const release = await githubJson(`releases/tags/${encodeURIComponent(tag ?? '')}`);
   const names = releaseAssets(tag, release);
-  let ref = api(`git/ref/tags/${tag}`).object;
+  let ref = (await githubJson(`git/ref/tags/${tag}`)).object;
   let releaseRunId, toolingCommit, publishedDigests;
   while (ref.type === 'tag') {
-    const annotation = api(`git/tags/${ref.sha}`);
+    const annotation = await githubJson(`git/tags/${ref.sha}`);
     if (!releaseRunId) {
       releaseRunId = annotation.message.match(/^Windows Release run: ([1-9]\d*)$/m)?.[1];
       toolingCommit = annotation.message.match(/^Tooling: ([a-f0-9]{40})$/m)?.[1];
@@ -128,17 +156,24 @@ async function main() {
   }
   if (ref.type !== 'commit' || !/^[a-f0-9]{40}$/.test(ref.sha)) throw Error('Tag does not resolve to commit');
   let verified;
+  if (useLocal && (releaseRunId !== process.env.GITHUB_RUN_ID || !publishedDigests)) {
+    throw Error('Local Mosapi assets require the current run and a published tag digest');
+  }
   if (releaseRunId) {
-    const run = api(`actions/runs/${releaseRunId}`);
-    const {jobs} = api(`actions/runs/${releaseRunId}/jobs?filter=all&per_page=100`);
-    verified = Boolean(toolingCommit) && signedReleasePublished(run, jobs, ref.sha, toolingCommit);
+    const runPath = 'actions/runs/' + releaseRunId;
+    const [run, {jobs}] = await Promise.all([
+      githubJson(runPath),
+      githubJson(runPath + '/jobs?filter=all&per_page=100')
+    ]);
+    verified = Boolean(toolingCommit) && signedReleasePublished(run, jobs, ref.sha, toolingCommit) &&
+      (!useLocal || localReleasePublished(run, jobs, ref.sha, toolingCommit));
   } else {
-    const runs = api(`actions/workflows/windows-release.yml/runs?head_sha=${ref.sha}&per_page=100`).workflow_runs;
+    const {workflow_runs:runs} = await githubJson('actions/workflows/windows-release.yml/runs?head_sha=' + ref.sha + '&per_page=100');
     verified = runs.some(run => run.head_sha === ref.sha && run.conclusion === 'success');
     const current = runs.find(run => String(run.id) === process.env.GITHUB_RUN_ID && run.head_sha === ref.sha);
     if (!verified && current) {
-      verified = api(`actions/runs/${current.id}/jobs?per_page=100`).jobs.some(job =>
-        job.name === 'Build And Release Windows x64' && job.conclusion === 'success');
+      const {jobs} = await githubJson('actions/runs/' + current.id + '/jobs?per_page=100');
+      verified = jobs.some(job => job.name === 'Build And Release Windows x64' && job.conclusion === 'success');
     }
   }
   if (!verified) throw Error('No successful Windows release validation for exact tag source');
@@ -146,27 +181,32 @@ async function main() {
   const updates = await queryUpdates();
   const existing = publicAssets(tag, updates, names, process.env.MOSAPI_CHANNEL || 'alpha');
 
-  const staging = await mkdtemp(join(tmpdir(), 'nearcast-mosapi-'));
+  const output = resolve(destination);
+  const staging = useLocal ? output : await mkdtemp(join(tmpdir(), 'nearcast-mosapi-'));
   try {
-    gh('release', 'download', tag, '--repo', repository, '--dir', staging,
-      ...names.flatMap(name => ['--pattern', name]));
+    if (!useLocal) {
+      gh('release', 'download', tag, '--repo', repository, '--dir', staging,
+        ...names.flatMap(name => ['--pattern', name]));
+    }
     await verifyAssetHashes(staging, names, publishedDigests);
-    const output = resolve(destination);
     await mkdir(output, {recursive:true});
     const notes = (release.body || `NearCast ${tag}`).replace(
       /也不上传 Mosapi。|未上传 Mosapi。|is not uploaded to Mosapi\./g,
       'Published to Mosapi alpha for matched-client testing.');
     if (notes.includes('NEARCAST_CHANGELOG_EOF')) throw Error('Unexpected release-note delimiter');
-    for (const name of names) await rename(join(staging, name), join(output, name));
+    if (!useLocal) for (const name of names) await rename(join(staging, name), join(output, name));
     await writeFile(join(output, 'mosapi-changelog.md'), notes.trim() + '\n');
     if (existing) await verifyPublicAssets(tag, output, names, updates);
     if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT,
       `already-uploaded=${Boolean(existing)}\n`);
     console.log(`Verified ${tag} at ${ref.sha}: ${names.length} exact assets and checksums`);
   } finally {
-    if (dirname(resolve(staging)) !== resolve(tmpdir()) || !basename(staging).startsWith('nearcast-mosapi-'))
-      throw Error('Unexpected temporary directory');
-    await rm(staging, {recursive:true, force:true});
+    if (!useLocal) {
+      if (dirname(resolve(staging)) !== resolve(tmpdir()) || !basename(staging).startsWith('nearcast-mosapi-')) {
+        throw Error('Unexpected temporary directory');
+      }
+      await rm(staging, {recursive:true, force:true});
+    }
   }
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

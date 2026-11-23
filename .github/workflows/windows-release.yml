@@ -121,13 +121,20 @@ jobs:
     runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || (inputs.development && 'windows-2025-vs2026' || 'windows-2022') }}
     permissions:
       contents: write
+      actions: read
     outputs:
       channel: ${{ steps.release_identity.outputs.mosapi-channel }}
       tag: ${{ steps.release_identity.outputs.tag }}
       prerelease: ${{ steps.release_identity.outputs.prerelease }}
       make-latest: ${{ steps.release_identity.outputs.make-latest }}
+      local-release: ${{ steps.release_identity.outputs.local-release }}
 
     env:
+      LOCAL_WINDOWS_RELEASE: >-
+        ${{ inputs.self_hosted &&
+        ((github.ref == 'refs/heads/main' && !inputs.development) ||
+         (github.ref == 'refs/heads/codex-develop' && inputs.development &&
+          inputs.source_branch == 'codex-develop' && inputs.source_commit == github.sha)) }}
       NEARCAST_RELEASE_WORKSPACE: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}
       NEARCAST_UI_ARTIFACTS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}/artifacts/tool-ui
       NODE_OPTIONS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
@@ -229,6 +236,7 @@ jobs:
             # Mosapi stays alpha until a human explicitly promotes it.
             "mosapi-channel=alpha" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
+          "local-release=$env:LOCAL_WINDOWS_RELEASE" >> $env:GITHUB_OUTPUT
 
       - name: Resolve NearHub Cast Debugger
         id: resolve_debugger
@@ -710,7 +718,118 @@ jobs:
           RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
         run: ./scripts/Update-NearCastToolsSigningArchive.ps1 -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Prepare
 
+      - name: Checkout reviewed signing tooling for the local release
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: a819afb331b53cf96d5e4fc70a6f8d972aa8754d
+          path: .signing-tooling
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Check signing host and save the PowerShell runtime
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        shell: powershell
+        env:
+          NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ vars.WINDOWS_SIGNING_TOOL_DIR }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\.signing-tooling\scripts\Invoke-NearCastAuthenticode.ps1 -Check
+          @(
+            "NEARCAST_PWSH_DOTNET_ROOT=$env:DOTNET_ROOT"
+            "NEARCAST_PWSH_DOTNET_ROOT_X64=$env:DOTNET_ROOT_X64"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Set up the signing SDK
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/nearcast-dotnet
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install WiX on the signing host
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        shell: powershell
+        env:
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          $wixRoot = Join-Path $env:RUNNER_TEMP 'nearcast-wix'
+          dotnet tool install --tool-path $wixRoot wix --version 4.0.5
+          if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed.' }
+          $wix = Join-Path $wixRoot 'wix.exe'
+          foreach ($extension in 'WixToolset.Util.wixext/4.0.5','WixToolset.Firewall.wixext/4.0.5') {
+            & $wix extension add -g $extension
+            if ($LASTEXITCODE -ne 0) { throw "WiX extension installation failed: $extension" }
+          }
+          $wixRoot | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Sign and verify local Windows packages
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        shell: powershell
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          DOTNET_ROLL_FORWARD: Major
+          NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ vars.WINDOWS_SIGNING_TOOL_DIR }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = (Resolve-Path -LiteralPath dist).Path
+          $signed = Join-Path $env:RUNNER_TEMP 'nearcast-signed'
+          $sign = @{
+            Tag = $env:RELEASE_TAG
+            SourceCommit = $env:SOURCE_COMMIT
+            InputRoot = $dist
+            OutputRoot = $signed
+          }
+          .\.signing-tooling\scripts\Sign-NearCastRelease.ps1 @sign
+          Get-ChildItem -LiteralPath $signed -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $dist -Force
+          }
+          @(
+            "DOTNET_ROOT=$env:NEARCAST_PWSH_DOTNET_ROOT"
+            "DOTNET_ROOT_X64=$env:NEARCAST_PWSH_DOTNET_ROOT_X64"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Separate the signed local tools from the Launcher scripts
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+        run: ./scripts/Update-NearCastToolsSigningArchive.ps1 -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Publish
+
+      - name: Publish local signed GitHub Release
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+          SOURCE_BRANCH: ${{ inputs.development && inputs.source_branch || 'main' }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          PRERELEASE: ${{ steps.release_identity.outputs.prerelease }}
+          MAKE_LATEST: ${{ steps.release_identity.outputs.make-latest }}
+        run: |
+          $delays = @(0, 8, 20)
+          foreach ($delay in $delays) {
+            if ($delay) { Start-Sleep -Seconds $delay }
+            bash scripts/publish-windows-release.sh
+            if ($LASTEXITCODE -eq 0) { return }
+          }
+          throw 'GitHub Release publication failed for this signed batch.'
+
+      - name: Publish the same local assets to Mosapi
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        uses: ./.github/actions/publish-mosapi
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+          MOSAPI_CHANNEL: ${{ steps.release_identity.outputs.mosapi-channel }}
+        with:
+          github-token: ${{ github.token }}
+          mosapi-token: ${{ secrets.MOSAPI_TOKEN }}
+          wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}
+          working-directory: ${{ env.NEARCAST_RELEASE_WORKSPACE }}
+          use-local-assets: 'true'
+
       - name: Transfer validated packages to the signer
+        if: env.LOCAL_WINDOWS_RELEASE != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nearcast-unsigned-${{ steps.release_identity.outputs.tag }}
@@ -750,6 +869,7 @@ jobs:
   sign:
     name: Sign Windows Release
     needs: release
+    if: needs.release.outputs.local-release != 'true'
     uses: Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@main
     with:
       tag: ${{ needs.release.outputs.tag }}
@@ -822,50 +942,9 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Validate and download exact release assets
-        id: prepare_upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          node --test scripts/prepare-mosapi-release.test.mjs
-          if ($LASTEXITCODE -ne 0) { throw 'Mosapi verification tests failed.' }
-          node scripts/prepare-mosapi-release.mjs $env:RELEASE_TAG dist
-
-      - name: Checkout the reviewed Mosapi uploader
-        if: steps.prepare_upload.outputs.already-uploaded != 'true'
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Publish and verify Mosapi assets
+        uses: ./.github/actions/publish-mosapi
         with:
-          repository: Mostorm-Labs/mosapi-action
-          ref: 0c75fc1737a6f89ce544c82904b5ce1984c87a53 # v1.0.0
-          path: .mosapi-action
-          persist-credentials: false
-
-      - name: Upload Windows artifacts to Mosapi CMS
-        id: mosapi_upload
-        if: steps.prepare_upload.outputs.already-uploaded != 'true'
-        env:
-          INPUT_TOKEN: ${{ secrets.MOSAPI_TOKEN }}
-          INPUT_FOLDER_ID: ${{ env.MOSAPI_FOLDER_ID }}
-          INPUT_PRODUCT_ID: ${{ env.MOSAPI_PRODUCT_ID }}
-          INPUT_VERSION: ${{ env.RELEASE_TAG }}
-          INPUT_STATE: ${{ env.MOSAPI_CHANNEL }}
-          INPUT_PRODUCT_SLUG: ${{ env.MOSAPI_PRODUCT_SLUG }}
-          INPUT_PROJECT_NAME: NearCast
-          INPUT_WECHAT_WEBHOOK_KEY: ${{ env.MOSAPI_CHANNEL == 'release' && secrets.WECOM_ROBOTS_KEY || '' }}
-          INPUT_ENDPOINT: https://mosapi-admin.auditoryworks.co/v1/upload
-          INPUT_IF_NO_FILES_FOUND: error
-          INPUT_RETRIES: '3'
-          INPUT_TYPE: optional
-          INPUT_ARTIFACTS: |
-            dist/NearCast-*-windows-x64.msi
-            dist/NearCast-*-windows-x64.msi.sha256
-            dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip
-            dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip.sha256
-        run: |
-          $env:INPUT_CHANGELOG = Get-Content -LiteralPath dist/mosapi-changelog.md -Encoding utf8 -Raw
-          npm --prefix .mosapi-action ci --omit=dev
-          if ($LASTEXITCODE -ne 0) { throw 'Mosapi uploader dependency restore failed.' }
-          node .mosapi-action/scripts/upload.js
-
-      - name: Verify upload completion
-        run: node scripts/prepare-mosapi-release.mjs $env:RELEASE_TAG dist verify-only
+          github-token: ${{ github.token }}
+          mosapi-token: ${{ secrets.MOSAPI_TOKEN }}
+          wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}

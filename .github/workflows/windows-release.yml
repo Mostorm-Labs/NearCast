@@ -754,6 +754,7 @@ jobs:
         env:
           DOTNET_ROLL_FORWARD: Major
         run: |
+          $env:DOTNET_ROOT_X64 = $env:DOTNET_ROOT
           $wixRoot = Join-Path $env:RUNNER_TEMP 'nearcast-wix'
           dotnet tool install --tool-path $wixRoot wix --version 4.0.5
           if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed.' }
@@ -773,6 +774,7 @@ jobs:
           DOTNET_ROLL_FORWARD: Major
           NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ vars.WINDOWS_SIGNING_TOOL_DIR }}
         run: |
+          $env:DOTNET_ROOT_X64 = $env:DOTNET_ROOT
           $ErrorActionPreference = 'Stop'
           $dist = (Resolve-Path -LiteralPath dist).Path
           $signed = Join-Path $env:RUNNER_TEMP 'nearcast-signed'

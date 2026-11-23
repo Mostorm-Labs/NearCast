@@ -9,7 +9,7 @@ on:
         required: true
         type: string
       development:
-        description: Publish a side-branch prerelease and Mosapi alpha
+        description: Publish a development prerelease and Mosapi alpha
         type: boolean
         default: false
       existing_tag:
@@ -17,7 +17,7 @@ on:
         type: string
         default: ""
       source_branch:
-        description: Exact side branch for development source
+        description: Exact development source branch (codex-develop or codex/<branch>)
         type: string
         default: codex/touchback-rx-joint-debug
       source_commit:

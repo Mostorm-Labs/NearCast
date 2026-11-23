@@ -1,7 +1,20 @@
 # Windows development prereleases
 
-`Windows Release` can explicitly publish a side-branch development prerelease.
-Its default remains a current-main formal release using published protocol inputs.
+`Windows Release` can publish a development prerelease from `codex-develop` or a
+`codex/` side branch. Its default remains a current-main formal release using
+published protocol inputs.
+
+To publish the current `codex-develop` tip through the configured signing host,
+dispatch from `codex-develop` with the same exact source and workflow commit.
+
+```powershell
+$sourceCommit = (git rev-parse origin/codex-develop).Trim()
+gh workflow run windows-release.yml --ref codex-develop `
+  -f version=1.0.12 -f development=true -f self_hosted=true `
+  -f source_branch=codex-develop -f source_commit=$sourceCommit
+```
+
+To publish a separate development branch, specify its exact source commit.
 
 ```powershell
 $sourceCommit = (git rev-parse origin/codex/touchback-rx-joint-debug).Trim()
@@ -12,9 +25,9 @@ gh workflow run windows-release.yml --ref codex-develop `
 ```
 
 The workflow definition/tooling and product source use separate clean checkouts.
-The source must equal the exact remote side-branch tip at dispatch and again before
-tagging. The tag targets that product source, not the tooling commit. Never move
-an existing tag or rerun a build; dispatch a new run for a new build number.
+The source must equal the exact remote branch tip and remain outside `main`
+at dispatch and again before tagging. The tag targets the product source.
+Dispatch a new run to reserve a fresh build number. Release tags are immutable.
 
 Dispatch the workflow from `codex-develop`. Actions' branch column identifies
 the workflow ref, and the run title and release tag identify the product source.

@@ -15,7 +15,7 @@ foreach ($name in @('Initialize-NearCastDevelopmentRelease.ps1','Set-Development
 }
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('nearcast-development-release-' + [guid]::NewGuid().ToString('N'))
 $saved = @{}
-foreach ($name in @('GITHUB_RUN_ATTEMPT','GITHUB_RUN_NUMBER','GITHUB_WORKFLOW','GITHUB_ENV','GITHUB_OUTPUT','RUNNER_TEMP','AXTP_SPEC_PATH','AXTP_SPEC_SOURCE_MODE','NEARCAST_AIRPLAY_DEPS_URL','NEARCAST_AIRPLAY_DEPS_SHA256','NEARCAST_TEST_PATCHED_AUDIO_SHA256','NEARCAST_RELEASE_VERSION')) {
+foreach ($name in @('GITHUB_RUN_ATTEMPT','GITHUB_RUN_NUMBER','GITHUB_WORKFLOW','GITHUB_REF','GITHUB_ENV','GITHUB_OUTPUT','RUNNER_TEMP','AXTP_SPEC_PATH','AXTP_SPEC_SOURCE_MODE','NEARCAST_AIRPLAY_DEPS_URL','NEARCAST_AIRPLAY_DEPS_SHA256','NEARCAST_TEST_PATCHED_AUDIO_SHA256','NEARCAST_RELEASE_VERSION')) {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 $previousLocation = Get-Location
@@ -84,6 +84,31 @@ try {
     & $initialize @params -CreateTag
     Assert ((FixtureGit rev-parse 'v1.0.12.999^{commit}') -eq $sourceCommit) 'Tag did not target exact product source'
     Expect-Failure { & $initialize @params -CreateTag } 'Existing immutable tag must fail'
+
+    FixtureGit push origin "${sourceCommit}:refs/heads/codex-develop" | Out-Null
+    $integrationParams = $params.Clone()
+    $integrationParams.SourceBranch = 'codex-develop'
+    $env:GITHUB_REF = 'refs/heads/codex-develop'
+    Expect-Failure { & $initialize @integrationParams } 'Integration source and tooling commits must match'
+
+    FixtureGit fetch --no-tags $tooling $toolingCommit | Out-Null
+    FixtureGit switch -c codex-develop $toolingCommit | Out-Null
+    FixtureGit push origin codex-develop | Out-Null
+    $integrationParams.SourceCommit = $toolingCommit
+    $env:GITHUB_REF = 'refs/heads/main'
+    Expect-Failure { & $initialize @integrationParams } 'An integration prerelease must be dispatched from codex-develop'
+
+    $env:GITHUB_REF = 'refs/heads/codex-develop'
+    $env:GITHUB_OUTPUT = Join-Path $tempRoot 'integration-output'
+    & $initialize @integrationParams
+    $integrationOutput = Get-Content $env:GITHUB_OUTPUT -Raw
+    Assert ($integrationOutput.Contains('tag=v1.0.12.1000') -and $integrationOutput.Contains('prerelease=true') -and $integrationOutput.Contains('make-latest=false') -and $integrationOutput.Contains('mosapi-channel=alpha')) 'Integration build must reserve a new alpha prerelease'
+    $env:NEARCAST_RELEASE_VERSION = '1.0.12.1000'
+    & $initialize @integrationParams -CreateTag
+    Assert ((FixtureGit rev-parse 'v1.0.12.1000^{commit}') -eq $toolingCommit) 'Integration tag must target the validated codex-develop commit'
+
+    FixtureGit push origin 'HEAD:refs/heads/main' | Out-Null
+    Expect-Failure { & $initialize @integrationParams } 'Integration source already merged into main must fail'
 
     # A minimal real snapshot exercises hash verification and generated identity.
     $runtime = Join-Path $source 'third_party/axent/third_party/axtp-cpp-runtime'

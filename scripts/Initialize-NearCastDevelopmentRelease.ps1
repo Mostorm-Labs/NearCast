@@ -18,10 +18,16 @@ if ($Version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw 'Ex
 $parts = $Version.Split('.') | ForEach-Object { [uint64]$_ }
 if ($parts[0] -gt 255 -or $parts[1] -gt 255 -or $parts[2] -gt 65535) { throw 'Version exceeds Windows Installer limits' }
 if ($SourceCommit -notmatch '^[a-f0-9]{40}$' -or $ToolingCommit -notmatch '^[a-f0-9]{40}$') { throw 'Exact source and tooling commits required' }
-if ($SourceBranch -notmatch '^codex/[A-Za-z0-9][A-Za-z0-9/_-]*$') { throw 'Development release requires an explicit codex side branch' }
+if ($SourceBranch -ceq 'codex-develop') {
+    if ($env:GITHUB_REF -cne 'refs/heads/codex-develop' -or $SourceCommit -cne $ToolingCommit) {
+        throw 'A codex-develop prerelease requires dispatch from codex-develop at the exact source commit'
+    }
+} elseif ($SourceBranch -notmatch '^codex/[A-Za-z0-9][A-Za-z0-9/_-]*$') {
+    throw 'Development release requires codex-develop or an explicit codex side branch'
+}
 Invoke-GitChecked check-ref-format "refs/heads/$SourceBranch" | Out-Null
 Invoke-GitChecked fetch origin "+refs/heads/${SourceBranch}:refs/remotes/origin/${SourceBranch}" '+refs/heads/main:refs/remotes/origin/main' --tags | Out-Null
-if ((Invoke-GitChecked rev-parse HEAD) -ne $SourceCommit -or (Invoke-GitChecked rev-parse "origin/$SourceBranch") -ne $SourceCommit) { throw 'Release source must be the exact current remote side-branch tip' }
+if ((Invoke-GitChecked rev-parse HEAD) -ne $SourceCommit -or (Invoke-GitChecked rev-parse "origin/$SourceBranch") -ne $SourceCommit) { throw 'Release source must be the exact current remote branch tip' }
 $sourceChanges=@(Invoke-GitChecked status --porcelain --untracked-files=no -- . ':(exclude)build-version.json')
 if ($sourceChanges.Count) { throw "Release source must be clean recursively: $($sourceChanges -join ', ')" }
 $toolingRoot = Split-Path $PSScriptRoot -Parent

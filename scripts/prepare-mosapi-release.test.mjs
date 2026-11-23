@@ -26,6 +26,9 @@ test('a release run can validate a source from another branch only after signed 
 });
 test('only exact published asset pairs are eligible', () => {
   assert.equal(releaseAssets(tag, release).length, 4);
+  const gitHubTools = 'NearCast-Tools-' + tag + '-windows-x64.zip';
+  const extraAssets = [...release.assets, {name:gitHubTools}, {name:gitHubTools + '.sha256'}];
+  assert.deepEqual(releaseAssets(tag, {...release, assets:extraAssets}), releaseAssets(tag, release));
   assert.throws(() => releaseAssets('v1.0.12', release), /exact/);
   assert.throws(() => releaseAssets(tag, {...release, draft:true}), /published/);
   assert.throws(() => releaseAssets(tag, {...release, assets:release.assets.slice(1)}), /MSI/);

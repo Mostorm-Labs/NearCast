@@ -257,7 +257,6 @@ jobs:
             $previousAssetName = ""
 
             foreach ($candidateTag in $previousTags) {
-              $candidateAssetName = "NearCast-$candidateTag-script-tools.zip"
               $previousErrorActionPreference = $ErrorActionPreference
               $ErrorActionPreference = "Continue"
               $releaseAssets = @(gh release view $candidateTag `
@@ -271,16 +270,18 @@ jobs:
                 $global:LASTEXITCODE = 0
                 continue
               }
-              if ($releaseAssets -contains $candidateAssetName) {
+              $candidateAssetName = @("NearCast-Tools-$candidateTag-windows-x64.zip", "NearCast-$candidateTag-script-tools.zip") |
+                Where-Object { $releaseAssets -contains $_ } | Select-Object -First 1
+              if ($candidateAssetName) {
                 $previousTag = $candidateTag
                 $previousAssetName = $candidateAssetName
                 break
               }
-              Write-Warning "Skipping $candidateTag because $candidateAssetName is not available."
+              Write-Warning "Skipping $candidateTag because it has no Debugger bundle."
             }
 
             if ([string]::IsNullOrWhiteSpace($previousTag)) {
-              Write-Host "No previous release with a script-tools asset found; building NearHub Cast Debugger."
+              Write-Host "No previous release with a Debugger bundle found; building NearHub Cast Debugger."
             } else {
               Write-Host "Previous reusable release tag: $previousTag"
               $debuggerInputs = @(
@@ -312,8 +313,8 @@ jobs:
                 Write-Host "NearHub Cast Debugger inputs are unchanged since $previousTag; trying to reuse previous release exe."
                 try {
                   $assetName = $previousAssetName
-                  $downloadRoot = "dist\previous-script-tools-download"
-                  $inspectRoot = "dist\previous-script-tools"
+                  $downloadRoot = "dist\previous-debugger-bundle-download"
+                  $inspectRoot = "dist\previous-debugger-bundle"
                   if (Test-Path -LiteralPath $downloadRoot) {
                     Remove-Item -LiteralPath $downloadRoot -Recurse -Force
                   }
@@ -331,18 +332,18 @@ jobs:
                   $releaseDownloadExitCode = $LASTEXITCODE
                   $ErrorActionPreference = $previousErrorActionPreference
                   if ($releaseDownloadExitCode -ne 0) {
-                    throw "Previous script-tools asset download failed: $assetName"
+                    throw "Previous Debugger bundle download failed: $assetName"
                   }
 
                   $assetPath = Join-Path $downloadRoot $assetName
                   if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
-                    throw "Previous script-tools asset was not downloaded: $assetName"
+                    throw "Previous Debugger bundle was not downloaded: $assetName"
                   }
 
                   Expand-Archive -LiteralPath $assetPath -DestinationPath $inspectRoot -Force
                   $sourceExe = Join-Path $inspectRoot "NearHub Cast Debugger.exe"
                   if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
-                    throw "Previous script-tools zip did not contain NearHub Cast Debugger.exe"
+                    throw "Previous archive did not contain NearHub Cast Debugger.exe"
                   }
 
                   $reusedExePath = "dist\reused-control-plane-debugger.exe"
@@ -523,8 +524,6 @@ jobs:
           .\tools\windows\na20-nt10-tail-tool\work\Build-NA20-NT10-Tail-Tool.ps1 `
             -OutputPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
             -AxtpctlPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\axtpctl.exe"
-          .\scripts\Build-NearCastMdnsDiagnostics.ps1 `
-            -OutputPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
 
       - name: Test verified audio dependency
         run: |
@@ -605,14 +604,16 @@ jobs:
             -RequireAirPlayRuntime `
             -RequireHidGStreamerRuntime `
             -IncludeNotices
-          .\scripts\Package-NearCast-ScriptTools.ps1 `
-            -OutputRoot dist `
-            -ReleaseVersion "$env:NEARCAST_RELEASE_VERSION" `
-            -PackageName "NearCast-${{ steps.release_identity.outputs.tag }}-script-tools" `
-            -ControlPlaneDebuggerExePath "${{ steps.resolve_debugger.outputs.debugger-exe-path }}" `
-            -AxtpctlExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\axtpctl.exe" `
-            -PairingToolExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
-            -MdnsDiagnosticsExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
+          $tag = "${{ steps.release_identity.outputs.tag }}"
+          .\scripts\Package-NearCast-ScriptTools.ps1 -OutputRoot dist -ReleaseVersion "$env:NEARCAST_RELEASE_VERSION" -PackageName "NearCast-$tag-script-tools"
+          $toolsPackage = @{
+            OutputRoot = 'dist'
+            PackageName = "NearCast-Tools-$tag-windows-x64"
+            ControlPlaneDebuggerExePath = "${{ steps.resolve_debugger.outputs.debugger-exe-path }}"
+            AxtpctlExePath = "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\axtpctl.exe"
+            PairingToolExePath = "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NA20-NT10-Tail-Tool.exe"
+          }
+          .\scripts\Package-NearCast-Tools.ps1 @toolsPackage
           .\dist\NearCast-${{ steps.release_identity.outputs.tag }}-windows-x64\nearcast.exe --version
 
       - name: Test packaged runtime with synthetic host control
@@ -663,6 +664,8 @@ jobs:
             "Upload-NearCastLogs.bat",
             "Upload-NearCastLogs.ps1",
             "axtpctl.exe",
+            "axdptool.exe",
+            "axdp.dll",
             "NearCastFeedbackUploader.exe",
             "NearHub Cast Debugger.exe",
             "NA20-NT10-Tail-Tool.exe",
@@ -701,6 +704,11 @@ jobs:
             Add-Content -LiteralPath dist/release-notes.md -Value "`n$env:NEARCAST_CTEST_RETRIED Windows CTest cases passed on their single retry. The first results are in the Actions diagnostics."
           }
           Copy-Item -LiteralPath resources/nearcast-app.ico -Destination dist/nearcast-app.ico
+
+      - name: Prepare the tools signing transport
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+        run: ./scripts/Update-NearCastToolsSigningArchive.ps1 -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Prepare
 
       - name: Transfer validated packages to the signer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -766,6 +774,11 @@ jobs:
         with:
           name: nearcast-signed-${{ needs.release.outputs.tag }}
           path: dist
+      - name: Separate the signed tools from the Launcher scripts
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: ./scripts/Update-NearCastToolsSigningArchive.ps1 -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Publish
+
       - name: Verify checksums and publish exact signed assets
         env:
           GH_TOKEN: ${{ github.token }}

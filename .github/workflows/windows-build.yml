@@ -204,8 +204,6 @@ jobs:
           .\tools\windows\na20-nt10-tail-tool\work\Build-NA20-NT10-Tail-Tool.ps1 `
             -OutputPath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
             -AxtpctlPath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe"
-          .\scripts\Build-NearCastMdnsDiagnostics.ps1 `
-            -OutputPath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
 
       - name: Generate synthetic presentation evidence bundle
         run: |
@@ -334,16 +332,18 @@ jobs:
             -IncludeNotices
           .\dist\NearCast-windows-x64-Release\nearcast.exe --version
 
-      - name: Rehearse script-tools packaging
+      - name: Rehearse Launcher scripts and NearCast Tools packaging
         run: |
           $ErrorActionPreference = "Stop"
-          .\scripts\Package-NearCast-ScriptTools.ps1 `
-            -OutputRoot dist `
-            -PackageName "NearCast-CI-script-tools" `
-            -ControlPlaneDebuggerExePath "${{ github.workspace }}\control-plane-ws-debugger\src-tauri\target\release\nearhub-cast-debugger.exe" `
-            -AxtpctlExePath "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe" `
-            -PairingToolExePath "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
-            -MdnsDiagnosticsExePath "${{ github.workspace }}\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
+          .\scripts\Package-NearCast-ScriptTools.ps1 -OutputRoot dist -PackageName "NearCast-CI-script-tools"
+          $toolsPackage = @{
+            OutputRoot = 'dist'
+            PackageName = 'NearCast-Tools-CI-windows-x64'
+            ControlPlaneDebuggerExePath = "${{ github.workspace }}\control-plane-ws-debugger\src-tauri\target\release\nearhub-cast-debugger.exe"
+            AxtpctlExePath = "${{ github.workspace }}\build\script-tools\Release\axtpctl.exe"
+            PairingToolExePath = "${{ github.workspace }}\build\script-tools\Release\NA20-NT10-Tail-Tool.exe"
+          }
+          .\scripts\Package-NearCast-Tools.ps1 @toolsPackage
 
       - name: Test packaged runtime with synthetic host control
         run: |
@@ -427,6 +427,8 @@ jobs:
             dist/NearCast-windows-x64-Release-symbols.zip.sha256
             dist/NearCast-CI-script-tools.zip
             dist/NearCast-CI-script-tools.zip.sha256
+            dist/NearCast-Tools-CI-windows-x64.zip
+            dist/NearCast-Tools-CI-windows-x64.zip.sha256
             dist/NearCast-*-windows-x64.msi
             dist/NearCast-*-windows-x64.msi.sha256
           retention-days: 1

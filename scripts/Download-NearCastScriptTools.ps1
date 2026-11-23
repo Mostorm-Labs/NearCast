@@ -19,7 +19,8 @@ Exactly one of -List, -Latest, or -Version must be supplied. Downloads are
 accepted only after validation against the matching Mosapi .sha256 asset.
 Use -Force to replace an existing ZIP whose hash differs from Mosapi.
 By default all Mosapi release states are returned; use -ReleaseFilter to
-select all, release, alpha, or beta records.
+select all, release, alpha, or beta records. Use -GitHubTools with an exact
+four-part -Version for the separate signed NearCast Tools archive.
 #>
 [CmdletBinding(DefaultParameterSetName = "Latest")]
 param(
@@ -34,6 +35,9 @@ param(
 
     [Parameter(ParameterSetName = "Version")]
     [string]$UpdateId = "",
+
+    [Parameter(ParameterSetName = "Version")]
+    [switch]$GitHubTools,
 
     [string]$DownloadDir = (Get-Location).ProviderPath,
 
@@ -525,10 +529,13 @@ function Get-AvailableNearCastReleases {
 }
 
 function Read-ExpectedSha256 {
-    param([string]$Path)
+    param([string]$Path, [string]$ExpectedName)
 
     $content = (Get-Content -LiteralPath $Path -Raw).Trim()
-    $match = [regex]::Match($content, '(?i)\b([a-f0-9]{64})\b')
+    $pattern = if ($ExpectedName) {
+        "(?i)^([a-f0-9]{64})\s+\*?$([regex]::Escape($ExpectedName))$"
+    } else { '(?i)\b([a-f0-9]{64})\b' }
+    $match = [regex]::Match($content, $pattern)
     if (-not $match.Success) {
         throw "SHA256 file does not contain a valid SHA256 hash: $Path"
     }
@@ -560,7 +567,8 @@ function Save-ScriptToolsRelease {
     try {
         Write-ProgressLine "Downloading SHA256: $($Release.sha256Url)"
         Invoke-FileDownload -Uri $Release.sha256Url -OutFile $shaTemp
-        $expected = Read-ExpectedSha256 -Path $shaTemp
+        $expectedName = if ($GitHubTools) { $Release.zipName }
+        $expected = Read-ExpectedSha256 -Path $shaTemp -ExpectedName $expectedName
 
         if ((Test-Path -LiteralPath $zipPath -PathType Leaf) -and -not $Force) {
             $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToUpperInvariant()
@@ -568,13 +576,13 @@ function Save-ScriptToolsRelease {
                 throw "Existing file has a different SHA256: $zipPath. Use -Force to replace it."
             }
             $downloadSkipped = $true
-            Write-ProgressLine "Existing script-tools ZIP is valid; download skipped: $zipPath"
+            Write-ProgressLine "Existing $label ZIP is valid; download skipped: $zipPath"
         } else {
-            Write-ProgressLine "Downloading script-tools ZIP: $($Release.zipUrl)"
+            Write-ProgressLine "Downloading $label ZIP: $($Release.zipUrl)"
             Invoke-FileDownload -Uri $Release.zipUrl -OutFile $zipTemp
             $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipTemp).Hash.ToUpperInvariant()
             if ($actual -ne $expected) {
-                throw "Downloaded script-tools ZIP SHA256 mismatch. Expected $expected, actual $actual."
+                throw "Downloaded $label ZIP SHA256 mismatch. Expected $expected, actual $actual."
             }
             Move-Item -LiteralPath $zipTemp -Destination $zipPath -Force
         }
@@ -582,7 +590,7 @@ function Save-ScriptToolsRelease {
         Move-Item -LiteralPath $shaTemp -Destination $shaPath -Force
         return [pscustomobject]@{
             success = $true
-            source = "Mosapi"
+            source = if ($GitHubTools) { 'GitHub' } else { 'Mosapi' }
             version = $Release.version
             updateId = $Release.updateId
             zipPath = [System.IO.Path]::GetFullPath($zipPath)
@@ -614,31 +622,57 @@ if ($List) {
     return
 }
 
-$available = @(Get-AvailableNearCastReleases -QueryLimit 1000)
-if ($available.Count -eq 0) {
-    throw "Mosapi did not return any NearCast script-tools releases."
-}
-
-if ($PSCmdlet.ParameterSetName -eq "Version") {
-    $requestedVersion = Normalize-Version $Version
-    $selected = @($available | Where-Object {
-        $_.version -eq $requestedVersion -and (!$UpdateId -or $_.updateId -ceq $UpdateId)
-    } | Select-Object -First 1)
-    if ($selected.Count -eq 0) {
-        if ($UpdateId) { throw "The selected Mosapi release is no longer available. Query versions again." }
-        throw "Mosapi did not return script-tools for NearCast $requestedVersion. Run -List to see available versions."
+if ($GitHubTools) {
+    if ($Version -notmatch '^v?(\d{1,6}(?:\.\d{1,6}){3})$') {
+        throw 'Select or enter an exact four-part version for NearCast Tools.'
     }
-    $selected = $selected[0]
+    $versionNumber = $Matches[1]
+    $tag = "v$versionNumber"
+    $toolsZipName = "NearCast-Tools-$tag-windows-x64.zip"
+    $assetUrl = "https://github.com/Mostorm-Labs/NearCast/releases/download/$tag/$toolsZipName"
+    $selected = [pscustomobject]@{
+        version = $versionNumber
+        zipName = $toolsZipName
+        sha256Name = "$toolsZipName.sha256"
+        zipUrl = $assetUrl
+        sha256Url = "$assetUrl.sha256"
+        hasSha256 = $true
+    }
 } else {
-    $selected = @($available | Where-Object { $_.hasSha256 } | Select-Object -First 1)
-    if ($selected.Count -eq 0) {
-        throw "Mosapi did not return a NearCast script-tools release with a matching SHA256 asset."
+    $available = @(Get-AvailableNearCastReleases -QueryLimit 1000)
+    if ($available.Count -eq 0) {
+        throw "Mosapi did not return any NearCast script-tools releases."
     }
-    $selected = $selected[0]
+
+    if ($PSCmdlet.ParameterSetName -eq "Version") {
+        $requestedVersion = Normalize-Version $Version
+        $selected = @($available | Where-Object {
+            $_.version -eq $requestedVersion -and (!$UpdateId -or $_.updateId -ceq $UpdateId)
+        } | Select-Object -First 1)
+        if ($selected.Count -eq 0) {
+            if ($UpdateId) { throw "The selected Mosapi release is no longer available. Query versions again." }
+            throw "Mosapi did not return script-tools for NearCast $requestedVersion. Run -List to see available versions."
+        }
+        $selected = $selected[0]
+    } else {
+        $selected = @($available | Where-Object { $_.hasSha256 } | Select-Object -First 1)
+        if ($selected.Count -eq 0) {
+            throw "Mosapi did not return a NearCast script-tools release with a matching SHA256 asset."
+        }
+        $selected = $selected[0]
+    }
 }
 
-Write-ProgressLine ("Resolved NearCast script-tools version {0}." -f $selected.version)
-$result = Save-ScriptToolsRelease -Release $selected
+$label = if ($GitHubTools) { 'NearCast Tools' } else { 'NearCast script-tools' }
+Write-ProgressLine ("Resolved {0} version {1}." -f $label, $selected.version)
+try {
+    $result = Save-ScriptToolsRelease -Release $selected
+} catch {
+    if ($GitHubTools -and $_.Exception.Response.StatusCode -eq 404) {
+        throw "GitHub release $tag does not offer the NearCast Tools ZIP and SHA256."
+    }
+    throw
+}
 if ($JsonOnly) {
     $result | ConvertTo-Json -Depth 6
 } else {

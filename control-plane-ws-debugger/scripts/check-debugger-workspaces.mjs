@@ -148,6 +148,9 @@ try {
     {version:'1.2.3.4',state:'alpha',type:'msi',updateId:'532',publishedAt:'2026-11-18T08:15:00Z',msiName:'NearCast-1.2.3.4.msi',hasMsiSha256:true}
    ]}};
    if(request.action==='downloadTools')return {ok:true,data:{message:'Script tools downloaded',result:{success:true,version:request.version,updateId:request.updateId,zipPath:'C:\\Downloads\\NearCast-1.2.4.0.zip',sha256:'0'.repeat(64)}}};
+   if(request.action==='downloadNearCastTools')return {ok:true,data:{message:'NearCast Tools downloaded',result:{
+     success:true,source:'GitHub',version:request.version,zipPath:'C:\\Downloads\\NearCast-Tools-v1.2.4.0-windows-x64.zip',sha256:'1'.repeat(64)
+   }}};
    return {ok:true,data:{message:'Fixture completed.'}};
   }};
  });
@@ -168,6 +171,11 @@ try {
  await native.waitForFunction(()=>document.querySelector('[data-release-details]').textContent.includes('Verified this session'));
  const toolDownload=await native.evaluate(()=>window.toolRequests.find(request=>request.action==='downloadTools'));
  assert.deepEqual([toolDownload.version,toolDownload.channel,toolDownload.updateId],['1.2.4.0','beta','541']);
+ await native.getByRole('button',{name:'Download NearCast Tools',exact:true}).click();
+ await native.waitForFunction(()=>document.querySelector('[data-tools-status]').textContent.includes('NearCast Tools downloaded'));
+ const separateDownload=await native.evaluate(()=>window.toolRequests.find(request=>request.action==='downloadNearCastTools'));
+ assert.equal(separateDownload.version,'1.2.4.0');
+ assert.equal(separateDownload.directory,toolDownload.directory);
  await native.locator('[data-tool-input="version"]').fill('1.2.3.4');
  assert.ok(await native.getByRole('button',{name:'Install MSI',exact:true}).isDisabled(),'duplicate versions require an exact row selection');
  assert.match(await native.locator('[data-release-details]').innerText(),/Multiple releases/);

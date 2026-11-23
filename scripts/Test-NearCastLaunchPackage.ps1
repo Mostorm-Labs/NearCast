@@ -23,16 +23,17 @@ if($ToolsArchive) {
         if($native.packageVersion -ne $tools.packageVersion -or $native.sourceRevision -ne $tools.sourceRevision){throw 'Product and script-tools release identities differ'}
         foreach($entry in $native.files.PSObject.Properties){if($tools.files.($entry.Name) -ne $entry.Value){throw 'Product and script-tools runners differ'}}
         foreach ($name in @(
-            'NearHub Cast Debugger.exe','README.txt','Install-NearCast.bat','InstallRun-NearCast.bat',
+            'README.txt','Install-NearCast.bat','InstallRun-NearCast.bat',
             'Stop-NearCast.bat','Restart-NearCast.bat','Upload-NearCastLogs.bat',
-            'automation/Install-NearCast.ps1','automation/Install-LatestNearCast.ps1','automation/Upload-NearCastLogs.ps1',
-            'diagnostics/NearCastMdnsDiagnostics.exe','device-tools/axtpctl.exe','device-tools/NA20-NT10-Tail-Tool.exe'
+            'automation/Install-NearCast.ps1','automation/Install-NearCastMsi.ps1',
+            'automation/Install-LatestNearCast.ps1','automation/NearCast-InstallPrerequisites.psm1',
+            'automation/Upload-NearCastLogs.ps1'
         )) {
             if (!(Test-Path -LiteralPath (Join-Path $temp $name) -PathType Leaf)) {throw "Script-tools archive is missing $name"}
         }
-        $retired = @('NearCastToolsManager.exe','NearCastFeedbackUploader.exe','NearCast-GStreamer-Diagnostics.exe','NearCast ControlPlane WS Debugger.exe')
-        $duplicates = @(Get-ChildItem -LiteralPath $temp -File -Recurse | Where-Object { $_.Name -in $retired -or $_.Name -like 'Test-*.ps1' })
-        if ($duplicates.Count) {throw "Unexpected script-tools entry: $($duplicates[0].Name)"}
+        $unexpected = @(Get-ChildItem -LiteralPath $temp -File -Recurse -Force |
+            Where-Object { $_.Extension -in '.exe','.dll','.msi' -or $_.Name -like 'Test-*.ps1' })
+        if ($unexpected.Count) {throw "Unexpected script-tools entry: $($unexpected[0].Name)"}
     } finally {
         $absolute=[IO.Path]::GetFullPath($temp)
         if($absolute.StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($absolute).StartsWith('nearcast-launch-package-') -and (Test-Path -LiteralPath $absolute)){Remove-Item -LiteralPath $absolute -Recurse -Force}

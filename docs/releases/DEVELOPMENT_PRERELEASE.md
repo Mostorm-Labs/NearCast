@@ -61,6 +61,20 @@ verified MSI and script-tools pairs to Mosapi alpha. The version is
 Use matching development TX/NA20 firmware. These packages do not establish a
 published AXTP version. Read release notes for known issues before testing.
 
+## Windows release assets
+
+The version-matched NearCast script-tools archive and its SHA-256 sidecar keep
+the Launcher entry points and launch receipt at their established paths.
+Launcher uses these files during installation and replaces the script tree as
+a unit. The MSI and script-tools pairs are also the four Mosapi alpha assets.
+
+GitHub Releases also provides NearCast Tools as
+`NearCast-Tools-vX.Y.Z.Build-windows-x64.zip` with a SHA-256 sidecar. It contains
+the Debugger, `axtpctl.exe`, `axdptool.exe` with `axdp.dll`, the NA20/NT10
+pairing utility, and the mDNS diagnostic script. The existing signer verifies
+and signs the four tool EXEs in its private input archive. Publication splits
+the files into the two public archives and writes their checksums.
+
 ## Signer touch diagnostics
 
 Run the standalone Win32 touch probe and the two receiver touchback cases on

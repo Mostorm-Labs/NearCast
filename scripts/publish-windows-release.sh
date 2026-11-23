@@ -9,6 +9,7 @@ packages=(
   "NearCast-$RELEASE_TAG-windows-x64.zip"
   "NearCast-$RELEASE_TAG-windows-x64-symbols.zip"
   "NearCast-$RELEASE_TAG-script-tools.zip"
+  "NearCast-Tools-$RELEASE_TAG-windows-x64.zip"
   "NearCast-${RELEASE_TAG#v}-windows-x64.msi"
 )
 assets=()

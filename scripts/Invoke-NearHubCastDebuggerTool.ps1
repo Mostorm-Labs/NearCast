@@ -274,6 +274,16 @@ function Invoke-DebuggerTool {
             $parameters.Force = $script:Request.force -eq $true
             return Complete-Tool (Invoke-ToolScript 'Download-NearCastScriptTools.ps1' $parameters -Json) 'Script tools downloaded'
         }
+        'downloadNearCastTools' {
+            $version = ([string]$script:Request.version).Trim()
+            if ($version -notmatch '^v?\d{1,6}(?:\.\d{1,6}){3}$') { throw 'Choose an exact four-part version for NearCast Tools.' }
+            $parameters = @{
+                GitHubTools=$true; Version=$version; DownloadDir=$directory; Force=$script:Request.force -eq $true
+                JsonOnly=$true; NoProgress=$true; NoSystemProxy=$script:Request.useSystemProxy -eq $false
+            }
+            Write-ToolProgress 'Downloading and verifying NearCast Tools from GitHub'
+            return Complete-Tool (Invoke-ToolScript 'Download-NearCastScriptTools.ps1' $parameters -Json) 'NearCast Tools downloaded'
+        }
         { $_ -cin @('downloadMsi','install','installAndRun') } {
             $parameters = Get-OnlineToolOptions
             $parameters.Source = 'Mosapi'

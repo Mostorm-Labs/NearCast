@@ -1949,14 +1949,50 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         const auto linear=[](BYTE value){const auto c=value/255.;return c<=.04045?c/12.92:std::pow((c+.055)/1.055,2.4);};
         return .2126*linear(GetRValue(color))+.7152*linear(GetGValue(color))+.0722*linear(GetBValue(color));
     };
-    const auto iconPeak=[&](const ControlRect& button){
-        POINT origin{static_cast<LONG>(button.x+button.width*.3),static_cast<LONG>(button.y+button.height*.3)};ClientToScreen(parent,&origin);
-        check(GetAncestor(WindowFromPoint(origin),GA_ROOTOWNER)==parent,"contrast probe stays inside its synthetic fixture");
-        const int size=static_cast<int>(std::ceil(button.width*.4));const auto screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);
-        const auto bitmap=CreateCompatibleBitmap(screen,size,size);const auto old=SelectObject(dc,bitmap);
-        check(BitBlt(dc,0,0,size,size,screen,origin.x,origin.y,SRCCOPY|CAPTUREBLT),"copy only the owned icon ROI");
-        double peak=0;for(int y=0;y<size;++y)for(int x=0;x<size;++x)peak=std::max(peak,luminance(GetPixel(dc,x,y)));
-        SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);return peak;
+    const auto sampleToolbarContrast = [&] {
+        const int left = static_cast<int>(std::floor(row.toolbar.x));
+        const int top = static_cast<int>(std::floor(row.toolbar.y));
+        const int width = static_cast<int>(std::ceil(row.toolbar.x + row.toolbar.width)) - left;
+        const int height = static_cast<int>(std::ceil(row.toolbar.y + row.toolbar.height)) - top;
+        POINT origin{left, top};
+        check(ClientToScreen(parent, &origin) != FALSE, "locate the source toolbar for the contrast probe");
+        for (const LONG x : {origin.x, origin.x + width - 1})
+            for (const LONG y : {origin.y, origin.y + height - 1})
+                check(GetAncestor(WindowFromPoint({x, y}), GA_ROOTOWNER) == parent,
+                    "contrast probe stays inside its synthetic fixture");
+
+        // Read each glyph and its face together so a compositor update
+        // during the probe cannot mix different hover or reveal states.
+        const auto screen = GetDC(nullptr);
+        const auto dc = CreateCompatibleDC(screen);
+        const auto bitmap = CreateCompatibleBitmap(screen, width, height);
+        const auto old = SelectObject(dc, bitmap);
+        const bool captured = screen && dc && bitmap && old &&
+            BitBlt(dc, 0, 0, width, height, screen, origin.x, origin.y, SRCCOPY | CAPTUREBLT);
+        std::array<double, 4> ratios{};
+        if (captured) for (unsigned i = 0; i < ratios.size(); ++i) {
+            const auto button = SourceControlButtonRect(row, i);
+            const auto face = GetPixel(dc, static_cast<int>(button.x + button.width * .16) - left,
+                static_cast<int>(button.y + button.height * .5) - top);
+            if (face == CLR_INVALID) continue;
+            const int x0 = static_cast<int>(button.x + button.width * .3) - left;
+            const int y0 = static_cast<int>(button.y + button.height * .3) - top;
+            const int size = static_cast<int>(std::ceil(button.width * .4));
+            double peak = 0;
+            for (int y = y0; y < y0 + size; ++y) {
+                for (int x = x0; x < x0 + size; ++x) {
+                    const auto color = GetPixel(dc, x, y);
+                    if (color != CLR_INVALID) peak = std::max(peak, luminance(color));
+                }
+            }
+            ratios[i] = (peak + .05) / (luminance(face) + .05);
+        }
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        ReleaseDC(nullptr, screen);
+        check(captured, "capture the owned source toolbar for contrast comparison");
+        return ratios;
     };
     bool patternedSource=false,softwareDecoded=false;unsigned materialRevealPulse=0;
     const auto submitFrame=[&](COLORREF color){
@@ -2080,23 +2116,53 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
             }
             throw;
         }
-        std::vector<int> reds;
-        try {wait([&]{
-            if(d3d)paint(background);
-            reds.clear();for(unsigned i=0;i<4;++i){const auto button=SourceControlButtonRect(row,i);reds.push_back(GetRValue(pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5))));}
-            // Hand-derived matte midpoint: RGB(28,30,34) at 86%, then white 6%.
-            const int expected=GetRValue(background)==32?42:GetRValue(background)==224?67:71;
-            return std::all_of(reds.begin(),reds.end(),[&](int red){return std::abs(red-expected)<=4;});
-        },"all four source buttons keep matte faces over native video",2000);}
-        catch(...){std::cout<<"source material d3d="<<d3d<<" lifecycle="<<lifecycle<<" background="<<int(GetRValue(background))<<" reds=";for(auto red:reds)std::cout<<red<<',';std::cout<<std::endl;saveOwnedPreview(parent,L"source-controls-native-material-failure.png");throw;}
-    if(verifyContrast)for(unsigned i=0;i<4;++i){
-        const auto button=SourceControlButtonRect(row,i);double ratio=0;
-        try{wait([&]{paint(background);const auto plate=pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5));ratio=(iconPeak(button)+.05)/(luminance(plate)+.05);return ratio>=3.;},"every source glyph remains distinguishable over the native picture",2000);}
-        catch(...){std::cout<<"source contrast background="<<int(GetRValue(background))<<" button="<<i<<" ratio="<<ratio<<std::endl;saveOwnedPreview(parent,L"source-controls-contrast-failure.png");throw;}
-        std::cout<<"source contrast background="<<int(GetRValue(background))<<" button="<<i<<" ratio="<<ratio<<std::endl;
-        const auto corner=pixel(static_cast<int>(button.x+1),static_cast<int>(button.y+1));
-        check(std::abs(int(GetRValue(corner))-int(GetRValue(background)))<=3,"rounded source corners expose the picture without a clipped shadow rectangle");
-    }
+        if (d3d && !verifyPattern) {
+            std::array<double, 4> ratios{};
+            try {
+                wait([&] {
+                    paint(background);
+                    ratios = sampleToolbarContrast();
+                    return std::all_of(ratios.begin(), ratios.end(), [](double ratio) {
+                        return ratio >= 3.;
+                    });
+                }, "all four source glyphs have at least 3:1 contrast against their faces over native video", 2000);
+            } catch (...) {
+                std::cout << "source contrast encoded=" << encoded << " lifecycle=" << lifecycle
+                    << " background=" << int(GetRValue(background)) << " ratios=";
+                for (const auto ratio : ratios) std::cout << ratio << ',';
+                std::cout << std::endl;
+                saveOwnedPreview(parent, L"source-controls-contrast-failure.png");
+                throw;
+            }
+            if (verifyContrast) for (unsigned i = 0; i < ratios.size(); ++i) {
+                const auto button = SourceControlButtonRect(row, i);
+                const auto corner = pixel(static_cast<int>(button.x + 1), static_cast<int>(button.y + 1));
+                check(std::abs(int(GetRValue(corner)) - int(GetRValue(background))) <= 3,
+                    "rounded source corners expose the picture without a clipped shadow rectangle");
+            }
+        } else if (!d3d) {
+            std::array<int, 4> reds{};
+            try {
+                wait([&] {
+                    for (unsigned i = 0; i < reds.size(); ++i) {
+                        const auto button = SourceControlButtonRect(row, i);
+                        reds[i] = GetRValue(pixel(static_cast<int>(button.x + button.width * .16),
+                            static_cast<int>(button.y + button.height * .5)));
+                    }
+                    // The static GDI fixture owns the exact matte palette check.
+                    const int expected = GetRValue(background) == 32 ? 42 : 67;
+                    return std::all_of(reds.begin(), reds.end(), [expected](int red) {
+                        return std::abs(red - expected) <= 4;
+                    });
+                }, "all four source buttons match the matte palette over the static test picture", 2000);
+            } catch (...) {
+                std::cout << "source matte palette background=" << int(GetRValue(background)) << " reds=";
+                for (const auto red : reds) std::cout << red << ',';
+                std::cout << std::endl;
+                saveOwnedPreview(parent, L"source-controls-native-material-failure.png");
+                throw;
+            }
+        }
     if(lifecycle==6)Sleep(GetDoubleClickTime()+100);
     }
     }

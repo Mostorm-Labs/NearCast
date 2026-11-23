@@ -45,6 +45,13 @@ the generated manifest identity, generated artifact byte equality and protocol
 metadata. It does not restore or modify released bindings. Existing Windows native,
 ControlPlane, package integration and dependency checks remain mandatory.
 
+The D3D11 and H.264 source controls fixtures exercise dark and light video
+through hide/show, resize, maximize/restore and source rebinding. They require
+at least 3:1 contrast between each rendered icon and its button face. The
+static GDI fixture checks exact matte colors, and the patterned D3D11 fixture
+checks for horizontal bands at each button. This keeps the playback checks
+stable across valid hover states while retaining dedicated material coverage.
+
 The runtime ZIP and MSI contain `build-provenance.json`, including exact source,
 tooling, protocol identity and `development-prerelease` channel. The workflow
 signs the EXEs and MSI, checks the GitHub prerelease assets and uploads the

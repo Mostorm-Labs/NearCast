@@ -24,6 +24,7 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include "native_touch_injector.h"
@@ -1439,7 +1440,9 @@ struct MultiTouchDevice {
 
 struct NativeTouchProbeState {
     unsigned messages = 0;
+    bool sawDown = false;
     bool twoDown = false;
+    bool joinedContact = false;
     std::set<UINT32> upPointers;
 
     static LRESULT CALLBACK Process(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -1460,12 +1463,15 @@ struct NativeTouchProbeState {
                           << " flags=" << contacts[0].pointerInfo.pointerFlags << ',' << contacts[1].pointerInfo.pointerFlags
                           << " error=" << error << '\n';
             }
+            if (captured && message == WM_POINTERDOWN) state->sawDown = true;
             if (captured && count == contacts.size()) {
                 const auto allHave = [&](POINTER_FLAGS flag) {
                     return contacts[0].pointerInfo.pointerId != contacts[1].pointerInfo.pointerId
                         && (contacts[0].pointerInfo.pointerFlags & flag) && (contacts[1].pointerInfo.pointerFlags & flag);
                 };
                 state->twoDown |= allHave(POINTER_FLAG_DOWN);
+                state->joinedContact |= allHave(POINTER_FLAG_INCONTACT) &&
+                    ((contacts[0].pointerInfo.pointerFlags | contacts[1].pointerInfo.pointerFlags) & POINTER_FLAG_DOWN);
             }
             if (captured && message == WM_POINTERUP) {
                 state->upPointers.insert(pointer);
@@ -1476,7 +1482,11 @@ struct NativeTouchProbeState {
     }
 };
 
-void nativeTouchProbe() {
+void nativeTouchProbe(std::string_view variant) {
+    const bool staggered = variant == "staggered";
+    const bool systemClock = variant == "system-clock" || variant == "system-primary" || staggered;
+    const bool explicitPrimary = variant == "primary" || variant == "system-primary" || staggered;
+    check(variant == "baseline" || systemClock || explicitPrimary, "unknown native touch probe mode");
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     NativeTouchProbeState state;
     WNDCLASSW fixture{};
@@ -1514,13 +1524,28 @@ void nativeTouchProbe() {
 
     check(InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE) != FALSE, "initialize standalone probe touch injection");
     MultiTouchDevice device;
-    std::cout << "native probe dedicatedDevice=" << (device.handle != nullptr)
+    std::cout << "native probe variant=" << variant << " dedicatedDevice=" << (device.handle != nullptr)
               << " remoteSession=" << GetSystemMetrics(SM_REMOTESESSION)
               << " virtualOrigin=" << device.screenX << ',' << device.screenY << std::endl;
-    NativeTouchInjector injector([&](UINT32 count, const POINTER_TOUCH_INFO* frame) { return device.Submit(count, frame); });
-    injector.Send(contacts);
+    NativeTouchInjector injector([&](UINT32 count, const POINTER_TOUCH_INFO* frame) {
+        std::array<POINTER_TOUCH_INFO, 2> adjusted{};
+        std::copy_n(frame, count, adjusted.begin());
+        for (UINT32 i = 0; i < count; ++i) {
+            auto& point = adjusted[i].pointerInfo;
+            if (systemClock) point.PerformanceCount = 0;
+            if (explicitPrimary && point.pointerId == 1) point.pointerFlags |= POINTER_FLAG_PRIMARY;
+        }
+        return device.Submit(count, adjusted.data());
+    });
     try {
-        wait([&] { return state.twoDown; }, "standalone Win32 window receives both Down contacts in one frame", 3000);
+        if (staggered) {
+            injector.Send({contacts.front()});
+            wait([&] { return state.sawDown; }, "standalone Win32 window receives the first contact", 1500);
+            contacts.front().pointerInfo.pointerFlags = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        }
+        injector.Send(contacts);
+        wait([&] { return staggered ? state.joinedContact : state.twoDown; },
+            "standalone Win32 window receives the expected two-contact frame", 3000);
         for (auto& contact : contacts) contact.pointerInfo.pointerFlags = POINTER_FLAG_UP;
         injector.Send(contacts);
         wait([&] { return state.upPointers.size() == contacts.size(); }, "standalone Win32 window receives both Up contacts", 3000);
@@ -2337,7 +2362,7 @@ int main(int argc,char** argv){try{
     if(mode=="--source-h264-material-only"){nativeSourceControlsMaterial(true,true);return 0;}
     if(mode=="--source-contrast-only"){nativeSourceControlsMaterial(true,false,true);return 0;}
     if(mode=="--source-pattern-only"){nativeSourceControlsMaterial(true,false,false,true);return 0;}
-    if(mode=="--native-touch-probe"){nativeTouchProbe();return 0;}
+    if(mode=="--native-touch-probe"){nativeTouchProbe(argc>2?argv[2]:"baseline");return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--window-preferences-only"){windowPreferencesHost();return 0;}

@@ -103,7 +103,7 @@ jobs:
         run: |
           $opensslBin = (Resolve-Path third_party/prebuilt/airplay/vcpkg/installed/x64-windows/bin).Path
           $env:PATH = "$opensslBin;$env:PATH"
-          $cases = '^(PresentationNativeTouchProbeTest|PresentationTouchbackModeTest|PresentationSelfCaptureInputTest)$'
+          $cases = '^(PresentationNativeTouchProbe-[a-z-]+|PresentationTouchbackModeTest|PresentationSelfCaptureInputTest)$'
           ctest --test-dir build-touch-diagnostics -C Release -R $cases --no-tests=error --output-on-failure -V
           if ($LASTEXITCODE -ne 0) { throw 'Native input diagnostics recorded failures' }
       - name: Upload native input logs

@@ -95,9 +95,10 @@ Development builds use the Windows Server 2025 / Visual Studio 2026 runner to
 match the tested local compiler; VS 2022 rejects current embedded UI string
 literals with C2026. Formal builds retain their existing Windows 2022 runner.
 
-Set `self_hosted=true` to build, test, sign, and publish on the registered
-`nearcast-windows-signing` Windows host. The workflow runs the same checks
-and transfers artifacts between jobs when GitHub-hosted compute is unavailable.
+Set `self_hosted=true` when dispatching from the exact `codex-develop` tip.
+The `nearcast-windows-signing` host builds, tests, and signs in one job, then
+publishes the same local packages to GitHub Release and Mosapi alpha.
+GitHub-hosted builds hand off their packages to the signing host through Actions artifacts.
 The runner account needs x64 MSVC 14.50 or newer, a Windows SDK, CMake, Ninja,
 Git for Windows, GitHub CLI, PowerShell 7, Bonjour, and an interactive session for UI tests.
 The workflow installs Node. Put the x64 MSVC Rust toolchain and Cargo under

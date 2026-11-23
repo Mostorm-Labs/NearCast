@@ -12,7 +12,7 @@ CMake 先生成当前版本供测试／配置读取，应用目标通过 `nearca
 
 同一批构建的 EXE 版本、包文件名、版本声明、GitHub tag/release 和 Mosapi 版本一致，tag 为 `vX.Y.Z.Build`。发布流程先完成测试和打包，再将 tag 指向验证的 main 提交，发布 GitHub 正式 Release，上传 Mosapi alpha；Mosapi 的 beta/release 提升由人工处理。旧三段版本保留历史兼容。本规则修改本身不执行发布或创建远端计数分支。
 
-`Windows Release` 默认在 GitHub 托管 runner 编译和测试。启用 `self_hosted` 可在配置的 Windows 发布主机运行。ZIP 和校验文件暂存为保留一天的 Actions artifact。`windows-sign-release.yml` 使用 `nearcast-windows-signing` Runner group，签名和 MSI 工具来自 workflow 固定的 main 提交。它对主程序及工具 EXE 签名，再用已签名的程序生成并签名 MSI。签名必须匹配主机的 `cer.cer` 且具有有效时间戳。发布阶段拆分签名工具，独立发布 `NearCast-Tools-vX.Y.Z.Build-windows-x64.zip`，Launcher 继续使用原名的 script-tools ZIP。GitHub 发布核对四份 ZIP、MSI 及其五份 SHA-256 文件。Mosapi 继续使用 MSI 与 script-tools 的四个资产并核对下载字节。
+`Windows Release` 默认在 GitHub 托管 runner 编译和测试。托管构建的 ZIP 和校验文件通过保留一天的 Actions artifact 交给签名机。`windows-sign-release.yml` 使用 `nearcast-windows-signing` Runner group，签名和 MSI 工具来自 workflow 固定的 main 提交。它对主程序及工具 EXE 签名，再用已签名的程序生成并签名 MSI。签名必须匹配主机的 `cer.cer` 且具有有效时间戳。发布阶段拆分签名工具，独立发布 `NearCast-Tools-vX.Y.Z.Build-windows-x64.zip`，Launcher 继续使用原名的 script-tools ZIP。GitHub 发布核对四份 ZIP、MSI 及其五份 SHA-256 文件。Mosapi 继续使用 MSI 与 script-tools 的四个资产并核对下载字节。
 
 Runner group 需要允许 `Mostorm-Labs/NearCast` 使用 `Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@refs/heads/main`。签名 runner 使用 `self-hosted`、`Windows`、`X64` 标签，运行账号需能访问签名令牌和时间戳服务。签名工具默认从 runner 安装目录下的 `signingtool` 读取，也可以通过 Actions Variable `WINDOWS_SIGNING_TOOL_DIR` 指定路径。`MOSAPI_TOKEN` 沿用仓库的 Actions Secret。
 

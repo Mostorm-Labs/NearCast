@@ -100,17 +100,47 @@ function localReleasePublished(run, jobs, sourceCommit, toolingCommit) {
         .every(name => job.steps?.some(step => step.name === name && step.conclusion === 'success')));
 }
 
-export function signedReleasePublished(run, jobs, sourceCommit, toolingCommit) {
+function releaseWorkflowMatches(run, sourceCommit, toolingCommit) {
   return run.event === 'workflow_dispatch' &&
     run.path?.split('@')[0] === '.github/workflows/windows-release.yml' &&
-    run.head_sha === toolingCommit &&
-    run.display_title?.endsWith(` @ ${sourceCommit}`) &&
+    run.head_sha === toolingCommit && run.display_title?.endsWith(` @ ${sourceCommit}`);
+}
+
+function ownReleaseRun(run) {
+  return run.repository?.full_name === repository && run.head_repository?.full_name === repository;
+}
+
+function succeededSteps(job, names) {
+  return names.every(name => job.steps?.some(step => step.name === name && step.conclusion === 'success'));
+}
+
+export function signedBuildRunner(run, jobs, sourceCommit) {
+  if (!ownReleaseRun(run) || !releaseWorkflowMatches(run, sourceCommit, sourceCommit) ||
+      !['main', 'codex-develop'].includes(run.head_branch) ||
+      run.status !== 'completed' || run.conclusion !== 'failure') return undefined;
+  return jobs.find(job => job.name === 'Build and validate Windows x64' &&
+    job.runner_group_name === 'nearcast-windows-signing' && job.runner_id > 0 &&
+    succeededSteps(job, ['Test', 'Sign and verify local Windows packages',
+      'Separate the signed local tools from the Launcher scripts']) &&
+    job.steps.some(step => step.name === 'Publish local signed GitHub Release' && step.conclusion === 'failure'))?.runner_id;
+}
+
+export function recoveredReleasePublished(run, jobs, sourceCommit, toolingCommit, runnerId) {
+  return Number.isInteger(runnerId) && runnerId > 0 && ownReleaseRun(run) &&
+    releaseWorkflowMatches(run, sourceCommit, toolingCommit) &&
+    jobs.some(job => job.name === 'Publish a signed local build' &&
+      job.runner_id === runnerId && job.runner_group_name === 'nearcast-windows-signing' &&
+      succeededSteps(job, ['Verify signed files and build provenance', 'Publish recovered signed GitHub Release']));
+}
+
+export function signedReleasePublished(run, jobs, sourceCommit, toolingCommit) {
+  return releaseWorkflowMatches(run, sourceCommit, toolingCommit) &&
     (localReleasePublished(run, jobs, sourceCommit, toolingCommit) ||
       (jobs.some(job => job.name.endsWith(' / Sign Windows packages') && job.conclusion === 'success') &&
        jobs.some(job => job.name === 'Publish signed GitHub Release' && job.conclusion === 'success')));
 }
 
-async function githubJson(route) {
+export async function githubJson(route) {
   const retryDelays = [2000, 5000, 10000];
   for (let attempt = 0; ; attempt++) {
     try {
@@ -144,12 +174,13 @@ async function main() {
   const release = await githubJson(`releases/tags/${encodeURIComponent(tag ?? '')}`);
   const names = releaseAssets(tag, release);
   let ref = (await githubJson(`git/ref/tags/${tag}`)).object;
-  let releaseRunId, toolingCommit, publishedDigests;
+  let releaseRunId, signedBuildRunId, toolingCommit, publishedDigests;
   while (ref.type === 'tag') {
     const annotation = await githubJson(`git/tags/${ref.sha}`);
     if (!releaseRunId) {
       releaseRunId = annotation.message.match(/^Windows Release run: ([1-9]\d*)$/m)?.[1];
       toolingCommit = annotation.message.match(/^Tooling: ([a-f0-9]{40})$/m)?.[1];
+      signedBuildRunId = annotation.message.match(/^Signed build run: ([1-9]\d*)$/m)?.[1];
       if (releaseRunId) publishedDigests = tagAssetDigests(annotation.message, release.assets);
     }
     ref = annotation.object;
@@ -165,8 +196,20 @@ async function main() {
       githubJson(runPath),
       githubJson(runPath + '/jobs?filter=all&per_page=100')
     ]);
-    verified = Boolean(toolingCommit) && signedReleasePublished(run, jobs, ref.sha, toolingCommit) &&
-      (!useLocal || localReleasePublished(run, jobs, ref.sha, toolingCommit));
+    if (signedBuildRunId) {
+      if (!toolingCommit || !publishedDigests || signedBuildRunId === releaseRunId) {
+        throw Error('Publication from a prior signed build requires separate runs and immutable asset digests');
+      }
+      const buildPath = 'actions/runs/' + signedBuildRunId;
+      const [buildRun, {jobs:buildJobs}] = await Promise.all([
+        githubJson(buildPath),
+        githubJson(buildPath + '/jobs?filter=all&per_page=100')
+      ]);
+      verified = recoveredReleasePublished(run, jobs, ref.sha, toolingCommit, signedBuildRunner(buildRun, buildJobs, ref.sha));
+    } else {
+      verified = Boolean(toolingCommit) && signedReleasePublished(run, jobs, ref.sha, toolingCommit) &&
+        (!useLocal || localReleasePublished(run, jobs, ref.sha, toolingCommit));
+    }
   } else {
     const {workflow_runs:runs} = await githubJson('actions/workflows/windows-release.yml/runs?head_sha=' + ref.sha + '&per_page=100');
     verified = runs.some(run => run.head_sha === ref.sha && run.conclusion === 'success');

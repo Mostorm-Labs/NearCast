@@ -41,7 +41,7 @@ function Compress-StagedArchive([string]$Directory, [string]$Name) {
     $draft = Join-Path $scratch $Name
     [IO.Compression.ZipFile]::CreateFromDirectory($Directory, $draft, [IO.Compression.CompressionLevel]::Optimal, $false)
     $hash = (Get-FileHash -LiteralPath $draft -Algorithm SHA256).Hash
-    [IO.File]::WriteAllLines("$draft.sha256", [string[]]@("$hash  $Name"), [Text.Encoding]::ASCII)
+    [IO.File]::WriteAllText("$draft.sha256", "$hash  $Name`n", [Text.Encoding]::ASCII)
 }
 
 $null = New-Item -ItemType Directory -Path $scratch

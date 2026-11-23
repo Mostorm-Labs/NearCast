@@ -69,7 +69,11 @@ try {
         }
     }
     foreach ($zip in $legacyZip, $toolsZip) {
-        $checksum = (Get-Content -LiteralPath "$zip.sha256" -Raw).Trim()
+        $sidecar = [IO.File]::ReadAllText("$zip.sha256")
+        if ($sidecar.Contains([char]13) -or !$sidecar.EndsWith([string][char]10)) {
+            throw "Release checksum must use LF for Git Bash: $zip."
+        }
+        $checksum = $sidecar.TrimEnd([char]10)
         if ($checksum -ine "$((Get-FileHash -LiteralPath $zip).Hash)  $([IO.Path]::GetFileName($zip))") {
             throw "Release checksum differs for $zip."
         }

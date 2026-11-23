@@ -4,7 +4,7 @@ import {mkdtemp, writeFile, rm} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publicAssets, releaseAssets, verifyAssetHashes, signedReleasePublished} from './prepare-mosapi-release.mjs';
+import {publicAssets, releaseAssets, verifyAssetHashes, signedReleasePublished, signedBuildRunner, recoveredReleasePublished} from './prepare-mosapi-release.mjs';
 
 const tag = 'v1.0.12.160';
 const names = ['NearCast-1.0.12.160-windows-x64.msi', 'NearCast-v1.0.12.160-script-tools.zip'];
@@ -37,6 +37,35 @@ test('local release requires successful tests, signing and publication on the ap
   assert.equal(signedReleasePublished({...run, head_branch:'codex/unreviewed'}, [job], source, source), false);
 });
 
+test('publication from a signed local build requires both verified runs on the same runner', () => {
+  const source = 'a'.repeat(40), tooling = 'c'.repeat(40);
+  const metadata = {path:'.github/workflows/windows-release.yml', event:'workflow_dispatch',
+    display_title:'Windows v1.0.12.225 @ ' + source,
+    repository:{full_name:'Mostorm-Labs/NearCast'}, head_repository:{full_name:'Mostorm-Labs/NearCast'}};
+  const buildRun = {...metadata, id:10, head_sha:source, head_branch:'codex-develop',
+    status:'completed', conclusion:'failure'};
+  const runner = {runner_id:462, runner_group_name:'nearcast-windows-signing'};
+  const success = name => ({name, conclusion:'success'});
+  const buildJob = {...runner, name:'Build and validate Windows x64', steps:[
+    success('Test'), success('Sign and verify local Windows packages'),
+    success('Separate the signed local tools from the Launcher scripts'),
+    {name:'Publish local signed GitHub Release', conclusion:'failure'},
+  ]};
+  const publishRun = {...metadata, id:11, head_sha:tooling, head_branch:'codex/rx-release-local-publish'};
+  const publishJob = {...runner, name:'Publish a signed local build', steps:[
+    success('Verify signed files and build provenance'), success('Publish recovered signed GitHub Release'),
+  ]};
+
+  assert.equal(signedBuildRunner(buildRun, [buildJob], source), 462);
+  assert.equal(signedBuildRunner({...buildRun, head_branch:'codex/unreviewed'}, [buildJob], source), undefined);
+  assert.equal(signedBuildRunner({...buildRun, head_sha:tooling}, [buildJob], source), undefined);
+  assert.equal(signedBuildRunner(buildRun, [{...buildJob, steps:buildJob.steps.slice(0, 1)}], source), undefined);
+  assert.equal(recoveredReleasePublished(publishRun, [publishJob], source, tooling, 462), true);
+  assert.equal(recoveredReleasePublished(publishRun, [publishJob], source, tooling, undefined), false);
+  assert.equal(recoveredReleasePublished(publishRun, [{...publishJob, runner_id:463}], source, tooling, 462), false);
+  assert.equal(recoveredReleasePublished(publishRun, [{...publishJob, steps:publishJob.steps.slice(0, 1)}], source, tooling, 462), false);
+  assert.equal(recoveredReleasePublished({...publishRun, head_sha:source}, [publishJob], source, tooling, 462), false);
+});
 test('only exact published asset pairs are eligible', () => {
   assert.equal(releaseAssets(tag, release).length, 4);
   const gitHubTools = 'NearCast-Tools-' + tag + '-windows-x64.zip';

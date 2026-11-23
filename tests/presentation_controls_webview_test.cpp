@@ -491,8 +491,32 @@ void pageBehavior(){
     check(activeControl!=neutralControl,"confirmed control-on has a distinct material");
     activeRowFrame["rows"][0]["inputControl"]["tone"]="warning";view->PostWebMessageAsJson(wide(activeRowFrame.dump()).c_str());
     wait([&]{return script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundImage")!=activeControl;},"pending control is visually distinct from confirmed control-on");
+    auto masterOffFrame = activeRowFrame;
+    auto& masterOffRow = masterOffFrame["rows"][0];
+    masterOffFrame["touchback"]["masterEnabled"] = false;
+    masterOffRow["inputControl"]["masterEnabled"] = false;
+    masterOffRow["toolbar"]["y"] = 260 + 80.0 / 3;
+    masterOffRow["toolbar"]["height"] = 440.0 / 3;
+    view->PostWebMessageAsJson(wide(masterOffFrame.dump()).c_str());
+    wait([&]{return script(LR"js((() => {
+        const rail = document.querySelector('.toolbar');
+        const buttons = [...rail.children].filter(button => getComputedStyle(button).display !== 'none');
+        if (buttons.length !== 3 || !buttons[0].matches('.source-expand') ||
+            !buttons[1].matches('.source-audio') || !buttons[2].matches('.source-stop')) return false;
+        const [expand, audio, stop] = buttons.map(button => button.getBoundingClientRect());
+        const step = 160 / 3;
+        return Math.abs(audio.y - expand.y - step) < .05 &&
+            Math.abs(stop.y - audio.y - step) < .05 &&
+            Math.abs(stop.bottom - rail.getBoundingClientRect().bottom) < .05;
+    })())js")==true;},"master off removes the source input action and closes the gap",2000);
+    const auto inputCountBeforeHiddenClick = touchbackCommands.size();
+    script(L"document.querySelector('.source-input-toggle').click()");
+    check(touchbackCommands.size() == inputCountBeforeHiddenClick,
+        "a hidden source action cannot send a stale touchback request");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('.source-input-toggle').getAttribute('aria-pressed')")=="false";},"backend disable removes the control-on indication");
+    check(script(L"getComputedStyle(document.querySelector('.source-input-toggle')).display") == "grid",
+        "the source input action returns when the master is reenabled");
     script(L"(()=>{const b=document.querySelector('.toolbar .source-action');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
     check(commands.empty(),"touch reveal/press alone never sends audio or stop");
     script(L"document.querySelector('.toolbar .source-action').click()");
@@ -1215,7 +1239,7 @@ void compactControlsHost(){
                        {b,{1,left?0:main,180,rail,115.2},false,false},
                        {c,{2,left?0:main,311.2,rail,115.2},false,false}};
         host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
-        PresentationControls model;model.Update(frame,client.right,client.bottom,dpi,0);const auto rows=model.Rows(0);
+        PresentationControls model;model.Update(frame,client.right,client.bottom,dpi,0);auto rows=model.Rows(0);
         for(std::size_t i=1;i<rows.size();++i){const auto& area=rows[i].area;
             SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(static_cast<int>(area.x+area.width/2),static_cast<int>(area.y+area.height/2)));
         }
@@ -1225,7 +1249,10 @@ void compactControlsHost(){
                 const int x=static_cast<int>(std::floor(r.x)),y=static_cast<int>(std::floor(r.y)),right=static_cast<int>(std::ceil(r.x+r.width)),bottom=static_cast<int>(std::ceil(r.y+r.height));
                 // The transparent row includes independent buttons and their gaps.
                 const auto diameter=0;
-                HRGN expected=CreateRoundRectRgn(x,y,right,bottom,diameter,diameter),box=CreateRectRgn(x,y,right,bottom),part=CreateRectRgn(0,0,0,0);
+                const auto& area = rows[i].area;
+                HRGN expected=CreateRoundRectRgn(x,y,right,bottom,diameter,diameter),part=CreateRectRgn(0,0,0,0);
+                HRGN box = CreateRectRgn(static_cast<int>(std::floor(area.x)), static_cast<int>(std::floor(area.y)),
+                    static_cast<int>(std::ceil(area.x + area.width)), static_cast<int>(std::ceil(area.y + area.height)));
                 CombineRgn(part,actual,box,RGN_AND);equal=equal&&EqualRgn(expected,part);
                 DeleteObject(part);DeleteObject(box);DeleteObject(expected);
             }
@@ -1234,6 +1261,11 @@ void compactControlsHost(){
             equal=equal&&!PtInRegion(actual,gapX,gapY);DeleteObject(actual);return equal;
         };
         wait(matches,"compact left/right native clips match scaled WebView panels and leave the card gap inert");
+        host.SetTouchbackMasterEnabled(false);
+        frame.touchbackMasterEnabled = false;
+        model.Update(frame, client.right, client.bottom, dpi, 0);
+        rows = model.Rows(0);
+        wait(matches, "master off immediately shrinks the native clips to the three remaining actions");
         check(host.TakeCommands().empty(),"revealing compact controls and crossing their gap cannot issue a media action");
     }
     host.Stop();

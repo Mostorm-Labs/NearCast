@@ -474,9 +474,11 @@ struct PresentationControlsHost::Impl {
         }
         for(const auto& row:rows){
             const auto& r=row.toolbar;
-            const auto control=SourceControlButtonRect(row,1);
+            const auto control = latest.touchbackMasterEnabled ? SourceControlButtonRect(row, 1) : ControlRect{};
             const auto inputKey=targetJson(row.region.target).dump();const auto flash=inputFlashes.find(inputKey);
-            const bool controlVisible=row.visible||row.region.touchbackRequested||row.region.touchbackOptIn||(flash!=inputFlashes.end()&&now<flash->second.second);
+            const bool controlVisible = latest.touchbackMasterEnabled &&
+                (row.visible || row.region.touchbackRequested || row.region.touchbackOptIn ||
+                    (flash != inputFlashes.end() && now < flash->second.second));
             const auto tone=flash!=inputFlashes.end()&&now<flash->second.second?flash->second.first:row.region.touchbackState=="active"&&row.region.touchbackOptIn&&row.region.touchbackRequested?"success":row.region.touchbackState=="opening"&&row.region.touchbackRequested?"warning":"neutral";
             message["rows"].push_back({{"target",targetJson(row.region.target)},
                 {"expanded",PresentationSourceExpanded(latest,row.region.target.session,fullscreen.load())},

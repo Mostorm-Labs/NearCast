@@ -16,6 +16,7 @@
 #include <WebView2.h>
 #include <wrl.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -1423,13 +1424,21 @@ struct MultiTouchDevice {
         }
     }
     ~MultiTouchDevice(){if(handle)destroy(handle);}
-    BOOL Submit(UINT32 count,const POINTER_TOUCH_INFO* contacts) const {
-        if(!handle)return InjectTouchInput(count,contacts);
-        std::array<POINTER_TYPE_INFO,2> frame{};
-        check(count<=frame.size(),"two-contact device receives a bounded frame");
-        for(UINT32 i=0;i<count;++i){
-            frame[i].type=PT_TOUCH;
-            auto& point=frame[i].touchInfo;point=contacts[i];
+    BOOL Submit(UINT32 count, const POINTER_TOUCH_INFO* contacts, bool systemClock, bool markPrimary) const {
+        std::array<POINTER_TOUCH_INFO, 2> adjusted{};
+        check(count <= adjusted.size(), "two-contact device receives a bounded frame");
+        std::copy_n(contacts, count, adjusted.begin());
+        for (UINT32 i = 0; i < count; ++i) {
+            auto& point = adjusted[i].pointerInfo;
+            if (systemClock) point.PerformanceCount = 0;
+            if (markPrimary && point.pointerId == 1) point.pointerFlags |= POINTER_FLAG_PRIMARY;
+        }
+        if (!handle) return InjectTouchInput(count, adjusted.data());
+        std::array<POINTER_TYPE_INFO, 2> frame{};
+        for (UINT32 i = 0; i < count; ++i) {
+            frame[i].type = PT_TOUCH;
+            auto& point = frame[i].touchInfo;
+            point = adjusted[i];
             --point.pointerInfo.pointerId;
             point.pointerInfo.ptPixelLocation.x-=screenX;point.pointerInfo.ptPixelLocation.y-=screenY;
             OffsetRect(&point.rcContact,-screenX,-screenY);
@@ -1528,14 +1537,7 @@ void nativeTouchProbe(std::string_view variant) {
               << " remoteSession=" << GetSystemMetrics(SM_REMOTESESSION)
               << " virtualOrigin=" << device.screenX << ',' << device.screenY << std::endl;
     NativeTouchInjector injector([&](UINT32 count, const POINTER_TOUCH_INFO* frame) {
-        std::array<POINTER_TOUCH_INFO, 2> adjusted{};
-        std::copy_n(frame, count, adjusted.begin());
-        for (UINT32 i = 0; i < count; ++i) {
-            auto& point = adjusted[i].pointerInfo;
-            if (systemClock) point.PerformanceCount = 0;
-            if (explicitPrimary && point.pointerId == 1) point.pointerFlags |= POINTER_FLAG_PRIMARY;
-        }
-        return device.Submit(count, adjusted.data());
+        return device.Submit(count, frame, systemClock, explicitPrimary);
     });
     try {
         if (staggered) {
@@ -1699,10 +1701,16 @@ void touchbackModeHost(){
         "the new touch context is active in the foreground fixture");
     Sleep(20);samples.clear();
     {
-        // Exercise Windows' multi-contact dispatcher with one dedicated virtual
-        // device, independently of the single-contact injection context.
+        // Establish the primary contact before adding the second on the same
+        // device. The standalone probe showed that the signer drops a first
+        // frame containing two new contacts. PresentationTouchSamplingTest
+        // covers two Down transitions in one frame independently.
         MultiTouchDevice multiDevice;
-        NativeTouchInjector multiContact([&](UINT32 count,const POINTER_TOUCH_INFO* contacts){return multiDevice.Submit(count,contacts);});
+        constexpr bool systemClock = true;
+        constexpr bool markPrimary = true;
+        NativeTouchInjector multiContact([&](UINT32 count, const POINTER_TOUCH_INFO* contacts) {
+            return multiDevice.Submit(count, contacts, systemClock, markPrimary);
+        });
         NativeDragTrace multiTrace;
         multiTrace.parent=parent;
         nativeDragTrace=&multiTrace;
@@ -1720,11 +1728,33 @@ void touchbackModeHost(){
                          <<" class="<<(GetAncestor(hit,GA_ROOTOWNER)==parent?utf8(name):"foreign")<<'\n';
             }
         }
-        injectFrame(multiContact,{{1,down},{2,down}});
-        const auto twoDown=[](const auto& s){return s.contacts.size()==2&&s.contacts[0].phase==PresentationTouchPhase::Down&&s.contacts[1].phase==PresentationTouchPhase::Down;};
-        const auto hasUp=[](const auto& s){return std::any_of(s.contacts.begin(),s.contacts.end(),[](const auto& c){return c.phase==PresentationTouchPhase::Up;});};
-        try{
-            wait([&]{collect();return std::any_of(samples.begin(),samples.end(),twoDown);},"one Windows frame produces one complete two-finger Down sample");
+        const auto firstDown = [&](const auto& sample) {
+            return sample.target == target && sample.contacts.size() == 1
+                && sample.contacts.front().phase == PresentationTouchPhase::Down;
+        };
+        const auto hasUp = [](const auto& sample) {
+            return std::any_of(sample.contacts.begin(), sample.contacts.end(),
+                [](const auto& contact) { return contact.phase == PresentationTouchPhase::Up; });
+        };
+        try {
+            injectFrame(multiContact, {{1, down}});
+            wait([&] { collect(); return std::any_of(samples.begin(), samples.end(), firstDown); },
+                "the dedicated Windows device begins with one captured contact");
+            const auto firstId = std::find_if(samples.begin(), samples.end(), firstDown)->contacts.front().contactId;
+            samples.clear();
+            injectFrame(multiContact, {{1, move}, {2, down}});
+            const auto joined = [&](const auto& sample) {
+                if (!(sample.target == target) || sample.contacts.size() != 2) return false;
+                const auto& first = sample.contacts[0];
+                const auto& second = sample.contacts[1];
+                const auto match = [&](const auto& held, const auto& added) {
+                    return held.contactId == firstId && held.phase == PresentationTouchPhase::Move
+                        && added.contactId != firstId && added.phase == PresentationTouchPhase::Down;
+                };
+                return match(first, second) || match(second, first);
+            };
+            wait([&] { collect(); return std::any_of(samples.begin(), samples.end(), joined); },
+                "one Windows frame produces a complete sample with the held and arriving fingers");
         }catch(...){
             std::cerr<<"two-finger Touch foreground="<<(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent)
                 <<" enabled="<<host.TouchbackEnabled(target)<<" samples="<<samples.size()

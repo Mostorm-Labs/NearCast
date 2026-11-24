@@ -289,16 +289,25 @@ jobs:
           ./.release-tooling/scripts/Initialize-NearCastDevelopmentRelease.ps1 -ValidateOnly -Version $env:RELEASE_LOGICAL_VERSION -SourceBranch $env:DEVELOPMENT_SOURCE_BRANCH -SourceCommit $env:DEVELOPMENT_SOURCE_COMMIT -ToolingCommit $env:GITHUB_SHA
 
       - name: Checkout build submodules
+        env:
+          NEARCAST_NEW_WINDOWS_HOST: ${{ needs.choose_runner.outputs.new-host }}
         run: |
           $ErrorActionPreference = "Stop"
+          $uxPlayMirror = 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git'
+          $gitOptions = @('-c', 'core.longpaths=true')
+          $checkoutOptions = @('--init', '--recursive')
+          if ($env:NEARCAST_NEW_WINDOWS_HOST -eq 'true') {
+            $gitOptions += @('-c', $uxPlayMirror)
+            $checkoutOptions += @('--depth', '1')
+          }
           $previousErrorActionPreference = $ErrorActionPreference
           $ErrorActionPreference = "Continue"
-          git -c core.longpaths=true submodule update --init --recursive third_party/axent third_party/uxplay
+          git @gitOptions submodule update @checkoutOptions third_party/axent third_party/uxplay
           $exitCode = $LASTEXITCODE
           $ErrorActionPreference = $previousErrorActionPreference
           if ($exitCode -ne 0) {
-            Write-Warning "Default submodule checkout failed; retrying UxPlay through the GitHub CI mirror."
-            git -c core.longpaths=true -c 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git' submodule update --init --recursive --force third_party/axent third_party/uxplay
+            Write-Warning "Submodule checkout failed. Retrying through the GitHub CI mirror."
+            git -c core.longpaths=true -c $uxPlayMirror submodule update @checkoutOptions --force third_party/axent third_party/uxplay
             $exitCode = $LASTEXITCODE
           }
           if ($exitCode -ne 0) {

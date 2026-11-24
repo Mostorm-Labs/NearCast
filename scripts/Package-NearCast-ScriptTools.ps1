@@ -2,11 +2,7 @@
 param(
     [string]$OutputRoot = 'dist',
     [string]$ReleaseVersion = '',
-    [string]$PackageName = 'NearCast-script-tools',
-    [string]$ControlPlaneDebuggerExePath = '',
-    [string]$AxtpctlExePath = '',
-    [string]$PairingToolExePath = '',
-    [string]$MdnsDiagnosticsExePath = ''
+    [string]$PackageName = 'NearCast-script-tools'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +22,7 @@ if (Test-Path -LiteralPath $toolsRoot) {
         $existing.Parent.FullName -ine $output) { throw 'Refusing to replace a directory outside the selected output location.' }
     Remove-Item -LiteralPath $existing.FullName -Recurse -Force
 }
-foreach ($folder in @($toolsRoot,(Join-Path $toolsRoot 'automation'),(Join-Path $toolsRoot 'diagnostics'),(Join-Path $toolsRoot 'device-tools'))) {
+foreach ($folder in @($toolsRoot,(Join-Path $toolsRoot 'automation'))) {
     $null = [IO.Directory]::CreateDirectory($folder)
 }
 
@@ -54,26 +50,12 @@ foreach ($entry in @('Install-NearCast.bat','InstallRun-NearCast.bat','Upload-Ne
     [IO.File]::WriteAllText((Join-Path $toolsRoot $entry),$forwarder,[Text.Encoding]::ASCII)
 }
 
-if (!$ControlPlaneDebuggerExePath) {
-    $ControlPlaneDebuggerExePath = Join-Path $repo 'control-plane-ws-debugger/src-tauri/target/release/nearhub-cast-debugger.exe'
-}
-if (!$AxtpctlExePath) { $AxtpctlExePath = Join-Path $repo 'build/script-tools/Release/axtpctl.exe' }
-if (!$PairingToolExePath) { $PairingToolExePath = Join-Path $repo 'tools/windows/na20-nt10-tail-tool/outputs/NA20-NT10-Tail-Tool.exe' }
-if (!$MdnsDiagnosticsExePath) { $MdnsDiagnosticsExePath = Join-Path $repo 'tools/windows/NearCastMdnsDiagnostics.exe' }
-
-Copy-ToolFile $ControlPlaneDebuggerExePath 'NearHub Cast Debugger.exe'
-Copy-ToolFile $AxtpctlExePath 'device-tools/axtpctl.exe'
-Copy-ToolFile $PairingToolExePath 'device-tools/NA20-NT10-Tail-Tool.exe'
-Copy-ToolFile $MdnsDiagnosticsExePath 'diagnostics/NearCastMdnsDiagnostics.exe'
-
 $readme = @'
 NearHub Cast script tools
 
-Extract to a working directory outside the receiver installation. Open
-NearHub Cast Debugger.exe for receiver controls, Protocol Lab, Tools, and
-Diagnostics. Tools can query versions, verify downloaded MSI or script tools,
-and install, start or stop RX. Diagnostics can check GStreamer, save a
-diagnostic ZIP, and submit feedback to Mosapi. The debugger uses WebView2.
+Extract to a working directory outside the receiver installation. This bundle
+contains the launch, install, restart, stop and log upload scripts. The signed
+NearCast Tools archive on GitHub contains the Debugger and device utilities.
 
 Existing command-line entry points
 
@@ -89,8 +71,6 @@ For this receiver version, keep the matching Run-NearCast files and their
 receipt together. STARTUP_CONTRACT.md describes startup options and saved settings.
 
   automation\     Installer and feedback script dependencies.
-  diagnostics\    mDNS and AirPlay discovery utility. Export a report from its UI.
-  device-tools\   axtpctl.exe (use --help) and the NA20 to NT10 pairing utility.
 '@
 [IO.File]::WriteAllText((Join-Path $toolsRoot 'README.txt'),$readme,[Text.UTF8Encoding]::new($false))
 

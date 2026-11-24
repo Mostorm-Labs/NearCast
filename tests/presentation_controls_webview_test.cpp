@@ -16,6 +16,7 @@
 #include <WebView2.h>
 #include <wrl.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +25,7 @@
 #include <mutex>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include "native_touch_injector.h"
@@ -489,8 +491,32 @@ void pageBehavior(){
     check(activeControl!=neutralControl,"confirmed control-on has a distinct material");
     activeRowFrame["rows"][0]["inputControl"]["tone"]="warning";view->PostWebMessageAsJson(wide(activeRowFrame.dump()).c_str());
     wait([&]{return script(L"getComputedStyle(document.querySelector('.source-input-toggle')).backgroundImage")!=activeControl;},"pending control is visually distinct from confirmed control-on");
+    auto masterOffFrame = activeRowFrame;
+    auto& masterOffRow = masterOffFrame["rows"][0];
+    masterOffFrame["touchback"]["masterEnabled"] = false;
+    masterOffRow["inputControl"]["masterEnabled"] = false;
+    masterOffRow["toolbar"]["y"] = 260 + 80.0 / 3;
+    masterOffRow["toolbar"]["height"] = 440.0 / 3;
+    view->PostWebMessageAsJson(wide(masterOffFrame.dump()).c_str());
+    wait([&]{return script(LR"js((() => {
+        const rail = document.querySelector('.toolbar');
+        const buttons = [...rail.children].filter(button => getComputedStyle(button).display !== 'none');
+        if (buttons.length !== 3 || !buttons[0].matches('.source-expand') ||
+            !buttons[1].matches('.source-audio') || !buttons[2].matches('.source-stop')) return false;
+        const [expand, audio, stop] = buttons.map(button => button.getBoundingClientRect());
+        const step = 160 / 3;
+        return Math.abs(audio.y - expand.y - step) < .05 &&
+            Math.abs(stop.y - audio.y - step) < .05 &&
+            Math.abs(stop.bottom - rail.getBoundingClientRect().bottom) < .05;
+    })())js")==true;},"master off removes the source input action and closes the gap",2000);
+    const auto inputCountBeforeHiddenClick = touchbackCommands.size();
+    script(L"document.querySelector('.source-input-toggle').click()");
+    check(touchbackCommands.size() == inputCountBeforeHiddenClick,
+        "a hidden source action cannot send a stale touchback request");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('.source-input-toggle').getAttribute('aria-pressed')")=="false";},"backend disable removes the control-on indication");
+    check(script(L"getComputedStyle(document.querySelector('.source-input-toggle')).display") == "grid",
+        "the source input action returns when the master is reenabled");
     script(L"(()=>{const b=document.querySelector('.toolbar .source-action');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
     check(commands.empty(),"touch reveal/press alone never sends audio or stop");
     script(L"document.querySelector('.toolbar .source-action').click()");
@@ -1213,7 +1239,7 @@ void compactControlsHost(){
                        {b,{1,left?0:main,180,rail,115.2},false,false},
                        {c,{2,left?0:main,311.2,rail,115.2},false,false}};
         host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
-        PresentationControls model;model.Update(frame,client.right,client.bottom,dpi,0);const auto rows=model.Rows(0);
+        PresentationControls model;model.Update(frame,client.right,client.bottom,dpi,0);auto rows=model.Rows(0);
         for(std::size_t i=1;i<rows.size();++i){const auto& area=rows[i].area;
             SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(static_cast<int>(area.x+area.width/2),static_cast<int>(area.y+area.height/2)));
         }
@@ -1223,7 +1249,10 @@ void compactControlsHost(){
                 const int x=static_cast<int>(std::floor(r.x)),y=static_cast<int>(std::floor(r.y)),right=static_cast<int>(std::ceil(r.x+r.width)),bottom=static_cast<int>(std::ceil(r.y+r.height));
                 // The transparent row includes independent buttons and their gaps.
                 const auto diameter=0;
-                HRGN expected=CreateRoundRectRgn(x,y,right,bottom,diameter,diameter),box=CreateRectRgn(x,y,right,bottom),part=CreateRectRgn(0,0,0,0);
+                const auto& area = rows[i].area;
+                HRGN expected=CreateRoundRectRgn(x,y,right,bottom,diameter,diameter),part=CreateRectRgn(0,0,0,0);
+                HRGN box = CreateRectRgn(static_cast<int>(std::floor(area.x)), static_cast<int>(std::floor(area.y)),
+                    static_cast<int>(std::ceil(area.x + area.width)), static_cast<int>(std::ceil(area.y + area.height)));
                 CombineRgn(part,actual,box,RGN_AND);equal=equal&&EqualRgn(expected,part);
                 DeleteObject(part);DeleteObject(box);DeleteObject(expected);
             }
@@ -1232,6 +1261,11 @@ void compactControlsHost(){
             equal=equal&&!PtInRegion(actual,gapX,gapY);DeleteObject(actual);return equal;
         };
         wait(matches,"compact left/right native clips match scaled WebView panels and leave the card gap inert");
+        host.SetTouchbackMasterEnabled(false);
+        frame.touchbackMasterEnabled = false;
+        model.Update(frame, client.right, client.bottom, dpi, 0);
+        rows = model.Rows(0);
+        wait(matches, "master off immediately shrinks the native clips to the three remaining actions");
         check(host.TakeCommands().empty(),"revealing compact controls and crossing their gap cannot issue a media action");
     }
     host.Stop();
@@ -1406,6 +1440,156 @@ static void webcastCodeDisplayHost(){
     wait([&]{return !IsWindowVisible(popup);},"retiring code immediately clears the prompt");
     host.BeginShutdown();check(!host.ShowWebCastCode(),"shutdown prevents a late display request");host.Stop();
 }
+struct MultiTouchDevice {
+    HSYNTHETICPOINTERDEVICE handle=nullptr;
+    decltype(&InjectSyntheticPointerInput) inject=nullptr;
+    decltype(&DestroySyntheticPointerDevice) destroy=nullptr;
+    const LONG screenX=GetSystemMetrics(SM_XVIRTUALSCREEN),screenY=GetSystemMetrics(SM_YVIRTUALSCREEN);
+    MultiTouchDevice(){
+        const auto library=GetModuleHandleW(L"user32.dll");
+        const auto create=reinterpret_cast<decltype(&CreateSyntheticPointerDevice)>(GetProcAddress(library,"CreateSyntheticPointerDevice"));
+        inject=reinterpret_cast<decltype(inject)>(GetProcAddress(library,"InjectSyntheticPointerInput"));
+        destroy=reinterpret_cast<decltype(destroy)>(GetProcAddress(library,"DestroySyntheticPointerDevice"));
+        if(create&&inject&&destroy){
+            handle=create(PT_TOUCH,2,POINTER_FEEDBACK_NONE);
+            check(handle!=nullptr,"create the dedicated Windows fixture touch device");
+        }
+    }
+    ~MultiTouchDevice(){if(handle)destroy(handle);}
+    BOOL Submit(UINT32 count, const POINTER_TOUCH_INFO* contacts, bool systemClock, bool markPrimary) const {
+        std::array<POINTER_TOUCH_INFO, 2> adjusted{};
+        check(count <= adjusted.size(), "two-contact device receives a bounded frame");
+        std::copy_n(contacts, count, adjusted.begin());
+        for (UINT32 i = 0; i < count; ++i) {
+            auto& point = adjusted[i].pointerInfo;
+            if (systemClock) point.PerformanceCount = 0;
+            if (markPrimary && point.pointerId == 1) point.pointerFlags |= POINTER_FLAG_PRIMARY;
+        }
+        if (!handle) return InjectTouchInput(count, adjusted.data());
+        std::array<POINTER_TYPE_INFO, 2> frame{};
+        for (UINT32 i = 0; i < count; ++i) {
+            frame[i].type = PT_TOUCH;
+            auto& point = frame[i].touchInfo;
+            point = adjusted[i];
+            --point.pointerInfo.pointerId;
+            point.pointerInfo.ptPixelLocation.x-=screenX;point.pointerInfo.ptPixelLocation.y-=screenY;
+            OffsetRect(&point.rcContact,-screenX,-screenY);
+        }
+        return inject(handle,frame.data(),count);
+    }
+};
+
+struct NativeTouchProbeState {
+    unsigned messages = 0;
+    bool sawDown = false;
+    bool twoDown = false;
+    bool joinedContact = false;
+    std::set<UINT32> upPointers;
+
+    static LRESULT CALLBACK Process(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+        if (message == WM_NCCREATE) {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        }
+        auto* state = reinterpret_cast<NativeTouchProbeState*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (state && (message == WM_POINTERDOWN || message == WM_POINTERUPDATE || message == WM_POINTERUP)) {
+            const auto pointer = GET_POINTERID_WPARAM(wParam);
+            std::array<POINTER_TOUCH_INFO, 2> contacts{};
+            UINT32 count = static_cast<UINT32>(contacts.size());
+            const bool captured = GetPointerFrameTouchInfo(pointer, &count, contacts.data()) != FALSE;
+            const auto error = captured ? ERROR_SUCCESS : GetLastError();
+            if (++state->messages <= 16 || message == WM_POINTERUP) {
+                std::cout << "native probe message=" << message << " pointer=" << pointer
+                          << " contacts=" << count << " frame=" << contacts[0].pointerInfo.frameId
+                          << " flags=" << contacts[0].pointerInfo.pointerFlags << ',' << contacts[1].pointerInfo.pointerFlags
+                          << " error=" << error << '\n';
+            }
+            if (captured && message == WM_POINTERDOWN) state->sawDown = true;
+            if (captured && count == contacts.size()) {
+                const auto allHave = [&](POINTER_FLAGS flag) {
+                    return contacts[0].pointerInfo.pointerId != contacts[1].pointerInfo.pointerId
+                        && (contacts[0].pointerInfo.pointerFlags & flag) && (contacts[1].pointerInfo.pointerFlags & flag);
+                };
+                state->twoDown |= allHave(POINTER_FLAG_DOWN);
+                state->joinedContact |= allHave(POINTER_FLAG_INCONTACT) &&
+                    ((contacts[0].pointerInfo.pointerFlags | contacts[1].pointerInfo.pointerFlags) & POINTER_FLAG_DOWN);
+            }
+            if (captured && message == WM_POINTERUP) {
+                state->upPointers.insert(pointer);
+            }
+            return 0;
+        }
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+};
+
+void nativeTouchProbe(std::string_view variant) {
+    const bool staggered = variant == "staggered";
+    const bool systemClock = variant == "system-clock" || variant == "system-primary" || staggered;
+    const bool explicitPrimary = variant == "primary" || variant == "system-primary" || staggered;
+    check(variant == "baseline" || systemClock || explicitPrimary, "unknown native touch probe mode");
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    NativeTouchProbeState state;
+    WNDCLASSW fixture{};
+    fixture.lpfnWndProc = NativeTouchProbeState::Process;
+    fixture.hInstance = GetModuleHandleW(nullptr);
+    fixture.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    fixture.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
+    fixture.lpszClassName = L"NearCastNativeTouchProbe";
+    check(RegisterClassW(&fixture) != 0, "register standalone native touch fixture");
+    struct ProbeWindow {
+        HWND handle;
+        ~ProbeWindow() { if (handle) DestroyWindow(handle); }
+    } window{CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, fixture.lpszClassName, L"NearCast native touch test",
+        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 480, 320, nullptr, nullptr, fixture.hInstance, &state)};
+    check(window.handle != nullptr, "create standalone native touch fixture");
+    ShowWindow(window.handle, SW_SHOWNORMAL);
+    activateOwnedFixture(window.handle, true);
+
+    RECT bounds{};
+    check(GetClientRect(window.handle, &bounds) != FALSE, "read standalone fixture bounds");
+    std::vector<POINTER_TOUCH_INFO> contacts(2);
+    for (UINT32 i = 0; i < contacts.size(); ++i) {
+        POINT position{bounds.right / 3 * static_cast<LONG>(i + 1), bounds.bottom / 2};
+        check(ClientToScreen(window.handle, &position) && WindowFromPoint(position) == window.handle,
+            "both standalone probe contacts hit the same owned window");
+        auto& contact = contacts[i];
+        contact.pointerInfo.pointerType = PT_TOUCH;
+        contact.pointerInfo.pointerId = i + 1;
+        contact.pointerInfo.pointerFlags = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        contact.pointerInfo.ptPixelLocation = position;
+        contact.touchMask = TOUCH_MASK_CONTACTAREA;
+        contact.rcContact = {position.x - 2, position.y - 2, position.x + 2, position.y + 2};
+        std::cout << "native probe point " << i << " screen=" << position.x << ',' << position.y << '\n';
+    }
+
+    check(InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE) != FALSE, "initialize standalone probe touch injection");
+    MultiTouchDevice device;
+    std::cout << "native probe variant=" << variant << " dedicatedDevice=" << (device.handle != nullptr)
+              << " remoteSession=" << GetSystemMetrics(SM_REMOTESESSION)
+              << " virtualOrigin=" << device.screenX << ',' << device.screenY << std::endl;
+    NativeTouchInjector injector([&](UINT32 count, const POINTER_TOUCH_INFO* frame) {
+        return device.Submit(count, frame, systemClock, explicitPrimary);
+    });
+    try {
+        if (staggered) {
+            injector.Send({contacts.front()});
+            wait([&] { return state.sawDown; }, "standalone Win32 window receives the first contact", 1500);
+            contacts.front().pointerInfo.pointerFlags = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        }
+        injector.Send(contacts);
+        wait([&] { return staggered ? state.joinedContact : state.twoDown; },
+            "standalone Win32 window receives the expected two-contact frame", 3000);
+        for (auto& contact : contacts) contact.pointerInfo.pointerFlags = POINTER_FLAG_UP;
+        injector.Send(contacts);
+        wait([&] { return state.upPointers.size() == contacts.size(); }, "standalone Win32 window receives both Up contacts", 3000);
+    } catch (...) {
+        std::cerr << "standalone Win32 probe received " << state.messages << " pointer messages\n";
+        throw;
+    }
+    std::cout << "Standalone Win32 multi-touch frame delivered\n";
+}
+
 void touchbackModeHost(){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     PresentationControlsHost host;check(host.Start(false),"touchback native fixture starts");
@@ -1549,39 +1733,16 @@ void touchbackModeHost(){
         "the new touch context is active in the foreground fixture");
     Sleep(20);samples.clear();
     {
-        // Exercise Windows' multi-contact dispatcher with one dedicated virtual
-        // device, independently of the single-contact injection context.
-        struct MultiTouchDevice {
-            HSYNTHETICPOINTERDEVICE handle=nullptr;
-            decltype(&InjectSyntheticPointerInput) inject=nullptr;
-            decltype(&DestroySyntheticPointerDevice) destroy=nullptr;
-            const LONG screenX=GetSystemMetrics(SM_XVIRTUALSCREEN),screenY=GetSystemMetrics(SM_YVIRTUALSCREEN);
-            MultiTouchDevice(){
-                const auto library=GetModuleHandleW(L"user32.dll");
-                const auto create=reinterpret_cast<decltype(&CreateSyntheticPointerDevice)>(GetProcAddress(library,"CreateSyntheticPointerDevice"));
-                inject=reinterpret_cast<decltype(inject)>(GetProcAddress(library,"InjectSyntheticPointerInput"));
-                destroy=reinterpret_cast<decltype(destroy)>(GetProcAddress(library,"DestroySyntheticPointerDevice"));
-                if(create&&inject&&destroy){
-                    handle=create(PT_TOUCH,2,POINTER_FEEDBACK_NONE);
-                    check(handle!=nullptr,"create the dedicated Windows fixture touch device");
-                }
-            }
-            ~MultiTouchDevice(){if(handle)destroy(handle);}
-            BOOL Submit(UINT32 count,const POINTER_TOUCH_INFO* contacts) const {
-                if(!handle)return InjectTouchInput(count,contacts);
-                std::array<POINTER_TYPE_INFO,2> frame{};
-                check(count<=frame.size(),"two-contact device receives a bounded frame");
-                for(UINT32 i=0;i<count;++i){
-                    frame[i].type=PT_TOUCH;
-                    auto& point=frame[i].touchInfo;point=contacts[i];
-                    --point.pointerInfo.pointerId;
-                    point.pointerInfo.ptPixelLocation.x-=screenX;point.pointerInfo.ptPixelLocation.y-=screenY;
-                    OffsetRect(&point.rcContact,-screenX,-screenY);
-                }
-                return inject(handle,frame.data(),count);
-            }
-        } multiDevice;
-        NativeTouchInjector multiContact([&](UINT32 count,const POINTER_TOUCH_INFO* contacts){return multiDevice.Submit(count,contacts);});
+        // Establish the primary contact before adding the second on the same
+        // device. The standalone probe showed that the signer drops a first
+        // frame containing two new contacts. PresentationTouchSamplingTest
+        // covers two Down transitions in one frame independently.
+        MultiTouchDevice multiDevice;
+        constexpr bool systemClock = true;
+        constexpr bool markPrimary = true;
+        NativeTouchInjector multiContact([&](UINT32 count, const POINTER_TOUCH_INFO* contacts) {
+            return multiDevice.Submit(count, contacts, systemClock, markPrimary);
+        });
         NativeDragTrace multiTrace;
         multiTrace.parent=parent;
         nativeDragTrace=&multiTrace;
@@ -1589,11 +1750,43 @@ void touchbackModeHost(){
         check(multiTrace.hook!=nullptr,"observe where Windows routes the multi-contact test frame");
         const auto down=POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
         const auto move=POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT;
-        injectFrame(multiContact,{{1,down},{2,down}});
-        const auto twoDown=[](const auto& s){return s.contacts.size()==2&&s.contacts[0].phase==PresentationTouchPhase::Down&&s.contacts[1].phase==PresentationTouchPhase::Down;};
-        const auto hasUp=[](const auto& s){return std::any_of(s.contacts.begin(),s.contacts.end(),[](const auto& c){return c.phase==PresentationTouchPhase::Up;});};
-        try{
-            wait([&]{collect();return std::any_of(samples.begin(),samples.end(),twoDown);},"one Windows frame produces one complete two-finger Down sample");
+        if(GetEnvironmentVariableW(L"NEARCAST_TRACE_NATIVE_INPUT",nullptr,0)>0){
+            for(LONG offset:{0L,60L}){
+                POINT point{400+offset,300};ClientToScreen(parent,&point);
+                const auto hit=WindowFromPoint(point);
+                wchar_t name[96]{};GetClassNameW(hit,name,96);
+                std::cout<<"RX native contact screen="<<point.x<<','<<point.y<<" ownedGesture="<<(hit==source)
+                         <<" sameThread="<<(GetWindowThreadProcessId(hit,nullptr)==GetWindowThreadProcessId(parent,nullptr))
+                         <<" class="<<(GetAncestor(hit,GA_ROOTOWNER)==parent?utf8(name):"foreign")<<'\n';
+            }
+        }
+        const auto firstDown = [&](const auto& sample) {
+            return sample.target == target && sample.contacts.size() == 1
+                && sample.contacts.front().phase == PresentationTouchPhase::Down;
+        };
+        const auto hasUp = [](const auto& sample) {
+            return std::any_of(sample.contacts.begin(), sample.contacts.end(),
+                [](const auto& contact) { return contact.phase == PresentationTouchPhase::Up; });
+        };
+        try {
+            injectFrame(multiContact, {{1, down}});
+            wait([&] { collect(); return std::any_of(samples.begin(), samples.end(), firstDown); },
+                "the dedicated Windows device begins with one captured contact");
+            const auto firstId = std::find_if(samples.begin(), samples.end(), firstDown)->contacts.front().contactId;
+            samples.clear();
+            injectFrame(multiContact, {{1, move}, {2, down}});
+            const auto joined = [&](const auto& sample) {
+                if (!(sample.target == target) || sample.contacts.size() != 2) return false;
+                const auto& first = sample.contacts[0];
+                const auto& second = sample.contacts[1];
+                const auto match = [&](const auto& held, const auto& added) {
+                    return held.contactId == firstId && held.phase == PresentationTouchPhase::Move
+                        && added.contactId != firstId && added.phase == PresentationTouchPhase::Down;
+                };
+                return match(first, second) || match(second, first);
+            };
+            wait([&] { collect(); return std::any_of(samples.begin(), samples.end(), joined); },
+                "one Windows frame produces a complete sample with the held and arriving fingers");
         }catch(...){
             std::cerr<<"two-finger Touch foreground="<<(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent)
                 <<" enabled="<<host.TouchbackEnabled(target)<<" samples="<<samples.size()
@@ -1751,6 +1944,11 @@ void nativeChromeMaterial(){
 }
 void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyContrast=false,bool verifyPattern=false){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    struct RestoreCursor {
+        POINT saved{};
+        RestoreCursor(){check(GetCursorPos(&saved),"save the material fixture cursor");}
+        ~RestoreCursor(){SetCursorPos(saved.x,saved.y);}
+    } cursor;
     PresentationControlsHost host;check(host.Start(false),host.Error().c_str());
     using namespace nearcast::media::gstreamer;using namespace nearcast::media::gstreamer::presentation;
     PresentationClockDomainWinGst clock;VideoPresentationPipeline pipeline;std::optional<PresentationBranchHandle> branch;
@@ -1766,6 +1964,14 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     RECT client{};GetClientRect(video,&client);const auto dpi=GetDpiForWindow(parent);
     PresentationControls projection;projection.Update(frame,client.right,client.bottom,dpi,0);auto row=projection.Rows(0).at(0);
+    const auto parkCursor = [&] {
+        POINT neutral{client.right / 2, client.bottom / 2};
+        check(ClientToScreen(parent, &neutral) != FALSE, "locate the center of the owned material fixture");
+        wait([&] { return GetAncestor(WindowFromPoint(neutral), GA_ROOTOWNER) == parent; },
+            "the cursor parking point belongs to the material fixture", 2000);
+        check(SetCursorPos(neutral.x, neutral.y) != FALSE, "move the cursor away from all source controls");
+    };
+    parkCursor();
     const auto pixel=[&](int x,int y){
         POINT point{x,y};ClientToScreen(parent,&point);
         check(GetAncestor(WindowFromPoint(point),GA_ROOTOWNER)==parent,"material pixel belongs to the owned source fixture");
@@ -1775,14 +1981,50 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         const auto linear=[](BYTE value){const auto c=value/255.;return c<=.04045?c/12.92:std::pow((c+.055)/1.055,2.4);};
         return .2126*linear(GetRValue(color))+.7152*linear(GetGValue(color))+.0722*linear(GetBValue(color));
     };
-    const auto iconPeak=[&](const ControlRect& button){
-        POINT origin{static_cast<LONG>(button.x+button.width*.3),static_cast<LONG>(button.y+button.height*.3)};ClientToScreen(parent,&origin);
-        check(GetAncestor(WindowFromPoint(origin),GA_ROOTOWNER)==parent,"contrast probe stays inside its synthetic fixture");
-        const int size=static_cast<int>(std::ceil(button.width*.4));const auto screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);
-        const auto bitmap=CreateCompatibleBitmap(screen,size,size);const auto old=SelectObject(dc,bitmap);
-        check(BitBlt(dc,0,0,size,size,screen,origin.x,origin.y,SRCCOPY|CAPTUREBLT),"copy only the owned icon ROI");
-        double peak=0;for(int y=0;y<size;++y)for(int x=0;x<size;++x)peak=std::max(peak,luminance(GetPixel(dc,x,y)));
-        SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(nullptr,screen);return peak;
+    const auto sampleToolbarContrast = [&] {
+        const int left = static_cast<int>(std::floor(row.toolbar.x));
+        const int top = static_cast<int>(std::floor(row.toolbar.y));
+        const int width = static_cast<int>(std::ceil(row.toolbar.x + row.toolbar.width)) - left;
+        const int height = static_cast<int>(std::ceil(row.toolbar.y + row.toolbar.height)) - top;
+        POINT origin{left, top};
+        check(ClientToScreen(parent, &origin) != FALSE, "locate the source toolbar for the contrast probe");
+        for (const LONG x : {origin.x, origin.x + width - 1})
+            for (const LONG y : {origin.y, origin.y + height - 1})
+                check(GetAncestor(WindowFromPoint({x, y}), GA_ROOTOWNER) == parent,
+                    "contrast probe stays inside its synthetic fixture");
+
+        // Read each glyph and its face together so a compositor update
+        // during the probe cannot mix different hover or reveal states.
+        const auto screen = GetDC(nullptr);
+        const auto dc = CreateCompatibleDC(screen);
+        const auto bitmap = CreateCompatibleBitmap(screen, width, height);
+        const auto old = SelectObject(dc, bitmap);
+        const bool captured = screen && dc && bitmap && old &&
+            BitBlt(dc, 0, 0, width, height, screen, origin.x, origin.y, SRCCOPY | CAPTUREBLT);
+        std::array<double, 4> ratios{};
+        if (captured) for (unsigned i = 0; i < ratios.size(); ++i) {
+            const auto button = SourceControlButtonRect(row, i);
+            const auto face = GetPixel(dc, static_cast<int>(button.x + button.width * .16) - left,
+                static_cast<int>(button.y + button.height * .5) - top);
+            if (face == CLR_INVALID) continue;
+            const int x0 = static_cast<int>(button.x + button.width * .3) - left;
+            const int y0 = static_cast<int>(button.y + button.height * .3) - top;
+            const int size = static_cast<int>(std::ceil(button.width * .4));
+            double peak = 0;
+            for (int y = y0; y < y0 + size; ++y) {
+                for (int x = x0; x < x0 + size; ++x) {
+                    const auto color = GetPixel(dc, x, y);
+                    if (color != CLR_INVALID) peak = std::max(peak, luminance(color));
+                }
+            }
+            ratios[i] = (peak + .05) / (luminance(face) + .05);
+        }
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        ReleaseDC(nullptr, screen);
+        check(captured, "capture the owned source toolbar for contrast comparison");
+        return ratios;
     };
     bool patternedSource=false,softwareDecoded=false;unsigned materialRevealPulse=0;
     const auto submitFrame=[&](COLORREF color){
@@ -1878,6 +2120,9 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     if(lifecycle==4){SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);SetWindowPos(parent,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOZORDER|SWP_NOACTIVATE);}
     if(lifecycle>=5){frame.regions[0].target.bindingGeneration++;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);}
     GetClientRect(video,&client);projection.Update(frame,client.right,client.bottom,dpi,0);row=projection.Rows(0).at(0);
+    // Maximizing can put a button under the physical cursor despite the
+    // synthetic move used to reveal the controls.
+    parkCursor();
     if(lifecycle==6){const auto button=SourceControlButtonRect(row,1);const auto hit=MAKELPARAM(static_cast<int>(button.x+button.width/2),static_cast<int>(button.y+button.height/2));SendMessageW(video,WM_LBUTTONDOWN,MK_LBUTTON,hit);SendMessageW(video,WM_LBUTTONUP,0,hit);}
     else SendMessageW(video,WM_MOUSEMOVE,0,MAKELPARAM(client.right/2+lifecycle,client.bottom/2));
     wait([&]{
@@ -1903,35 +2148,58 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
             }
             throw;
         }
-        std::vector<int> reds;
-        try {wait([&]{
-            if(d3d)paint(background);
-            reds.clear();for(unsigned i=0;i<4;++i){const auto button=SourceControlButtonRect(row,i);reds.push_back(GetRValue(pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5))));}
-            // Hand-derived matte midpoint: RGB(28,30,34) at 86%, then white 6%.
-            const int expected=GetRValue(background)==32?42:GetRValue(background)==224?67:71;
-            return std::all_of(reds.begin(),reds.end(),[&](int red){return std::abs(red-expected)<=4;});
-        },"all four source buttons keep matte faces over native video",2000);}
-        catch(...){std::cout<<"source material d3d="<<d3d<<" lifecycle="<<lifecycle<<" background="<<int(GetRValue(background))<<" reds=";for(auto red:reds)std::cout<<red<<',';std::cout<<std::endl;saveOwnedPreview(parent,L"source-controls-native-material-failure.png");throw;}
-    if(verifyContrast)for(unsigned i=0;i<4;++i){
-        const auto button=SourceControlButtonRect(row,i);double ratio=0;
-        try{wait([&]{paint(background);const auto plate=pixel(static_cast<int>(button.x+button.width*.16),static_cast<int>(button.y+button.height*.5));ratio=(iconPeak(button)+.05)/(luminance(plate)+.05);return ratio>=3.;},"every source glyph remains distinguishable over the native picture",2000);}
-        catch(...){std::cout<<"source contrast background="<<int(GetRValue(background))<<" button="<<i<<" ratio="<<ratio<<std::endl;saveOwnedPreview(parent,L"source-controls-contrast-failure.png");throw;}
-        std::cout<<"source contrast background="<<int(GetRValue(background))<<" button="<<i<<" ratio="<<ratio<<std::endl;
-        const auto corner=pixel(static_cast<int>(button.x+1),static_cast<int>(button.y+1));
-        check(std::abs(int(GetRValue(corner))-int(GetRValue(background)))<=3,"rounded source corners expose the picture without a clipped shadow rectangle");
-    }
+        if (d3d && !verifyPattern) {
+            std::array<double, 4> ratios{};
+            try {
+                wait([&] {
+                    paint(background);
+                    ratios = sampleToolbarContrast();
+                    return std::all_of(ratios.begin(), ratios.end(), [](double ratio) {
+                        return ratio >= 3.;
+                    });
+                }, "all four source glyphs have at least 3:1 contrast against their faces over native video", 2000);
+            } catch (...) {
+                std::cout << "source contrast encoded=" << encoded << " lifecycle=" << lifecycle
+                    << " background=" << int(GetRValue(background)) << " ratios=";
+                for (const auto ratio : ratios) std::cout << ratio << ',';
+                std::cout << std::endl;
+                saveOwnedPreview(parent, L"source-controls-contrast-failure.png");
+                throw;
+            }
+            if (verifyContrast) for (unsigned i = 0; i < ratios.size(); ++i) {
+                const auto button = SourceControlButtonRect(row, i);
+                const auto corner = pixel(static_cast<int>(button.x + 1), static_cast<int>(button.y + 1));
+                check(std::abs(int(GetRValue(corner)) - int(GetRValue(background))) <= 3,
+                    "rounded source corners expose the picture without a clipped shadow rectangle");
+            }
+        } else if (!d3d) {
+            std::array<int, 4> reds{};
+            try {
+                wait([&] {
+                    for (unsigned i = 0; i < reds.size(); ++i) {
+                        const auto button = SourceControlButtonRect(row, i);
+                        reds[i] = GetRValue(pixel(static_cast<int>(button.x + button.width * .16),
+                            static_cast<int>(button.y + button.height * .5)));
+                    }
+                    // The static GDI fixture owns the exact matte palette check.
+                    const int expected = GetRValue(background) == 32 ? 42 : 67;
+                    return std::all_of(reds.begin(), reds.end(), [expected](int red) {
+                        return std::abs(red - expected) <= 4;
+                    });
+                }, "all four source buttons match the matte palette over the static test picture", 2000);
+            } catch (...) {
+                std::cout << "source matte palette background=" << int(GetRValue(background)) << " reds=";
+                for (const auto red : reds) std::cout << red << ',';
+                std::cout << std::endl;
+                saveOwnedPreview(parent, L"source-controls-native-material-failure.png");
+                throw;
+            }
+        }
     if(lifecycle==6)Sleep(GetDoubleClickTime()+100);
     }
     }
     if(verifyPattern){
-        struct RestoreCursor {
-            POINT point{};
-            RestoreCursor(){check(GetCursorPos(&point),"save the pattern fixture cursor");}
-            ~RestoreCursor(){SetCursorPos(point.x,point.y);}
-        } cursor;
-        POINT neutral{client.right/2,client.bottom/2};ClientToScreen(parent,&neutral);
-        check(GetAncestor(WindowFromPoint(neutral),GA_ROOTOWNER)==parent&&SetCursorPos(neutral.x,neutral.y),
-            "keep the physical cursor inside the fixture and away from all four hoverable buttons");
+        parkCursor();
         struct FaceProbe {int y,background,expected,actual;};
         patternedSource=true;std::vector<FaceProbe> probes;
         const int backgroundX=static_cast<int>(row.area.x+row.area.width/2);
@@ -2231,6 +2499,7 @@ int main(int argc,char** argv){try{
     if(mode=="--source-h264-material-only"){nativeSourceControlsMaterial(true,true);return 0;}
     if(mode=="--source-contrast-only"){nativeSourceControlsMaterial(true,false,true);return 0;}
     if(mode=="--source-pattern-only"){nativeSourceControlsMaterial(true,false,false,true);return 0;}
+    if(mode=="--native-touch-probe"){nativeTouchProbe(argc>2?argv[2]:"baseline");return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--window-preferences-only"){windowPreferencesHost();return 0;}

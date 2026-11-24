@@ -622,6 +622,8 @@ void PresentationControls::Update(const ControlsFrame& frame,double width,double
        !std::isfinite(frame.canvasWidth)||!std::isfinite(frame.canvasHeight)||frame.canvasWidth<=0||frame.canvasHeight<=0) return;
     const double scale=std::min(width/frame.canvasWidth,height/frame.canvasHeight);
     const double x=(width-frame.canvasWidth*scale)/2,y=(height-frame.canvasHeight*scale)/2;
+    const double toolbarHeightDip = frame.touchbackMasterEnabled
+        ? SourceControlsHeightDip : SourceControlsHeightDip - SourceControlButtonDip - SourceControlGapDip;
     for(const auto& r:frame.regions) {
         const auto& g=r.geometry;
         if(!g.visible)continue;
@@ -629,10 +631,10 @@ void PresentationControls::Update(const ControlsFrame& frame,double width,double
            g.width<=0||g.height<=0||g.x<0||g.y<0||g.x+g.width>frame.canvasWidth+0.1||g.y+g.height>frame.canvasHeight+0.1) continue;
         ControlsRow row;row.region=r;row.area={x+g.x*scale,y+g.y*scale,g.width*scale,g.height*scale};
         const double dpiScale=std::max(1U,dpi)/96.0;
-        const double controlsScale=std::min({dpiScale,row.area.width/(SourceControlsWidthDip+2*SourceControlInsetDip),row.area.height/(SourceControlsHeightDip+2*SourceControlInsetDip)});
+        const double controlsScale=std::min({dpiScale,row.area.width/(SourceControlsWidthDip+2*SourceControlInsetDip),row.area.height/(toolbarHeightDip+2*SourceControlInsetDip)});
         row.toolbar={row.area.x+row.area.width-(SourceControlsWidthDip+SourceControlInsetDip)*controlsScale,
-            row.area.y+(row.area.height-SourceControlsHeightDip*controlsScale)/2,
-            SourceControlsWidthDip*controlsScale,SourceControlsHeightDip*controlsScale};
+            row.area.y+(row.area.height-toolbarHeightDip*controlsScale)/2,
+            SourceControlsWidthDip*controlsScale,toolbarHeightDip*controlsScale};
         const auto old=std::find_if(previous.begin(),previous.end(),[&](const auto& p){return p.region.target==r.target;});
         if(old!=previous.end()){row.until=old->until;row.held=old->held;row.blockedUntil=old->blockedUntil;}
         row.visible=now<row.until;rows_.push_back(row);

@@ -77,6 +77,11 @@ try {
         }
     } finally { $zip.Dispose() }
 
+    $missingVersion = Invoke-ToolTest @{action='downloadNearCastTools';target=$install;directory=$temp;version='1.2.3'}
+    if ($missingVersion.ok -or $missingVersion.error -notmatch 'four-part version') {
+        throw 'NearCast Tools requires an exact GitHub release version.'
+    }
+
     $unsupported = Invoke-ToolTest @{action='arbitraryCommand';target=$install}
     if ($unsupported.ok) {throw 'Unknown operations must be rejected.'}
     Write-Output 'Debugger tool checks passed for local version detection, launch arguments and an offline diagnostic ZIP.'

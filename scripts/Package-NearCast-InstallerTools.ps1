@@ -14,11 +14,8 @@ $scriptToolsArgs = @{
     OutputRoot = $OutputRoot
     PackageName = $PackageName
 }
-if (-not [string]::IsNullOrWhiteSpace($ControlPlaneDebuggerExePath)) {
-    $scriptToolsArgs.ControlPlaneDebuggerExePath = $ControlPlaneDebuggerExePath
-}
-if (-not [string]::IsNullOrWhiteSpace($AxtpctlExePath)) {
-    $scriptToolsArgs.AxtpctlExePath = $AxtpctlExePath
+if ($ControlPlaneDebuggerExePath -or $AxtpctlExePath) {
+    Write-Warning "Use Package-NearCast-Tools.ps1 to package executable tools."
 }
 
 & (Join-Path $PSScriptRoot "Package-NearCast-ScriptTools.ps1") @scriptToolsArgs

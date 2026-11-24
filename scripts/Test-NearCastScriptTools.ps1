@@ -564,11 +564,7 @@ exit /b %NEARCAST_SCRIPT_TEST_RUN_EXIT%
     Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-foreach ($name in @('na20-nt10-tail-tool/outputs/NA20-NT10-Tail-Tool.exe','NearCastMdnsDiagnostics.exe')) {
-    if (!(Test-Path -LiteralPath (Join-Path $repoRoot "tools/windows/$name") -PathType Leaf)) {
-        throw "Missing independent Windows tool: $name"
-    }
-}
+& (Join-Path $PSScriptRoot 'Test-NearCastToolsPackages.ps1')
 & (Join-Path $PSScriptRoot 'Test-NearCastDebuggerTools.ps1')
 Write-Host 'NearCast script tool checks passed.'
 exit 0

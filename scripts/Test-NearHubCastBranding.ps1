@@ -41,8 +41,10 @@ if ($presentationCopy -notmatch 'region\.protocol=="hid"\?"NearHub Cast"') {
     throw 'The HID source label must use NearHub Cast branding.'
 }
 ${scriptToolsText} = Get-Content -Raw -LiteralPath (Join-Path $Root 'scripts/Package-NearCast-ScriptTools.ps1')
-foreach ($required in @('NearHub Cast script tools', 'NearHub Cast Debugger.exe', 'diagnostics/NearCastMdnsDiagnostics.exe', 'device-tools/NA20-NT10-Tail-Tool.exe')) {
-    if ($scriptToolsText -notmatch [regex]::Escape($required)) { throw "Script-tools package is missing visible product copy: $required" }
+if ($scriptToolsText -notmatch 'NearHub Cast script tools') { throw 'Missing Launcher script package branding.' }
+$toolsText = Get-Content -Raw -LiteralPath (Join-Path $Root 'scripts/Package-NearCast-Tools.ps1')
+foreach ($required in @('NearCast Tools', 'NearHub Cast Debugger.exe', 'NA20-NT10-Tail-Tool.exe')) {
+    if ($toolsText -notmatch [regex]::Escape($required)) { throw "NearCast Tools package is missing visible product copy: $required" }
 }
 foreach ($forbiddenPackageCopy in @('# NearCast ControlPlane WS Debugger', '# NearCast Tools Manager', '# NearCast GStreamer diagnostics', '# NearCast mDNS diagnostics', 'NearCast ControlPlane WS Debugger Tauri release exe', 'NearCast tools manager', 'NearCast GStreamer diagnostics tool')) {
     if ($scriptToolsText -match [regex]::Escape($forbiddenPackageCopy)) { throw "Script-tools package retains old visible product copy: $forbiddenPackageCopy" }

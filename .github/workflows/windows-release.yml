@@ -1,36 +1,48 @@
 name: Windows Release
-run-name: Windows ${{ inputs.version }} · source ${{ inputs.source_branch || 'main' }} @ ${{ inputs.source_commit || github.sha }}
+run-name: >-
+  ${{ inputs.resume_signed_tag && format('Resume signed Windows {0}', inputs.resume_signed_tag) ||
+      format('Windows {0} · source {1} @ {2}', inputs.version,
+        (inputs.development || github.ref_name == 'codex-develop') && (inputs.source_branch || github.ref_name) || 'main',
+        ((inputs.development || github.ref_name == 'codex-develop') && inputs.source_commit) || github.sha) }}
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Logical semantic version (X.Y.Z)
-        required: true
+        description: Logical version for a new build (X.Y.Z)
+        required: false
         type: string
       development:
-        description: Publish a side-branch prerelease and Mosapi alpha
+        description: Publish a development prerelease (automatic on codex-develop)
         type: boolean
         default: false
       existing_tag:
         description: Upload an existing validated GitHub release to Mosapi alpha without rebuilding
         type: string
         default: ""
-      source_branch:
-        description: Exact side branch for development source
+      resume_signed_tag:
+        description: Resume publishing a signed local batch, for example v1.0.12.226
         type: string
-        default: codex/touchback-rx-joint-debug
+        default: ""
+      source_branch:
+        description: Override the development source branch
+        type: string
+        default: ""
       source_commit:
-        description: Full 40-character development source commit (must be branch tip)
+        description: Override the source with an exact development branch tip
         type: string
       receiver_test_fixture_commit:
         description: Reviewed receiver test fixture commit for an older development snapshot
         type: string
         default: ""
-      self_hosted:
-        description: Use the configured Windows host for the entire release
+      native_touch_diagnostics:
+        description: Run the native touch probe and RX touch cases on the signing host
         type: boolean
         default: false
+      self_hosted:
+        description: Build, sign, and publish on the Windows signing host
+        type: boolean
+        default: true
 
 concurrency:
   # A tag is immutable, but this also prevents an accidental duplicate run
@@ -52,19 +64,94 @@ env:
   MOSAPI_PRODUCT_SLUG: nearcast-rx-windows
 
 jobs:
+  native_touch_diagnostics:
+    name: Diagnose native touch on signing host
+    if: ${{ inputs.native_touch_diagnostics && inputs.resume_signed_tag == '' && inputs.self_hosted && github.ref == 'refs/heads/codex-develop' }}
+    runs-on:
+      group: nearcast-windows-signing
+      labels: [self-hosted, Windows, X64]
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: ${{ vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
+    env:
+      NODE_OPTIONS: ${{ vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the self-hosted Windows build environment
+        shell: powershell
+        run: ./scripts/Initialize-NearCastWindowsRunner.ps1 -NativeBuild
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Restore native fixture inputs
+        run: |
+          git -c core.longpaths=true -c 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git' submodule update --init --recursive third_party/axent third_party/uxplay
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic dependency checkout failed' }
+          ./scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD
+          $options = @{}
+          $hash = $env:NEARCAST_AIRPLAY_DEPS_SHA256
+          $sdkCache = Join-Path $env:LOCALAPPDATA "NearCastReleaseCI/dependencies/$hash.zip"
+          if (Test-Path -LiteralPath $sdkCache -PathType Leaf) { $options.ArchivePath = $sdkCache }
+          ./scripts/Restore-AirPlayDependencies.ps1 -RequireSha256 @options
+      - name: Build the native input fixture
+        run: |
+          cmake -S . -B build-touch-diagnostics -G 'Ninja Multi-Config' `
+            -DCMAKE_TRY_COMPILE_CONFIGURATION=Release -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `
+            -DNEARCAST_ENABLE_HID_GSTREAMER=ON -DNEARCAST_ENABLE_NATIVE_TOUCH_DIAGNOSTICS=ON `
+            "-DAXENT_AXTP_SPEC_ROOT=$env:AXTP_SPEC_PATH"
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic configuration failed' }
+          cmake --build build-touch-diagnostics --config Release --target PresentationControlsWebViewTest --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw 'Diagnostic fixture build failed' }
+      - name: Compare standalone and RX touch delivery
+        env:
+          NEARCAST_TRACE_NATIVE_INPUT: '1'
+        run: |
+          $opensslBin = (Resolve-Path third_party/prebuilt/airplay/vcpkg/installed/x64-windows/bin).Path
+          $env:PATH = "$opensslBin;$env:PATH"
+          $cases = '^(PresentationNativeTouchProbe-[a-z-]+|PresentationTouchbackModeTest|PresentationSelfCaptureInputTest)$'
+          ctest --test-dir build-touch-diagnostics -C Release -R $cases --no-tests=error --output-on-failure -V
+          if ($LASTEXITCODE -ne 0) { throw 'Native input diagnostics recorded failures' }
+      - name: Upload native input logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NearCast-native-touch-${{ github.run_id }}
+          path: build-touch-diagnostics/Testing/Temporary/*.log
+          if-no-files-found: ignore
+          retention-days: 3
+
   release:
-    if: ${{ inputs.existing_tag == '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
+    if: ${{ !inputs.native_touch_diagnostics && inputs.resume_signed_tag == '' && inputs.existing_tag == '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
     name: Build and validate Windows x64
-    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || (inputs.development && 'windows-2025-vs2026' || 'windows-2022') }}
+    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || ((inputs.development || github.ref_name == 'codex-develop') && 'windows-2025-vs2026' || 'windows-2022') }}
     permissions:
       contents: write
+      actions: read
     outputs:
       channel: ${{ steps.release_identity.outputs.mosapi-channel }}
       tag: ${{ steps.release_identity.outputs.tag }}
       prerelease: ${{ steps.release_identity.outputs.prerelease }}
       make-latest: ${{ steps.release_identity.outputs.make-latest }}
+      local-release: ${{ steps.release_identity.outputs.local-release }}
+      source-branch: ${{ steps.release_identity.outputs.source-branch }}
+      source-commit: ${{ steps.release_identity.outputs.source-commit }}
 
     env:
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.longpaths
+      GIT_CONFIG_VALUE_0: 'true'
+      GIT_CONFIG_KEY_1: http.https://github.com/.version
+      GIT_CONFIG_VALUE_1: HTTP/1.1
+      DEVELOPMENT_RELEASE: ${{ inputs.development || github.ref_name == 'codex-develop' }}
+      LOCAL_WINDOWS_RELEASE: >-
+        ${{ inputs.self_hosted &&
+        ((github.ref == 'refs/heads/main' && !inputs.development) ||
+         (github.ref == 'refs/heads/codex-develop' &&
+          (!inputs.source_branch || inputs.source_branch == 'codex-develop') &&
+          (!inputs.source_commit || inputs.source_commit == github.sha))) }}
       NEARCAST_RELEASE_WORKSPACE: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}
       NEARCAST_UI_ARTIFACTS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}/artifacts/tool-ui
       NODE_OPTIONS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
@@ -75,14 +162,46 @@ jobs:
         working-directory: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
 
     steps:
+      - name: Clear inherited sparse checkout metadata on the release runner
+        if: inputs.self_hosted
+        shell: powershell
+        working-directory: ${{ github.workspace }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = (Get-Item -LiteralPath $env:GITHUB_WORKSPACE).FullName.TrimEnd('\')
+          $gitPath = Join-Path $workspace '.git'
+          if (!(Test-Path -LiteralPath $gitPath -PathType Container)) { return }
+          $sparse = git -C $workspace config --local --bool --get core.sparseCheckout
+          if ($LASTEXITCODE -notin 0,1) { throw 'Could not inspect the release checkout.' }
+          $promisor = git -C $workspace config --local --bool --get remote.origin.promisor
+          if ($LASTEXITCODE -notin 0,1) { throw 'Could not inspect the release object cache.' }
+          if ($sparse -ne 'true' -and $promisor -ne 'true') { $global:LASTEXITCODE = 0; return }
+
+          $origin = git -C $workspace config --local --get remote.origin.url
+          $gitDirectory = Get-Item -LiteralPath $gitPath -Force
+          $temp = Get-Item -LiteralPath $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0 -or $env:GITHUB_REPOSITORY -ne 'Mostorm-Labs/NearCast' -or
+              $origin -notin 'https://github.com/Mostorm-Labs/NearCast','https://github.com/Mostorm-Labs/NearCast.git' -or
+              [IO.Path]::GetDirectoryName($gitDirectory.FullName) -ne $workspace -or
+              ($gitDirectory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+              !$temp.PSIsContainer -or ($temp.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'The sparse checkout is not the expected disposable NearCast workspace.'
+          }
+          $retired = Join-Path $temp.FullName ('nearcast-sparse-git-' + [guid]::NewGuid().ToString('N'))
+          if ([IO.Path]::GetDirectoryName($retired) -ne $temp.FullName -or (Test-Path -LiteralPath $retired)) {
+            throw 'Unexpected destination for the old object cache.'
+          }
+          Move-Item -LiteralPath $gitDirectory.FullName -Destination $retired -Force
+          Write-Host 'Moved the sparse Git cache aside for a full checkout.'
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ inputs.development && inputs.source_commit || github.sha }}
+          ref: ${{ (inputs.development || github.ref_name == 'codex-develop') && inputs.source_commit || github.sha }}
 
       - name: Checkout prerelease tooling
-        if: inputs.development
+        if: env.DEVELOPMENT_RELEASE == 'true'
         shell: powershell
         run: |
           git worktree prune --expire now
@@ -94,34 +213,89 @@ jobs:
         if: inputs.self_hosted
         shell: powershell
         env:
-          RELEASE_TOOLING: ${{ inputs.development && '.release-tooling' || '.' }}
+          RELEASE_TOOLING: ${{ env.DEVELOPMENT_RELEASE == 'true' && '.release-tooling' || '.' }}
         run: |
           $tooling = Join-Path $env:RELEASE_TOOLING 'scripts/Initialize-NearCastWindowsRunner.ps1'
           & $tooling -NativeBuild
-
-      - name: Prepare the self-hosted Windows build environment
-        if: inputs.self_hosted
-        shell: powershell
-        run: ./scripts/Initialize-NearCastWindowsRunner.ps1 -NativeBuild
 
       - name: Setup build counter runtime
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
+      - name: Test local release tooling
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        run: node --test scripts/local-signed-release.test.mjs
+
+      - name: Validate prerelease source before restoring dependencies
+        if: env.DEVELOPMENT_RELEASE == 'true'
+        env:
+          RELEASE_LOGICAL_VERSION: ${{ inputs.version }}
+          DEVELOPMENT_SOURCE_BRANCH: ${{ inputs.source_branch || github.ref_name }}
+          DEVELOPMENT_SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
+        run: |
+          ./.release-tooling/scripts/Initialize-NearCastDevelopmentRelease.ps1 -ValidateOnly -Version $env:RELEASE_LOGICAL_VERSION -SourceBranch $env:DEVELOPMENT_SOURCE_BRANCH -SourceCommit $env:DEVELOPMENT_SOURCE_COMMIT -ToolingCommit $env:GITHUB_SHA
+
+      - name: Checkout build submodules
+        run: |
+          $ErrorActionPreference = "Stop"
+          $previousErrorActionPreference = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          git -c core.longpaths=true submodule update --init --recursive third_party/axent third_party/uxplay
+          $exitCode = $LASTEXITCODE
+          $ErrorActionPreference = $previousErrorActionPreference
+          if ($exitCode -ne 0) {
+            Write-Warning "Default submodule checkout failed; retrying UxPlay through the GitHub CI mirror."
+            git -c core.longpaths=true -c 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git' submodule update --init --recursive --force third_party/axent third_party/uxplay
+            $exitCode = $LASTEXITCODE
+          }
+          if ($exitCode -ne 0) {
+            exit $exitCode
+          }
+          foreach ($requiredPath in @(
+            "third_party/axent/CMakeLists.txt",
+            "third_party/axent/third_party/axtp-cpp-runtime/CMakeLists.txt",
+            "third_party/axent/third_party/hidapi/CMakeLists.txt",
+            "third_party/axent/third_party/IXWebSocket/CMakeLists.txt",
+            "third_party/uxplay/uxplay.cpp"
+          )) {
+            if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
+              throw "Submodule checkout is incomplete: $requiredPath"
+            }
+          }
+          # Git may resolve the physical path when it checks nested worktrees.
+          git submodule foreach --recursive 'git config --local core.longpaths true'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not enable long paths in the recursive dependency checkout.' }
+          $dependencyChanges = @(git status --porcelain --untracked-files=no -- third_party/axent third_party/uxplay)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check the recursive dependency checkout.' }
+          if ($dependencyChanges.Count) {
+            $dependencyChanges | Write-Host
+            throw 'The build dependencies differ from the pinned checkout.'
+          }
+
+      - name: Verify protocol build inputs
+        run: |
+          if ($env:DEVELOPMENT_RELEASE -eq 'true') {
+            & ./.release-tooling/scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD
+          } else {
+            .\scripts\Set-UnifiedBuildInputs.ps1
+          }
+          node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-versioning.mjs check
+          if ($LASTEXITCODE -ne 0) { throw "Protocol metadata check failed" }
+
       - name: Identify release channel
         id: release_identity
         env:
           RELEASE_LOGICAL_VERSION: ${{ inputs.version }}
-          DEVELOPMENT_SOURCE_BRANCH: ${{ inputs.source_branch }}
-          DEVELOPMENT_SOURCE_COMMIT: ${{ inputs.source_commit }}
+          DEVELOPMENT_SOURCE_BRANCH: ${{ inputs.source_branch || github.ref_name }}
+          DEVELOPMENT_SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
           TEST_FIXTURE_COMMIT: ${{ inputs.receiver_test_fixture_commit }}
         run: |
-          if ($env:TEST_FIXTURE_COMMIT -and ('${{ inputs.development }}' -ne 'true' -or
+          if ($env:TEST_FIXTURE_COMMIT -and ($env:DEVELOPMENT_RELEASE -ne 'true' -or
               $env:TEST_FIXTURE_COMMIT -notmatch '^[a-f0-9]{40}$')) {
             throw 'The receiver fixture commit requires an exact SHA and development mode.'
           }
-          if ('${{ inputs.development }}' -eq 'true') {
+          if ($env:DEVELOPMENT_RELEASE -eq 'true') {
             if ($env:GITHUB_REF -notin 'refs/heads/main', 'refs/heads/codex-develop') {
               throw 'Dispatch signed development releases from main or codex-develop.'
             }
@@ -130,6 +304,8 @@ jobs:
               -SourceCommit $env:DEVELOPMENT_SOURCE_COMMIT -ToolingCommit $env:GITHUB_SHA
           } else {
             if ('${{ github.ref }}' -ne 'refs/heads/main') { throw 'Dispatch releases from main only' }
+            $env:DEVELOPMENT_SOURCE_BRANCH = 'main'
+            $env:DEVELOPMENT_SOURCE_COMMIT = $env:GITHUB_SHA
             if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Start a new release run to reserve a fresh file build counter' }
             $logical = $env:RELEASE_LOGICAL_VERSION
             if ($logical -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw 'Expected a semantic X.Y.Z version' }
@@ -166,6 +342,9 @@ jobs:
             # Mosapi stays alpha until a human explicitly promotes it.
             "mosapi-channel=alpha" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
+          "source-branch=$env:DEVELOPMENT_SOURCE_BRANCH" >> $env:GITHUB_OUTPUT
+          "source-commit=$env:DEVELOPMENT_SOURCE_COMMIT" >> $env:GITHUB_OUTPUT
+          "local-release=$env:LOCAL_WINDOWS_RELEASE" >> $env:GITHUB_OUTPUT
 
       - name: Resolve NearHub Cast Debugger
         id: resolve_debugger
@@ -194,7 +373,6 @@ jobs:
             $previousAssetName = ""
 
             foreach ($candidateTag in $previousTags) {
-              $candidateAssetName = "NearCast-$candidateTag-script-tools.zip"
               $previousErrorActionPreference = $ErrorActionPreference
               $ErrorActionPreference = "Continue"
               $releaseAssets = @(gh release view $candidateTag `
@@ -208,16 +386,18 @@ jobs:
                 $global:LASTEXITCODE = 0
                 continue
               }
-              if ($releaseAssets -contains $candidateAssetName) {
+              $candidateAssetName = @("NearCast-Tools-$candidateTag-windows-x64.zip", "NearCast-$candidateTag-script-tools.zip") |
+                Where-Object { $releaseAssets -contains $_ } | Select-Object -First 1
+              if ($candidateAssetName) {
                 $previousTag = $candidateTag
                 $previousAssetName = $candidateAssetName
                 break
               }
-              Write-Warning "Skipping $candidateTag because $candidateAssetName is not available."
+              Write-Warning "Skipping $candidateTag because it has no Debugger bundle."
             }
 
             if ([string]::IsNullOrWhiteSpace($previousTag)) {
-              Write-Host "No previous release with a script-tools asset found; building NearHub Cast Debugger."
+              Write-Host "No previous release with a Debugger bundle found; building NearHub Cast Debugger."
             } else {
               Write-Host "Previous reusable release tag: $previousTag"
               $debuggerInputs = @(
@@ -249,8 +429,8 @@ jobs:
                 Write-Host "NearHub Cast Debugger inputs are unchanged since $previousTag; trying to reuse previous release exe."
                 try {
                   $assetName = $previousAssetName
-                  $downloadRoot = "dist\previous-script-tools-download"
-                  $inspectRoot = "dist\previous-script-tools"
+                  $downloadRoot = "dist\previous-debugger-bundle-download"
+                  $inspectRoot = "dist\previous-debugger-bundle"
                   if (Test-Path -LiteralPath $downloadRoot) {
                     Remove-Item -LiteralPath $downloadRoot -Recurse -Force
                   }
@@ -268,18 +448,18 @@ jobs:
                   $releaseDownloadExitCode = $LASTEXITCODE
                   $ErrorActionPreference = $previousErrorActionPreference
                   if ($releaseDownloadExitCode -ne 0) {
-                    throw "Previous script-tools asset download failed: $assetName"
+                    throw "Previous Debugger bundle download failed: $assetName"
                   }
 
                   $assetPath = Join-Path $downloadRoot $assetName
                   if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
-                    throw "Previous script-tools asset was not downloaded: $assetName"
+                    throw "Previous Debugger bundle was not downloaded: $assetName"
                   }
 
                   Expand-Archive -LiteralPath $assetPath -DestinationPath $inspectRoot -Force
                   $sourceExe = Join-Path $inspectRoot "NearHub Cast Debugger.exe"
                   if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
-                    throw "Previous script-tools zip did not contain NearHub Cast Debugger.exe"
+                    throw "Previous archive did not contain NearHub Cast Debugger.exe"
                   }
 
                   $reusedExePath = "dist\reused-control-plane-debugger.exe"
@@ -334,47 +514,9 @@ jobs:
           restore-keys: |
             nearcast-debugger-${{ runner.os }}-
 
-      - name: Checkout build submodules
-        run: |
-          $ErrorActionPreference = "Stop"
-          $previousErrorActionPreference = $ErrorActionPreference
-          $ErrorActionPreference = "Continue"
-          git -c core.longpaths=true submodule update --init --recursive third_party/axent third_party/uxplay
-          $exitCode = $LASTEXITCODE
-          $ErrorActionPreference = $previousErrorActionPreference
-          if ($exitCode -ne 0) {
-            Write-Warning "Default submodule checkout failed; retrying UxPlay through the GitHub CI mirror."
-            git -c core.longpaths=true -c 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git' submodule update --init --recursive --force third_party/axent third_party/uxplay
-            $exitCode = $LASTEXITCODE
-          }
-          if ($exitCode -ne 0) {
-            exit $exitCode
-          }
-          foreach ($requiredPath in @(
-            "third_party/axent/CMakeLists.txt",
-            "third_party/axent/third_party/axtp-cpp-runtime/CMakeLists.txt",
-            "third_party/axent/third_party/hidapi/CMakeLists.txt",
-            "third_party/axent/third_party/IXWebSocket/CMakeLists.txt",
-            "third_party/uxplay/uxplay.cpp"
-          )) {
-            if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
-              throw "Submodule checkout is incomplete: $requiredPath"
-            }
-          }
-
       - name: Validate prerelease tooling
-        if: inputs.development
+        if: env.DEVELOPMENT_RELEASE == 'true'
         run: ./.release-tooling/scripts/Test-NearCastDevelopmentRelease.ps1 -SourceRoot $PWD
-
-      - name: Verify protocol build inputs
-        run: |
-          if ('${{ inputs.development }}' -eq 'true') {
-            & ./.release-tooling/scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD
-          } else {
-            .\scripts\Set-UnifiedBuildInputs.ps1
-          }
-          node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-versioning.mjs check
-          if ($LASTEXITCODE -ne 0) { throw "Protocol metadata check failed" }
 
       - name: Verify generated protocol artifacts
         run: |
@@ -460,8 +602,6 @@ jobs:
           .\tools\windows\na20-nt10-tail-tool\work\Build-NA20-NT10-Tail-Tool.ps1 `
             -OutputPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
             -AxtpctlPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\axtpctl.exe"
-          .\scripts\Build-NearCastMdnsDiagnostics.ps1 `
-            -OutputPath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
 
       - name: Test verified audio dependency
         run: |
@@ -514,6 +654,10 @@ jobs:
           npm audit --audit-level=high
           if ($LASTEXITCODE -ne 0) { throw "Debugger dependency audit failed" }
           if ('${{ steps.resolve_debugger.outputs.should-build }}' -eq 'true') {
+            if ('${{ inputs.self_hosted }}' -eq 'true') {
+              # Bound peak memory commitment on the Windows signing host.
+              $env:CARGO_BUILD_JOBS = '1'
+            }
             npx tauri build --no-bundle -- --locked
             if ($LASTEXITCODE -ne 0) { throw "Tauri build failed" }
           }
@@ -524,7 +668,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $packager = './scripts/Package-NearCast-Windows.ps1'
           $packageOptions = @{}
-          if ('${{ inputs.development }}' -eq 'true') {
+          if ($env:DEVELOPMENT_RELEASE -eq 'true') {
             $packager = './.release-tooling/scripts/Package-NearCast-Windows.ps1'
             $packageOptions = @{ SourceRoot = "$PWD"; DevelopmentSnapshot = $true }
           }
@@ -538,14 +682,16 @@ jobs:
             -RequireAirPlayRuntime `
             -RequireHidGStreamerRuntime `
             -IncludeNotices
-          .\scripts\Package-NearCast-ScriptTools.ps1 `
-            -OutputRoot dist `
-            -ReleaseVersion "$env:NEARCAST_RELEASE_VERSION" `
-            -PackageName "NearCast-${{ steps.release_identity.outputs.tag }}-script-tools" `
-            -ControlPlaneDebuggerExePath "${{ steps.resolve_debugger.outputs.debugger-exe-path }}" `
-            -AxtpctlExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\axtpctl.exe" `
-            -PairingToolExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NA20-NT10-Tail-Tool.exe" `
-            -MdnsDiagnosticsExePath "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NearCastMdnsDiagnostics.exe"
+          $tag = "${{ steps.release_identity.outputs.tag }}"
+          .\scripts\Package-NearCast-ScriptTools.ps1 -OutputRoot dist -ReleaseVersion "$env:NEARCAST_RELEASE_VERSION" -PackageName "NearCast-$tag-script-tools"
+          $toolsPackage = @{
+            OutputRoot = 'dist'
+            PackageName = "NearCast-Tools-$tag-windows-x64"
+            ControlPlaneDebuggerExePath = "${{ steps.resolve_debugger.outputs.debugger-exe-path }}"
+            AxtpctlExePath = "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\axtpctl.exe"
+            PairingToolExePath = "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NA20-NT10-Tail-Tool.exe"
+          }
+          .\scripts\Package-NearCast-Tools.ps1 @toolsPackage
           .\dist\NearCast-${{ steps.release_identity.outputs.tag }}-windows-x64\nearcast.exe --version
 
       - name: Test packaged runtime with synthetic host control
@@ -596,6 +742,8 @@ jobs:
             "Upload-NearCastLogs.bat",
             "Upload-NearCastLogs.ps1",
             "axtpctl.exe",
+            "axdptool.exe",
+            "axdp.dll",
             "NearCastFeedbackUploader.exe",
             "NearHub Cast Debugger.exe",
             "NA20-NT10-Tail-Tool.exe",
@@ -635,7 +783,140 @@ jobs:
           }
           Copy-Item -LiteralPath resources/nearcast-app.ico -Destination dist/nearcast-app.ico
 
+      - name: Prepare the tools signing transport
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+        run: ./scripts/Update-NearCastToolsSigningArchive.ps1 -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Prepare
+
+      - name: Checkout reviewed signing tooling for the local release
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: a819afb331b53cf96d5e4fc70a6f8d972aa8754d
+          path: .signing-tooling
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Check signing host and save the PowerShell runtime
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        shell: powershell
+        env:
+          NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ vars.WINDOWS_SIGNING_TOOL_DIR }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          .\.signing-tooling\scripts\Invoke-NearCastAuthenticode.ps1 -Check
+          @(
+            "NEARCAST_PWSH_DOTNET_ROOT=$env:DOTNET_ROOT"
+            "NEARCAST_PWSH_DOTNET_ROOT_X64=$env:DOTNET_ROOT_X64"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Set up the signing SDK
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/nearcast-dotnet
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install WiX on the signing host
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        shell: powershell
+        env:
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          $env:DOTNET_ROOT_X64 = $env:DOTNET_ROOT
+          $wixRoot = Join-Path $env:RUNNER_TEMP 'nearcast-wix'
+          dotnet tool install --tool-path $wixRoot wix --version 4.0.5
+          if ($LASTEXITCODE -ne 0) { throw 'WiX installation failed.' }
+          $wix = Join-Path $wixRoot 'wix.exe'
+          foreach ($extension in 'WixToolset.Util.wixext/4.0.5','WixToolset.Firewall.wixext/4.0.5') {
+            & $wix extension add -g $extension
+            if ($LASTEXITCODE -ne 0) { throw "WiX extension installation failed: $extension" }
+          }
+          $wixRoot | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Sign and verify local Windows packages
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        shell: powershell
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          DOTNET_ROLL_FORWARD: Major
+          NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ vars.WINDOWS_SIGNING_TOOL_DIR }}
+        run: |
+          $env:DOTNET_ROOT_X64 = $env:DOTNET_ROOT
+          $ErrorActionPreference = 'Stop'
+          $dist = (Resolve-Path -LiteralPath dist).Path
+          $signed = Join-Path $env:RUNNER_TEMP 'nearcast-signed'
+          $sign = @{
+            Tag = $env:RELEASE_TAG
+            SourceCommit = $env:SOURCE_COMMIT
+            InputRoot = $dist
+            OutputRoot = $signed
+          }
+          .\.signing-tooling\scripts\Sign-NearCastRelease.ps1 @sign
+          Get-ChildItem -LiteralPath $signed -File | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $dist -Force
+          }
+          @(
+            "DOTNET_ROOT=$env:NEARCAST_PWSH_DOTNET_ROOT"
+            "DOTNET_ROOT_X64=$env:NEARCAST_PWSH_DOTNET_ROOT_X64"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Separate the signed local tools from the Launcher scripts
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+        run: ./scripts/Update-NearCastToolsSigningArchive.ps1 -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Publish
+
+      - name: Preserve signed packages
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+          SOURCE_BRANCH: ${{ github.ref_name }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: node scripts/local-signed-release.mjs save $env:RELEASE_TAG
+
+      - name: Publish local signed GitHub Release
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+          SOURCE_BRANCH: ${{ steps.release_identity.outputs.source-branch }}
+          SOURCE_COMMIT: ${{ steps.release_identity.outputs.source-commit }}
+          PRERELEASE: ${{ steps.release_identity.outputs.prerelease }}
+          MAKE_LATEST: ${{ steps.release_identity.outputs.make-latest }}
+        run: |
+          $delays = @(0, 8, 20)
+          foreach ($delay in $delays) {
+            if ($delay) { Start-Sleep -Seconds $delay }
+            bash scripts/publish-windows-release.sh
+            if ($LASTEXITCODE -eq 0) { return }
+          }
+          throw 'GitHub Release publication failed for this signed batch.'
+
+      - name: Publish the same local assets to Mosapi
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        uses: ./.github/actions/publish-mosapi
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+          MOSAPI_CHANNEL: ${{ steps.release_identity.outputs.mosapi-channel }}
+        with:
+          github-token: ${{ github.token }}
+          mosapi-token: ${{ secrets.MOSAPI_TOKEN }}
+          wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}
+          working-directory: ${{ env.NEARCAST_RELEASE_WORKSPACE }}
+          use-local-assets: 'true'
+
+      - name: Remove completed local release archive
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        continue-on-error: true
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+        run: node scripts/local-signed-release.mjs complete $env:RELEASE_TAG
+
       - name: Transfer validated packages to the signer
+        if: env.LOCAL_WINDOWS_RELEASE != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nearcast-unsigned-${{ steps.release_identity.outputs.tag }}
@@ -672,13 +953,87 @@ jobs:
           Write-Warning 'Optional Actions diagnostics upload failed; inspect storage quota. Release/test commands remain mandatory and their text logs are retained.'
           'Actions diagnostics could not be uploaded. Mandatory validation and GitHub Release asset upload remain strict.' >> $env:GITHUB_STEP_SUMMARY
 
+  resume:
+    name: Resume signed Windows release
+    if: ${{ inputs.resume_signed_tag != '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
+    runs-on:
+      group: nearcast-windows-signing
+      labels: [self-hosted, Windows, X64]
+    permissions:
+      contents: write
+      actions: read
+      checks: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: ${{ vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
+    env:
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.longpaths
+      GIT_CONFIG_VALUE_0: 'true'
+      GIT_CONFIG_KEY_1: http.https://github.com/.version
+      GIT_CONFIG_VALUE_1: HTTP/1.1
+      NODE_OPTIONS: ${{ vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
+    steps:
+      - name: Check resume inputs
+        shell: powershell
+        working-directory: .
+        env:
+          WANT_SIGNING_HOST: ${{ inputs.self_hosted }}
+          EXISTING_TAG: ${{ inputs.existing_tag }}
+          TOUCH_DIAGNOSTICS: ${{ inputs.native_touch_diagnostics }}
+          RESUME_TAG: ${{ inputs.resume_signed_tag }}
+        run: |
+          if ($env:WANT_SIGNING_HOST -ne 'true' -or $env:EXISTING_TAG -or $env:TOUCH_DIAGNOSTICS -eq 'true' -or
+              $env:RESUME_TAG -notmatch '^v\d+\.\d+\.\d+\.\d+$') {
+            throw 'Resume requires one exact signed tag and the signing host.'
+          }
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Initialize the signing host for publication
+        shell: powershell
+        run: ./scripts/Initialize-NearCastWindowsRunner.ps1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Restore verified signed packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESUME_TAG: ${{ inputs.resume_signed_tag }}
+        run: node scripts/local-signed-release.mjs restore $env:RESUME_TAG
+
+      - name: Publish local signed GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/publish-windows-release.sh
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }
+
+      - name: Publish the same local assets to Mosapi
+        uses: ./.github/actions/publish-mosapi
+        with:
+          github-token: ${{ github.token }}
+          mosapi-token: ${{ secrets.MOSAPI_TOKEN }}
+          working-directory: ${{ vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
+          use-local-assets: 'true'
+
+      - name: Remove completed local release archive
+        continue-on-error: true
+        run: node scripts/local-signed-release.mjs complete $env:RELEASE_TAG
+
   sign:
     name: Sign Windows Release
     needs: release
+    if: needs.release.outputs.local-release != 'true'
     uses: Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@main
     with:
       tag: ${{ needs.release.outputs.tag }}
-      source_commit: ${{ inputs.development && inputs.source_commit || github.sha }}
+      source_commit: ${{ needs.release.outputs.source-commit }}
 
   publish:
     name: Publish signed GitHub Release
@@ -699,12 +1054,17 @@ jobs:
         with:
           name: nearcast-signed-${{ needs.release.outputs.tag }}
           path: dist
+      - name: Separate the signed tools from the Launcher scripts
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: ./scripts/Update-NearCastToolsSigningArchive.ps1 -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Publish
+
       - name: Verify checksums and publish exact signed assets
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
-          SOURCE_BRANCH: ${{ inputs.development && inputs.source_branch || 'main' }}
-          SOURCE_COMMIT: ${{ inputs.development && inputs.source_commit || github.sha }}
+          SOURCE_BRANCH: ${{ needs.release.outputs.source-branch }}
+          SOURCE_COMMIT: ${{ needs.release.outputs.source-commit }}
           PRERELEASE: ${{ needs.release.outputs.prerelease }}
           MAKE_LATEST: ${{ needs.release.outputs.make-latest }}
         run: |
@@ -721,7 +1081,7 @@ jobs:
       run:
         shell: pwsh
     needs: [release, publish]
-    if: ${{ !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
+    if: ${{ !inputs.native_touch_diagnostics && inputs.resume_signed_tag == '' && !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
 
     env:
       RELEASE_TAG: ${{ inputs.existing_tag || needs.release.outputs.tag }}
@@ -742,50 +1102,9 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Validate and download exact release assets
-        id: prepare_upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          node --test scripts/prepare-mosapi-release.test.mjs
-          if ($LASTEXITCODE -ne 0) { throw 'Mosapi verification tests failed.' }
-          node scripts/prepare-mosapi-release.mjs $env:RELEASE_TAG dist
-
-      - name: Checkout the reviewed Mosapi uploader
-        if: steps.prepare_upload.outputs.already-uploaded != 'true'
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Publish and verify Mosapi assets
+        uses: ./.github/actions/publish-mosapi
         with:
-          repository: Mostorm-Labs/mosapi-action
-          ref: 0c75fc1737a6f89ce544c82904b5ce1984c87a53 # v1.0.0
-          path: .mosapi-action
-          persist-credentials: false
-
-      - name: Upload Windows artifacts to Mosapi CMS
-        id: mosapi_upload
-        if: steps.prepare_upload.outputs.already-uploaded != 'true'
-        env:
-          INPUT_TOKEN: ${{ secrets.MOSAPI_TOKEN }}
-          INPUT_FOLDER_ID: ${{ env.MOSAPI_FOLDER_ID }}
-          INPUT_PRODUCT_ID: ${{ env.MOSAPI_PRODUCT_ID }}
-          INPUT_VERSION: ${{ env.RELEASE_TAG }}
-          INPUT_STATE: ${{ env.MOSAPI_CHANNEL }}
-          INPUT_PRODUCT_SLUG: ${{ env.MOSAPI_PRODUCT_SLUG }}
-          INPUT_PROJECT_NAME: NearCast
-          INPUT_WECHAT_WEBHOOK_KEY: ${{ env.MOSAPI_CHANNEL == 'release' && secrets.WECOM_ROBOTS_KEY || '' }}
-          INPUT_ENDPOINT: https://mosapi-admin.auditoryworks.co/v1/upload
-          INPUT_IF_NO_FILES_FOUND: error
-          INPUT_RETRIES: '3'
-          INPUT_TYPE: optional
-          INPUT_ARTIFACTS: |
-            dist/NearCast-*-windows-x64.msi
-            dist/NearCast-*-windows-x64.msi.sha256
-            dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip
-            dist/NearCast-${{ env.RELEASE_TAG }}-script-tools.zip.sha256
-        run: |
-          $env:INPUT_CHANGELOG = Get-Content -LiteralPath dist/mosapi-changelog.md -Encoding utf8 -Raw
-          npm --prefix .mosapi-action ci --omit=dev
-          if ($LASTEXITCODE -ne 0) { throw 'Mosapi uploader dependency restore failed.' }
-          node .mosapi-action/scripts/upload.js
-
-      - name: Verify upload completion
-        run: node scripts/prepare-mosapi-release.mjs $env:RELEASE_TAG dist verify-only
+          github-token: ${{ github.token }}
+          mosapi-token: ${{ secrets.MOSAPI_TOKEN }}
+          wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}

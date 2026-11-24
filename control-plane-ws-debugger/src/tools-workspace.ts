@@ -10,6 +10,7 @@ const actions = {
   openDownload: "Opening download folder",
   queryVersions: "Querying Mosapi",
   downloadTools: "Downloading script tools",
+  downloadNearCastTools: "Downloading NearCast Tools",
   downloadMsi: "Downloading installer",
   install: "Installing receiver",
   installAndRun: "Installing and starting receiver",
@@ -144,7 +145,7 @@ function toolsMarkup(): string {
             <div class="tools-actions">
               <label class="tools-check"><input type="checkbox" data-tool-input="force"> Replace mismatched downloads</label>
             </div>
-            <div class="tools-actions">${button("downloadTools", "Download script tools")}${button("downloadMsi", "Download MSI")}${button("openDownload", "Open download folder")}</div>
+            <div class="tools-actions">${button("downloadTools", "Download script tools")}${button("downloadNearCastTools", "Download NearCast Tools")}${button("downloadMsi", "Download MSI")}${button("openDownload", "Open download folder")}</div>
             <div class="tools-actions">${button("install", "Install MSI")}${button("installAndRun", "Install and start", true)}</div>
           </section>
         </div>
@@ -277,6 +278,10 @@ export class ToolsWorkspace {
       button.title = this.catalog.ambiguous ? "Select an exact release from the list." :
         button.disabled ? "This release is missing the package or its SHA256 file." : "";
     }
+    const deviceTools = this.panels.tools.root.querySelector<HTMLButtonElement>('[data-tool-action="downloadNearCastTools"]')!;
+    deviceTools.disabled = !/^v?\d{1,6}(?:\.\d{1,6}){3}$/i.test(this.catalog.target.version);
+    deviceTools.title = deviceTools.disabled ? "Select or enter an exact four-part release version." : "Download and verify the tools from GitHub.";
+
   }
 
   private updateLaunchEndpoint(): void {
@@ -388,7 +393,7 @@ export class ToolsWorkspace {
     const details = reply.output || (data.result !== undefined ? JSON.stringify(data.result, null, 2) : "");
     panel.output.querySelector("pre")!.textContent = details;
     panel.output.hidden = !details;
-    panel.output.toggleAttribute("open", !!reply.output || request.action === "feedbackArchive" || request.action.startsWith("gst"));
+    panel.output.toggleAttribute("open", !!reply.output || request.action === "downloadNearCastTools" || request.action === "feedbackArchive" || request.action.startsWith("gst"));
     panel.status.classList.toggle("tools-error", !reply.ok);
     panel.status.textContent = reply.error || text(data.message) || (reply.ok ? "Operation completed." : "Operation failed.");
     if (request.action === "inspect" && reply.ok) panel.result.hidden = true;

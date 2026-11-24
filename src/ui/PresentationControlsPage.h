@@ -13,8 +13,8 @@ inline const wchar_t* PresentationControlsPage() { static const auto page=std::w
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>)html")+NearHubGlassStyles()+LR"html(
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:'Segoe UI',sans-serif;touch-action:none}
-.toolbar{position:absolute;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;width:40px;height:200px;gap:calc(40px / 3);padding:0;border:0;border-radius:0;background:none;backdrop-filter:none;transform-origin:0 0;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
-.source-input-toggle[hidden]{display:grid;visibility:hidden;pointer-events:none}#input-master[aria-pressed="true"]{background:#184c36;border-color:#4ddc91;color:#91ffc3}#input-master{width:100%;height:44px;display:block;margin-bottom:12px}
+.toolbar{position:absolute;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;width:40px;gap:calc(40px / 3);padding:0;border:0;border-radius:0;background:none;backdrop-filter:none;transform-origin:0 0;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
+.source-input-toggle[hidden]{display:none}#input-master[aria-pressed="true"]{background:#184c36;border-color:#4ddc91;color:#91ffc3}#input-master{width:100%;height:44px;display:block;margin-bottom:12px}
 .toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
 button{width:44px;height:44px;flex:0 0 44px;display:grid;place-items:center;border:1.5px solid var(--ds-glass);border-radius:16px;background:var(--ds-surface-2);backdrop-filter:blur(20px);color:var(--ds-content-primary);cursor:pointer;touch-action:manipulation;padding:9px}
 button:hover,button:focus-visible{background:#ffffff26;outline:2px solid var(--ds-primary);outline-offset:-2px}
@@ -391,13 +391,14 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   const close='<span class="source-icon" aria-hidden="true"><span class="source-icon-art source-close"></span></span>';
   function updateSourceControl(v){
     const c=v.row.inputControl,busy=[...inputPending.values()].some(p=>p.key===inputKey(v.row.target));
-    v.control.hidden=!c?.visible;v.control.dataset.tone=c?.tone??'neutral';v.control.setAttribute('aria-pressed',String(!!c?.enabled));
+    const controlVisible = c?.visible === true && c.masterEnabled !== false;
+    v.control.hidden=!controlVisible;v.control.dataset.tone=c?.tone??'neutral';v.control.setAttribute('aria-pressed',String(!!c?.enabled));
     const controlIcon=c?.tone==='success'?sourceTouchOnIcon:sourceTouchIcon;
     const image=v.control.querySelector('img');if(image.getAttribute('src')!==controlIcon)image.src=controlIcon;
     v.control.setAttribute('aria-busy',String(busy||c?.tone==='warning'));v.control.disabled=busy;
     v.control.title=rxText(c?.tone==='success'?'controlEnabled':c?.tone==='warning'?'controlWaiting':c?.enabled?'controlDisable':'controlEnable');
     v.control.setAttribute('aria-label',rxText('controlToggle'));
-    v.node.classList.toggle('visible',v.row.visible||!!c?.visible);
+    v.node.classList.toggle('visible',v.row.visible||controlVisible);
   }
   document.addEventListener('pointerdown',e=>{if(!e.target.closest('button'))send({type:'reveal',x:e.clientX,y:e.clientY});});
   let lastMove=null;
@@ -418,7 +419,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const control=document.createElement('button');control.type='button';control.className='source-button source-input-toggle';control.setAttribute('aria-label',rxText('controlToggle'));control.title=rxText('controlToggle');control.innerHTML=icon(sourceTouchIcon);node.append(expand,control,audio,stop);
     const v={node,expand,audio,stop,control,row,pending:null};
     control.addEventListener('click',()=>{
-      const state=v.row.inputControl;if(!state)return;
+      const state=v.row.inputControl;if(v.control.hidden||!state)return;
       if(!state.enabled&&(!state.supported||!state.masterEnabled)){send({type:'touchback-notice',target:v.row.target,message:rxText(!state.masterEnabled?'noticeMasterOff':'noticeSourceUnsupported')});return;}
       inputRequest({key:inputKey(v.row.target),target:v.row.target},{type:'touchback-opt-in',enabled:!state.enabled});
     });
@@ -467,8 +468,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     for(const row of m.rows){
       const k=key(row.target);live.add(k);let v=views.get(k);if(!v){v=create(row);views.set(k,v);}v.row=row;
       const r=row.toolbar;
-      // Scale the complete rail, including unchanged 48px Figma SVG roots.
-      Object.assign(v.node.style,{left:r.x+'px',top:r.y+'px',transform:'scale('+(r.width/40)+')'});
+      // The native rail bounds include only the slots available in this frame.
+      const scale = r.width / 40;
+      Object.assign(v.node.style, {left:r.x+'px', top:r.y+'px', height:(r.height/scale)+'px', transform:'scale('+scale+')'});
       updateSourceControl(v);v.expand.hidden=v.audio.hidden=v.stop.hidden=!row.visible;
       const expanded=row.expanded===true,expandImage=v.expand.querySelector('img'),expandAsset=expanded?sourceFullscreenExitIcon:sourceFullscreenIcon;
       v.expand.setAttribute('aria-pressed',String(expanded));v.expand.setAttribute('aria-expanded',String(expanded));

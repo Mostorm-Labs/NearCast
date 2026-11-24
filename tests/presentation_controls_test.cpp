@@ -79,6 +79,22 @@ int main() {
         check(!model.RevealAt(300,60,10),"letterbox touch reveals no unrelated presentation");
         check(model.RevealAt(900,400,10),"a touch or mouse point inside B reveals B");
         check(!model.Rows(10)[0].visible&&model.Rows(10)[1].visible,"reveal is per view and does not mutate audio");
+        frame.touchbackMasterEnabled = false;
+        model.Update(frame, 1280, 1000, 96, 10);
+        const auto compactRows = model.Rows(10);
+        const auto& compactRail = compactRows[1].toolbar;
+        const double compactHeight = 3 * SourceControlButtonDip + 2 * SourceControlGapDip;
+        check(compactRows[1].visible && compactRail.width == rows[1].toolbar.width &&
+            std::abs(compactRail.height - compactHeight) < .01 &&
+            std::abs(compactRail.y + compactRail.height / 2 - 500) < .01,
+            "master off keeps the revealed source centered with three button slots");
+        const auto lastButton = SourceControlButtonRect(compactRows[1], 2);
+        check(std::abs(lastButton.y + lastButton.height - compactRail.y - compactRail.height) < .01,
+            "the stop button ends at the shortened native rail");
+        frame.touchbackMasterEnabled = true;
+        model.Update(frame, 1280, 1000, 96, 10);
+        check(model.Rows(10)[1].visible && model.Rows(10)[1].toolbar.height == rows[1].toolbar.height,
+            "reenabling the master restores the four slots without a new reveal");
         check(!model.Rows(3011)[1].visible,"idle toolbar expires");
         model.Hold(b,true,20);
         check(!model.Rows(3021)[1].visible,"stationary hover/focus must not pin controls beyond the idle deadline");

@@ -8,15 +8,25 @@ CMake 先生成当前版本供测试／配置读取，应用目标通过 `nearca
 
 文件缺失、损坏、计数越界或预留编号不匹配会中止，不能回退为 git describe／0。计数文件随源码保存；不同机器／工作树拥有不同本地副本，构建前应同步计数，合并时保留较大次数。同一批跨机器构建先分配一次文件并复制，再使用精确预留版本；独立本地计数不是全局分布式唯一编号。
 
-`Windows Release` 正式发布从 main 手动启动，输入逻辑版本。开发发布选择 `codex-develop` 的 workflow，开启 `development` 并填写分支和完整源码 SHA。可信 CI 在独立 `build-counter` 元数据分支保存相同文件，并用普通快进 push 原子预留次数；冲突时重新读取并递增，不使用 GitHub run_number，不改源码分支。预留成功即消费编号。正式／开发发布复用该文件，禁止同一次 run 重传既有资产。普通 PR 构建只在临时 checkout 递增，不写计数分支。包的源码清洁检查仅允许与 EXE 匹配的计数元数据变化，产品源码和子模块仍必须精确匹配验证提交。
+`Windows Release` 正式发布从 main 手动启动，输入逻辑版本。开发发布从 `codex-develop` 启动，默认选取该工作流提交作为源码。协议绑定检查先于版本号分配。可信 CI 在独立 `build-counter` 元数据分支保存相同文件，并用普通快进 push 原子预留次数；冲突时重新读取并递增，不使用 GitHub run_number，不改源码分支。预留成功即消费编号。正式／开发发布复用该文件，已发布标签和资产保持不可变。普通 PR 构建只在临时 checkout 递增，不写计数分支。包的源码清洁检查仅允许与 EXE 匹配的计数元数据变化，产品源码和子模块仍必须精确匹配验证提交。
 
 同一批构建的 EXE 版本、包文件名、版本声明、GitHub tag/release 和 Mosapi 版本一致，tag 为 `vX.Y.Z.Build`。发布流程先完成测试和打包，再将 tag 指向验证的 main 提交，发布 GitHub 正式 Release，上传 Mosapi alpha；Mosapi 的 beta/release 提升由人工处理。旧三段版本保留历史兼容。本规则修改本身不执行发布或创建远端计数分支。
 
-`Windows Release` 默认在 GitHub 托管 runner 编译和测试。启用 `self_hosted` 可在配置的 Windows 发布主机运行。ZIP 和校验文件暂存为保留一天的 Actions artifact。`windows-sign-release.yml` 使用 `nearcast-windows-signing` Runner group，签名和 MSI 工具来自 workflow 固定的 main 提交。它对主程序及工具 EXE 签名并重建三份 ZIP，再用已签名的程序生成并签名 MSI。签名必须匹配主机的 `cer.cer` 且具有有效时间戳。GitHub 发布前会核对八个资产的 SHA-256，Mosapi 上传后会下载四个公开资产，与 GitHub 上的文件比对。
+`Windows Release` 默认在自托管 Windows 签名机编译、测试、签名和发布。显式设置 `self_hosted=false` 时，托管构建的 ZIP 和校验文件通过保留一天的 Actions artifact 交给签名机。`windows-sign-release.yml` 使用 `nearcast-windows-signing` Runner group，签名和 MSI 工具来自 workflow 固定的 main 提交。它对主程序及工具 EXE 签名，再用已签名的程序生成并签名 MSI。签名必须匹配主机的 `cer.cer` 且具有有效时间戳。发布阶段拆分签名工具，独立发布 `NearCast-Tools-vX.Y.Z.Build-windows-x64.zip`，Launcher 继续使用原名的 script-tools ZIP。GitHub 发布核对四份 ZIP、MSI 及其五份 SHA-256 文件。Mosapi 继续使用 MSI 与 script-tools 的四个资产并核对下载字节。
 
 Runner group 需要允许 `Mostorm-Labs/NearCast` 使用 `Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@refs/heads/main`。签名 runner 使用 `self-hosted`、`Windows`、`X64` 标签，运行账号需能访问签名令牌和时间戳服务。签名工具默认从 runner 安装目录下的 `signingtool` 读取，也可以通过 Actions Variable `WINDOWS_SIGNING_TOOL_DIR` 指定路径。`MOSAPI_TOKEN` 沿用仓库的 Actions Secret。
 
 Windows 文件版本资源的每段受 16 位限制，Build 最大为 65535；到达上限前必须迁移构建身份方案，流程不会悄然回绕。Windows Installer 的 ProductVersion 只比较前三段，安装包文件名和 EXE 显示完整四段。相同 X.Y.Z 不同 Build 的替换不能依赖 MSI 第四段比较；通过相同产品版本的重大升级机制处理，必须验证升级和回滚路径。版本选择与脚本包校验始终精确比较完整四段，旧三段版本按 Build 0 排序。
+
+从 codex-develop 的当前提交启动自托管开发发布时，构建、验证、签名、生成 MSI 和发布都在签名机的同一个任务中完成。构建包在本机交给固定版本的签名工具，GitHub Release 和 Mosapi 使用同一份已签名的本地文件。GitHub 按发布标签记录的 SHA-256 核对上传结果，Mosapi 发布后核对四个公开文件。此路径也适用于从 main 启动的自托管正式发布。
+
+## 签名后续传
+
+同机任务在签名后将完整包和哈希清单归档到签名机的
+`%LOCALAPPDATA%\NearCastReleaseCI\signed-releases\<tag>`。如果发布中断，
+从原分支提交 `resume_signed_tag` 可复用该批文件和版本号。续传使用原签名任务的
+GitHub 清单摘要核对本地包，跳过草稿中摘要相同的文件，再发布和验证两个平台。
+两处发布都通过后清理本地归档。
 
 ## 分支测试版与 Mosapi 补传
 

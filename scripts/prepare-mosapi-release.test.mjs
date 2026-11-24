@@ -4,7 +4,7 @@ import {mkdtemp, writeFile, rm} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publicAssets, releaseAssets, verifyAssetHashes, signedReleasePublished, signedBuildRunner, recoveredReleasePublished} from './prepare-mosapi-release.mjs';
+import {publicAssets, releaseAssets, verifyAssetHashes, signedReleasePublished, signedBuildRunner, recoveredReleasePublished, archivedSignedJob, resumedLocalPublication} from './prepare-mosapi-release.mjs';
 
 const tag = 'v1.0.12.160';
 const names = ['NearCast-1.0.12.160-windows-x64.msi', 'NearCast-v1.0.12.160-script-tools.zip'];
@@ -65,6 +65,30 @@ test('publication from a signed local build requires both verified runs on the s
   assert.equal(recoveredReleasePublished(publishRun, [{...publishJob, runner_id:463}], source, tooling, 462), false);
   assert.equal(recoveredReleasePublished(publishRun, [{...publishJob, steps:publishJob.steps.slice(0, 1)}], source, tooling, 462), false);
   assert.equal(recoveredReleasePublished({...publishRun, head_sha:source}, [publishJob], source, tooling, 462), false);
+});
+test('standard resume requires the archived build and the original signing runner', () => {
+  const source = 'a'.repeat(40);
+  const project = {full_name:'Mostorm-Labs/NearCast'};
+  const metadata = {path:'.github/workflows/windows-release.yml', event:'workflow_dispatch',
+    head_branch:'codex-develop', repository:project, head_repository:project};
+  const build = {...metadata, head_sha:source, display_title:'Windows 1.0.12 @ ' + source};
+  const success = name => ({name, conclusion:'success'});
+  const runner = {runner_id:462, runner_name:'windows-signing-0', runner_group_name:'nearcast-windows-signing'};
+  const original = {...runner, id:123, name:'Build and validate Windows x64', steps:[
+    success('Test'), success('Sign and verify local Windows packages'),
+    success('Separate the signed local tools from the Launcher scripts'), success('Preserve signed packages'),
+  ]};
+  const resume = {...metadata, display_title:'Resume signed Windows ' + tag};
+  const publisher = {...runner, name:'Resume signed Windows release', steps:[
+    success('Restore verified signed packages'), success('Publish local signed GitHub Release'),
+  ]};
+  assert.equal(archivedSignedJob(build, [original], source), original);
+  assert.equal(archivedSignedJob(build, [{...original, steps:original.steps.slice(0,-1)}], source), undefined);
+  assert.equal(archivedSignedJob({...build, head_branch:'codex/other'}, [original], source), undefined);
+  assert.equal(resumedLocalPublication(resume, [publisher], tag, original), true);
+  assert.equal(resumedLocalPublication(resume, [{...publisher, runner_id:463}], tag, original), false);
+  assert.equal(resumedLocalPublication(resume, [{...publisher, steps:publisher.steps.slice(0,1)}], tag, original), false);
+  assert.equal(resumedLocalPublication({...resume, head_branch:'main'}, [publisher], 'v2.0.0.5', original), false);
 });
 test('only exact published asset pairs are eligible', () => {
   assert.equal(releaseAssets(tag, release).length, 4);

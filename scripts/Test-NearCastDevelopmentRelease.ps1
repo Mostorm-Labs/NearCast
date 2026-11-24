@@ -22,6 +22,9 @@ $previousLocation = Get-Location
 $workflow = Get-Content (Join-Path (Split-Path $scripts -Parent) '.github/workflows/windows-release.yml') -Raw
 Assert ($workflow.Contains('nearcast-airplay-payload-v2-')) 'Dependency cache namespace must exclude legacy whole-root payloads'
 Assert (!$workflow.Contains('path: third_party/prebuilt/airplay')) 'Dependency cache must not overwrite tracked root documentation'
+Assert ($workflow -match '(?m)^      self_hosted:\n(?:        .+\n)*        default: true$') 'Windows Release must default to the signing host'
+Assert ($workflow.IndexOf('Verify protocol build inputs') -lt $workflow.IndexOf('Identify release channel')) 'Validate the protocol contract before reserving a build number'
+Assert ($workflow.Contains('resume_signed_tag:') -and $workflow.Contains('Restore verified signed packages')) 'A signed batch must have a publishing-only entry point'
 function FixtureGit {
     $result = & git.exe @args
     if ($LASTEXITCODE -ne 0) { throw "Fixture git failed: $($args -join ' ')" }
@@ -67,6 +70,9 @@ try {
     $env:RUNNER_TEMP = $tempRoot
     $initialize = Join-Path $tooling 'scripts/Initialize-NearCastDevelopmentRelease.ps1'
     $params = @{ Version = '1.0.12'; SourceBranch = 'codex/source'; SourceCommit = $sourceCommit; ToolingCommit = $toolingCommit }
+    & $initialize @params -ValidateOnly
+    Assert (!(FixtureGit ls-remote --heads origin refs/heads/build-counter)) 'Source validation consumed a build number'
+    Assert (!(Test-Path -LiteralPath $env:GITHUB_OUTPUT)) 'Source validation produced release outputs'
     & $initialize @params
     $output = Get-Content $env:GITHUB_OUTPUT -Raw
     Assert ($output.Contains('tag=v1.0.12.999') -and $output.Contains('prerelease=true') -and $output.Contains('make-latest=false') -and $output.Contains('mosapi-channel=alpha')) 'Prerelease identity is incorrect'

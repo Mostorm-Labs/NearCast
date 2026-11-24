@@ -1,27 +1,35 @@
 name: Windows Release
-run-name: Windows ${{ inputs.version }} · source ${{ inputs.source_branch || 'main' }} @ ${{ inputs.source_commit || github.sha }}
+run-name: >-
+  ${{ inputs.resume_signed_tag && format('Resume signed Windows {0}', inputs.resume_signed_tag) ||
+      format('Windows {0} · source {1} @ {2}', inputs.version,
+        (inputs.development || github.ref_name == 'codex-develop') && (inputs.source_branch || github.ref_name) || 'main',
+        ((inputs.development || github.ref_name == 'codex-develop') && inputs.source_commit) || github.sha) }}
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Logical semantic version (X.Y.Z)
-        required: true
+        description: Logical version for a new build (X.Y.Z)
+        required: false
         type: string
       development:
-        description: Publish a development prerelease and Mosapi alpha
+        description: Publish a development prerelease (automatic on codex-develop)
         type: boolean
         default: false
       existing_tag:
         description: Upload an existing validated GitHub release to Mosapi alpha without rebuilding
         type: string
         default: ""
-      source_branch:
-        description: Exact development source branch (codex-develop or codex/<branch>)
+      resume_signed_tag:
+        description: Resume publishing a signed local batch, for example v1.0.12.226
         type: string
-        default: codex/touchback-rx-joint-debug
+        default: ""
+      source_branch:
+        description: Override the development source branch
+        type: string
+        default: ""
       source_commit:
-        description: Full 40-character development source commit (must be branch tip)
+        description: Override the source with an exact development branch tip
         type: string
       receiver_test_fixture_commit:
         description: Reviewed receiver test fixture commit for an older development snapshot
@@ -32,9 +40,9 @@ on:
         type: boolean
         default: false
       self_hosted:
-        description: Use the configured Windows host for the entire release
+        description: Build, sign, and publish on the Windows signing host
         type: boolean
-        default: false
+        default: true
 
 concurrency:
   # A tag is immutable, but this also prevents an accidental duplicate run
@@ -58,7 +66,7 @@ env:
 jobs:
   native_touch_diagnostics:
     name: Diagnose native touch on signing host
-    if: ${{ inputs.native_touch_diagnostics && inputs.self_hosted && github.ref == 'refs/heads/codex-develop' }}
+    if: ${{ inputs.native_touch_diagnostics && inputs.resume_signed_tag == '' && inputs.self_hosted && github.ref == 'refs/heads/codex-develop' }}
     runs-on:
       group: nearcast-windows-signing
       labels: [self-hosted, Windows, X64]
@@ -116,9 +124,9 @@ jobs:
           retention-days: 3
 
   release:
-    if: ${{ !inputs.native_touch_diagnostics && inputs.existing_tag == '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
+    if: ${{ !inputs.native_touch_diagnostics && inputs.resume_signed_tag == '' && inputs.existing_tag == '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
     name: Build and validate Windows x64
-    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || (inputs.development && 'windows-2025-vs2026' || 'windows-2022') }}
+    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || ((inputs.development || github.ref_name == 'codex-develop') && 'windows-2025-vs2026' || 'windows-2022') }}
     permissions:
       contents: write
       actions: read
@@ -128,6 +136,8 @@ jobs:
       prerelease: ${{ steps.release_identity.outputs.prerelease }}
       make-latest: ${{ steps.release_identity.outputs.make-latest }}
       local-release: ${{ steps.release_identity.outputs.local-release }}
+      source-branch: ${{ steps.release_identity.outputs.source-branch }}
+      source-commit: ${{ steps.release_identity.outputs.source-commit }}
 
     env:
       GIT_CONFIG_COUNT: '2'
@@ -135,11 +145,13 @@ jobs:
       GIT_CONFIG_VALUE_0: 'true'
       GIT_CONFIG_KEY_1: http.https://github.com/.version
       GIT_CONFIG_VALUE_1: HTTP/1.1
+      DEVELOPMENT_RELEASE: ${{ inputs.development || github.ref_name == 'codex-develop' }}
       LOCAL_WINDOWS_RELEASE: >-
         ${{ inputs.self_hosted &&
         ((github.ref == 'refs/heads/main' && !inputs.development) ||
-         (github.ref == 'refs/heads/codex-develop' && inputs.development &&
-          inputs.source_branch == 'codex-develop' && inputs.source_commit == github.sha)) }}
+         (github.ref == 'refs/heads/codex-develop' &&
+          (!inputs.source_branch || inputs.source_branch == 'codex-develop') &&
+          (!inputs.source_commit || inputs.source_commit == github.sha))) }}
       NEARCAST_RELEASE_WORKSPACE: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}
       NEARCAST_UI_ARTIFACTS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}/artifacts/tool-ui
       NODE_OPTIONS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
@@ -186,10 +198,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ inputs.development && inputs.source_commit || github.sha }}
+          ref: ${{ (inputs.development || github.ref_name == 'codex-develop') && inputs.source_commit || github.sha }}
 
       - name: Checkout prerelease tooling
-        if: inputs.development
+        if: env.DEVELOPMENT_RELEASE == 'true'
         shell: powershell
         run: |
           git worktree prune --expire now
@@ -201,34 +213,89 @@ jobs:
         if: inputs.self_hosted
         shell: powershell
         env:
-          RELEASE_TOOLING: ${{ inputs.development && '.release-tooling' || '.' }}
+          RELEASE_TOOLING: ${{ env.DEVELOPMENT_RELEASE == 'true' && '.release-tooling' || '.' }}
         run: |
           $tooling = Join-Path $env:RELEASE_TOOLING 'scripts/Initialize-NearCastWindowsRunner.ps1'
           & $tooling -NativeBuild
-
-      - name: Prepare the self-hosted Windows build environment
-        if: inputs.self_hosted
-        shell: powershell
-        run: ./scripts/Initialize-NearCastWindowsRunner.ps1 -NativeBuild
 
       - name: Setup build counter runtime
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
+      - name: Test local release tooling
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        run: node --test scripts/local-signed-release.test.mjs
+
+      - name: Validate prerelease source before restoring dependencies
+        if: env.DEVELOPMENT_RELEASE == 'true'
+        env:
+          RELEASE_LOGICAL_VERSION: ${{ inputs.version }}
+          DEVELOPMENT_SOURCE_BRANCH: ${{ inputs.source_branch || github.ref_name }}
+          DEVELOPMENT_SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
+        run: |
+          ./.release-tooling/scripts/Initialize-NearCastDevelopmentRelease.ps1 -ValidateOnly -Version $env:RELEASE_LOGICAL_VERSION -SourceBranch $env:DEVELOPMENT_SOURCE_BRANCH -SourceCommit $env:DEVELOPMENT_SOURCE_COMMIT -ToolingCommit $env:GITHUB_SHA
+
+      - name: Checkout build submodules
+        run: |
+          $ErrorActionPreference = "Stop"
+          $previousErrorActionPreference = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          git -c core.longpaths=true submodule update --init --recursive third_party/axent third_party/uxplay
+          $exitCode = $LASTEXITCODE
+          $ErrorActionPreference = $previousErrorActionPreference
+          if ($exitCode -ne 0) {
+            Write-Warning "Default submodule checkout failed; retrying UxPlay through the GitHub CI mirror."
+            git -c core.longpaths=true -c 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git' submodule update --init --recursive --force third_party/axent third_party/uxplay
+            $exitCode = $LASTEXITCODE
+          }
+          if ($exitCode -ne 0) {
+            exit $exitCode
+          }
+          foreach ($requiredPath in @(
+            "third_party/axent/CMakeLists.txt",
+            "third_party/axent/third_party/axtp-cpp-runtime/CMakeLists.txt",
+            "third_party/axent/third_party/hidapi/CMakeLists.txt",
+            "third_party/axent/third_party/IXWebSocket/CMakeLists.txt",
+            "third_party/uxplay/uxplay.cpp"
+          )) {
+            if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
+              throw "Submodule checkout is incomplete: $requiredPath"
+            }
+          }
+          # Git may resolve the physical path when it checks nested worktrees.
+          git submodule foreach --recursive 'git config --local core.longpaths true'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not enable long paths in the recursive dependency checkout.' }
+          $dependencyChanges = @(git status --porcelain --untracked-files=no -- third_party/axent third_party/uxplay)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check the recursive dependency checkout.' }
+          if ($dependencyChanges.Count) {
+            $dependencyChanges | Write-Host
+            throw 'The build dependencies differ from the pinned checkout.'
+          }
+
+      - name: Verify protocol build inputs
+        run: |
+          if ($env:DEVELOPMENT_RELEASE -eq 'true') {
+            & ./.release-tooling/scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD
+          } else {
+            .\scripts\Set-UnifiedBuildInputs.ps1
+          }
+          node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-versioning.mjs check
+          if ($LASTEXITCODE -ne 0) { throw "Protocol metadata check failed" }
+
       - name: Identify release channel
         id: release_identity
         env:
           RELEASE_LOGICAL_VERSION: ${{ inputs.version }}
-          DEVELOPMENT_SOURCE_BRANCH: ${{ inputs.source_branch }}
-          DEVELOPMENT_SOURCE_COMMIT: ${{ inputs.source_commit }}
+          DEVELOPMENT_SOURCE_BRANCH: ${{ inputs.source_branch || github.ref_name }}
+          DEVELOPMENT_SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
           TEST_FIXTURE_COMMIT: ${{ inputs.receiver_test_fixture_commit }}
         run: |
-          if ($env:TEST_FIXTURE_COMMIT -and ('${{ inputs.development }}' -ne 'true' -or
+          if ($env:TEST_FIXTURE_COMMIT -and ($env:DEVELOPMENT_RELEASE -ne 'true' -or
               $env:TEST_FIXTURE_COMMIT -notmatch '^[a-f0-9]{40}$')) {
             throw 'The receiver fixture commit requires an exact SHA and development mode.'
           }
-          if ('${{ inputs.development }}' -eq 'true') {
+          if ($env:DEVELOPMENT_RELEASE -eq 'true') {
             if ($env:GITHUB_REF -notin 'refs/heads/main', 'refs/heads/codex-develop') {
               throw 'Dispatch signed development releases from main or codex-develop.'
             }
@@ -237,6 +304,8 @@ jobs:
               -SourceCommit $env:DEVELOPMENT_SOURCE_COMMIT -ToolingCommit $env:GITHUB_SHA
           } else {
             if ('${{ github.ref }}' -ne 'refs/heads/main') { throw 'Dispatch releases from main only' }
+            $env:DEVELOPMENT_SOURCE_BRANCH = 'main'
+            $env:DEVELOPMENT_SOURCE_COMMIT = $env:GITHUB_SHA
             if ($env:GITHUB_RUN_ATTEMPT -ne '1') { throw 'Start a new release run to reserve a fresh file build counter' }
             $logical = $env:RELEASE_LOGICAL_VERSION
             if ($logical -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw 'Expected a semantic X.Y.Z version' }
@@ -273,6 +342,8 @@ jobs:
             # Mosapi stays alpha until a human explicitly promotes it.
             "mosapi-channel=alpha" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
+          "source-branch=$env:DEVELOPMENT_SOURCE_BRANCH" >> $env:GITHUB_OUTPUT
+          "source-commit=$env:DEVELOPMENT_SOURCE_COMMIT" >> $env:GITHUB_OUTPUT
           "local-release=$env:LOCAL_WINDOWS_RELEASE" >> $env:GITHUB_OUTPUT
 
       - name: Resolve NearHub Cast Debugger
@@ -443,56 +514,9 @@ jobs:
           restore-keys: |
             nearcast-debugger-${{ runner.os }}-
 
-      - name: Checkout build submodules
-        run: |
-          $ErrorActionPreference = "Stop"
-          $previousErrorActionPreference = $ErrorActionPreference
-          $ErrorActionPreference = "Continue"
-          git -c core.longpaths=true submodule update --init --recursive third_party/axent third_party/uxplay
-          $exitCode = $LASTEXITCODE
-          $ErrorActionPreference = $previousErrorActionPreference
-          if ($exitCode -ne 0) {
-            Write-Warning "Default submodule checkout failed; retrying UxPlay through the GitHub CI mirror."
-            git -c core.longpaths=true -c 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git' submodule update --init --recursive --force third_party/axent third_party/uxplay
-            $exitCode = $LASTEXITCODE
-          }
-          if ($exitCode -ne 0) {
-            exit $exitCode
-          }
-          foreach ($requiredPath in @(
-            "third_party/axent/CMakeLists.txt",
-            "third_party/axent/third_party/axtp-cpp-runtime/CMakeLists.txt",
-            "third_party/axent/third_party/hidapi/CMakeLists.txt",
-            "third_party/axent/third_party/IXWebSocket/CMakeLists.txt",
-            "third_party/uxplay/uxplay.cpp"
-          )) {
-            if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
-              throw "Submodule checkout is incomplete: $requiredPath"
-            }
-          }
-          # Git may resolve the physical path when it checks nested worktrees.
-          git submodule foreach --recursive 'git config --local core.longpaths true'
-          if ($LASTEXITCODE -ne 0) { throw 'Could not enable long paths in the recursive dependency checkout.' }
-          $dependencyChanges = @(git status --porcelain --untracked-files=no -- third_party/axent third_party/uxplay)
-          if ($LASTEXITCODE -ne 0) { throw 'Could not check the recursive dependency checkout.' }
-          if ($dependencyChanges.Count) {
-            $dependencyChanges | Write-Host
-            throw 'The build dependencies differ from the pinned checkout.'
-          }
-
       - name: Validate prerelease tooling
-        if: inputs.development
+        if: env.DEVELOPMENT_RELEASE == 'true'
         run: ./.release-tooling/scripts/Test-NearCastDevelopmentRelease.ps1 -SourceRoot $PWD
-
-      - name: Verify protocol build inputs
-        run: |
-          if ('${{ inputs.development }}' -eq 'true') {
-            & ./.release-tooling/scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD
-          } else {
-            .\scripts\Set-UnifiedBuildInputs.ps1
-          }
-          node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/axtp-versioning.mjs check
-          if ($LASTEXITCODE -ne 0) { throw "Protocol metadata check failed" }
 
       - name: Verify generated protocol artifacts
         run: |
@@ -644,7 +668,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $packager = './scripts/Package-NearCast-Windows.ps1'
           $packageOptions = @{}
-          if ('${{ inputs.development }}' -eq 'true') {
+          if ($env:DEVELOPMENT_RELEASE -eq 'true') {
             $packager = './.release-tooling/scripts/Package-NearCast-Windows.ps1'
             $packageOptions = @{ SourceRoot = "$PWD"; DevelopmentSnapshot = $true }
           }
@@ -845,13 +869,21 @@ jobs:
           RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
         run: ./scripts/Update-NearCastToolsSigningArchive.ps1 -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Publish
 
+      - name: Preserve signed packages
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+          SOURCE_BRANCH: ${{ github.ref_name }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: node scripts/local-signed-release.mjs save $env:RELEASE_TAG
+
       - name: Publish local signed GitHub Release
         if: env.LOCAL_WINDOWS_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
-          SOURCE_BRANCH: ${{ inputs.development && inputs.source_branch || 'main' }}
-          SOURCE_COMMIT: ${{ github.sha }}
+          SOURCE_BRANCH: ${{ steps.release_identity.outputs.source-branch }}
+          SOURCE_COMMIT: ${{ steps.release_identity.outputs.source-commit }}
           PRERELEASE: ${{ steps.release_identity.outputs.prerelease }}
           MAKE_LATEST: ${{ steps.release_identity.outputs.make-latest }}
         run: |
@@ -875,6 +907,13 @@ jobs:
           wechat-webhook-key: ${{ secrets.WECOM_ROBOTS_KEY }}
           working-directory: ${{ env.NEARCAST_RELEASE_WORKSPACE }}
           use-local-assets: 'true'
+
+      - name: Remove completed local release archive
+        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        continue-on-error: true
+        env:
+          RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
+        run: node scripts/local-signed-release.mjs complete $env:RELEASE_TAG
 
       - name: Transfer validated packages to the signer
         if: env.LOCAL_WINDOWS_RELEASE != 'true'
@@ -914,6 +953,79 @@ jobs:
           Write-Warning 'Optional Actions diagnostics upload failed; inspect storage quota. Release/test commands remain mandatory and their text logs are retained.'
           'Actions diagnostics could not be uploaded. Mandatory validation and GitHub Release asset upload remain strict.' >> $env:GITHUB_STEP_SUMMARY
 
+  resume:
+    name: Resume signed Windows release
+    if: ${{ inputs.resume_signed_tag != '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
+    runs-on:
+      group: nearcast-windows-signing
+      labels: [self-hosted, Windows, X64]
+    permissions:
+      contents: write
+      actions: read
+      checks: read
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: ${{ vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
+    env:
+      GIT_CONFIG_COUNT: '2'
+      GIT_CONFIG_KEY_0: core.longpaths
+      GIT_CONFIG_VALUE_0: 'true'
+      GIT_CONFIG_KEY_1: http.https://github.com/.version
+      GIT_CONFIG_VALUE_1: HTTP/1.1
+      NODE_OPTIONS: ${{ vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
+    steps:
+      - name: Check resume inputs
+        shell: powershell
+        working-directory: .
+        env:
+          WANT_SIGNING_HOST: ${{ inputs.self_hosted }}
+          EXISTING_TAG: ${{ inputs.existing_tag }}
+          TOUCH_DIAGNOSTICS: ${{ inputs.native_touch_diagnostics }}
+          RESUME_TAG: ${{ inputs.resume_signed_tag }}
+        run: |
+          if ($env:WANT_SIGNING_HOST -ne 'true' -or $env:EXISTING_TAG -or $env:TOUCH_DIAGNOSTICS -eq 'true' -or
+              $env:RESUME_TAG -notmatch '^v\d+\.\d+\.\d+\.\d+$') {
+            throw 'Resume requires one exact signed tag and the signing host.'
+          }
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Initialize the signing host for publication
+        shell: powershell
+        run: ./scripts/Initialize-NearCastWindowsRunner.ps1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Restore verified signed packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESUME_TAG: ${{ inputs.resume_signed_tag }}
+        run: node scripts/local-signed-release.mjs restore $env:RESUME_TAG
+
+      - name: Publish local signed GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/publish-windows-release.sh
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }
+
+      - name: Publish the same local assets to Mosapi
+        uses: ./.github/actions/publish-mosapi
+        with:
+          github-token: ${{ github.token }}
+          mosapi-token: ${{ secrets.MOSAPI_TOKEN }}
+          working-directory: ${{ vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
+          use-local-assets: 'true'
+
+      - name: Remove completed local release archive
+        continue-on-error: true
+        run: node scripts/local-signed-release.mjs complete $env:RELEASE_TAG
+
   sign:
     name: Sign Windows Release
     needs: release
@@ -921,7 +1033,7 @@ jobs:
     uses: Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@main
     with:
       tag: ${{ needs.release.outputs.tag }}
-      source_commit: ${{ inputs.development && inputs.source_commit || github.sha }}
+      source_commit: ${{ needs.release.outputs.source-commit }}
 
   publish:
     name: Publish signed GitHub Release
@@ -951,8 +1063,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
-          SOURCE_BRANCH: ${{ inputs.development && inputs.source_branch || 'main' }}
-          SOURCE_COMMIT: ${{ inputs.development && inputs.source_commit || github.sha }}
+          SOURCE_BRANCH: ${{ needs.release.outputs.source-branch }}
+          SOURCE_COMMIT: ${{ needs.release.outputs.source-commit }}
           PRERELEASE: ${{ needs.release.outputs.prerelease }}
           MAKE_LATEST: ${{ needs.release.outputs.make-latest }}
         run: |
@@ -969,7 +1081,7 @@ jobs:
       run:
         shell: pwsh
     needs: [release, publish]
-    if: ${{ !inputs.native_touch_diagnostics && !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
+    if: ${{ !inputs.native_touch_diagnostics && inputs.resume_signed_tag == '' && !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
 
     env:
       RELEASE_TAG: ${{ inputs.existing_tag || needs.release.outputs.tag }}

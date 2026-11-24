@@ -133,6 +133,24 @@ export function recoveredReleasePublished(run, jobs, sourceCommit, toolingCommit
       succeededSteps(job, ['Verify signed files and build provenance', 'Publish recovered signed GitHub Release']));
 }
 
+export function archivedSignedJob(run, jobs, sourceCommit) {
+  if (!ownReleaseRun(run) || !releaseWorkflowMatches(run, sourceCommit, sourceCommit) ||
+      !['main', 'codex-develop'].includes(run.head_branch)) return undefined;
+  return jobs.find(job => job.name === 'Build and validate Windows x64' &&
+    job.runner_group_name === 'nearcast-windows-signing' && job.runner_id > 0 &&
+    succeededSteps(job, ['Test', 'Sign and verify local Windows packages',
+      'Separate the signed local tools from the Launcher scripts', 'Preserve signed packages']));
+}
+
+export function resumedLocalPublication(run, jobs, tag, buildJob) {
+  return ownReleaseRun(run) && run.event === 'workflow_dispatch' &&
+    run.path?.split('@')[0] === '.github/workflows/windows-release.yml' &&
+    run.display_title === 'Resume signed Windows ' + tag &&
+    jobs.some(job => job.name === 'Resume signed Windows release' &&
+      job.runner_group_name === 'nearcast-windows-signing' && job.runner_id === buildJob.runner_id &&
+      succeededSteps(job, ['Restore verified signed packages', 'Publish local signed GitHub Release']));
+}
+
 export function signedReleasePublished(run, jobs, sourceCommit, toolingCommit) {
   return releaseWorkflowMatches(run, sourceCommit, toolingCommit) &&
     (localReleasePublished(run, jobs, sourceCommit, toolingCommit) ||
@@ -174,21 +192,22 @@ async function main() {
   const release = await githubJson(`releases/tags/${encodeURIComponent(tag ?? '')}`);
   const names = releaseAssets(tag, release);
   let ref = (await githubJson(`git/ref/tags/${tag}`)).object;
-  let releaseRunId, signedBuildRunId, toolingCommit, publishedDigests;
+  let releaseRunId, signedBuildRunId, toolingCommit, publishedDigests, localArchive;
   while (ref.type === 'tag') {
     const annotation = await githubJson(`git/tags/${ref.sha}`);
     if (!releaseRunId) {
       releaseRunId = annotation.message.match(/^Windows Release run: ([1-9]\d*)$/m)?.[1];
       toolingCommit = annotation.message.match(/^Tooling: ([a-f0-9]{40})$/m)?.[1];
       signedBuildRunId = annotation.message.match(/^Signed build run: ([1-9]\d*)$/m)?.[1];
+      localArchive = /^Local signed release: 1$/m.test(annotation.message);
       if (releaseRunId) publishedDigests = tagAssetDigests(annotation.message, release.assets);
     }
     ref = annotation.object;
   }
   if (ref.type !== 'commit' || !/^[a-f0-9]{40}$/.test(ref.sha)) throw Error('Tag does not resolve to commit');
   let verified;
-  if (useLocal && (releaseRunId !== process.env.GITHUB_RUN_ID || !publishedDigests)) {
-    throw Error('Local Mosapi assets require the current run and a published tag digest');
+  if (useLocal && (!publishedDigests || (!localArchive && releaseRunId !== process.env.GITHUB_RUN_ID))) {
+    throw Error('Local Mosapi assets require verified run provenance and a published tag digest');
   }
   if (releaseRunId) {
     const runPath = 'actions/runs/' + releaseRunId;
@@ -196,7 +215,23 @@ async function main() {
       githubJson(runPath),
       githubJson(runPath + '/jobs?filter=all&per_page=100')
     ]);
-    if (signedBuildRunId) {
+    if (localArchive) {
+      const buildJob = toolingCommit === ref.sha && publishedDigests && archivedSignedJob(run, jobs, ref.sha);
+      verified = Boolean(buildJob);
+      if (useLocal && buildJob) {
+        const current = process.env.GITHUB_RUN_ID;
+        if (current === releaseRunId) {
+          verified = localReleasePublished(run, jobs, ref.sha, toolingCommit);
+        } else {
+          if (!/^[1-9]\d*$/.test(current ?? '')) throw Error('Expected the current resume run ID');
+          const resumePath = 'actions/runs/' + current;
+          const [resume, {jobs:resumeJobs}] = await Promise.all([
+            githubJson(resumePath), githubJson(resumePath + '/jobs?per_page=100')
+          ]);
+          verified = resume.head_branch === run.head_branch && resumedLocalPublication(resume, resumeJobs, tag, buildJob);
+        }
+      }
+    } else if (signedBuildRunId) {
       if (!toolingCommit || !publishedDigests || signedBuildRunId === releaseRunId) {
         throw Error('Publication from a prior signed build requires separate runs and immutable asset digests');
       }

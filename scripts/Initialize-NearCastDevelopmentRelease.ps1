@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$SourceBranch,
     [Parameter(Mandatory)][string]$SourceCommit,
     [Parameter(Mandatory)][string]$ToolingCommit,
-    [switch]$CreateTag
+    [switch]$CreateTag,
+    [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'
 function Invoke-GitChecked {
@@ -40,6 +41,7 @@ if ((Invoke-GitChecked -C $toolingRoot rev-parse HEAD) -ne $ToolingCommit -or @(
 if ($LASTEXITCODE -eq 0) { throw 'Use the formal release workflow for main-line source' }
 if ($LASTEXITCODE -ne 1) { throw 'Cannot verify source branch ancestry' }
 $global:LASTEXITCODE = 0
+if ($ValidateOnly) { return }
 if ($CreateTag) {
     $reserved = & node (Join-Path $PSScriptRoot 'build-version.mjs') current '' (Get-Location).Path | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $reserved.logicalVersion -ne $Version -or $env:NEARCAST_RELEASE_VERSION -ne $reserved.display) { throw 'Release counter differs from the built version' }

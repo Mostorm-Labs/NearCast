@@ -1,17 +1,11 @@
 # Windows development prereleases
 
-`Windows Release` can publish a development prerelease from `codex-develop` or a
-`codex/` side branch. Its default remains a current-main formal release using
-published protocol inputs.
-
-To publish the current `codex-develop` tip through the configured signing host,
-dispatch from `codex-develop` with the same exact source and workflow commit.
+`Windows Release` uses the Windows signing host by default. Dispatch from
+`codex-develop` to build its current tip as a GitHub prerelease and Mosapi alpha.
+Dispatch from `main` for a formal release with published AXTP inputs.
 
 ```powershell
-$sourceCommit = (git rev-parse origin/codex-develop).Trim()
-gh workflow run windows-release.yml --ref codex-develop `
-  -f version=1.0.12 -f development=true -f self_hosted=true `
-  -f source_branch=codex-develop -f source_commit=$sourceCommit
+gh workflow run windows-release.yml --ref codex-develop -f version=1.0.12
 ```
 
 To publish a separate development branch, specify its exact source commit.
@@ -24,10 +18,12 @@ gh workflow run windows-release.yml --ref codex-develop `
   -f source_commit=$sourceCommit
 ```
 
-The workflow definition/tooling and product source use separate clean checkouts.
-The source must equal the exact remote branch tip and remain outside `main`
-at dispatch and again before tagging. The tag targets the product source.
-Dispatch a new run to reserve a fresh build number. Release tags are immutable.
+The workflow definition and product source use separate clean checkouts. The
+source must match the remote branch tip during preflight and remain outside
+`main` at that point. If `codex-develop` advances during a local release,
+publication accepts the validated commit while it remains in the branch history.
+A side-branch prerelease checks the exact remote tip again before publication.
+The tag targets the validated commit. A new build reserves a fresh number.
 
 Dispatch the workflow from `codex-develop`. Actions' branch column identifies
 the workflow ref, and the run title and release tag identify the product source.
@@ -91,14 +87,12 @@ records native input results without reserving a build number or publishing.
 
 ## Windows runners
 
-Development builds use the Windows Server 2025 / Visual Studio 2026 runner to
-match the tested local compiler; VS 2022 rejects current embedded UI string
-literals with C2026. Formal builds retain their existing Windows 2022 runner.
-
-Set `self_hosted=true` when dispatching from the exact `codex-develop` tip.
-The `nearcast-windows-signing` host builds, tests, and signs in one job, then
-publishes the same local packages to GitHub Release and Mosapi alpha.
-GitHub-hosted builds hand off their packages to the signing host through Actions artifacts.
+The default `nearcast-windows-signing` host builds, tests, and signs in
+one job, then publishes the local packages to GitHub Release and Mosapi alpha.
+Set `self_hosted=false` to explicitly use GitHub-hosted build capacity.
+Hosted development builds use Windows Server 2025 / Visual Studio 2026.
+Hosted formal builds use Windows 2022. Hosted builds transfer packages through
+Actions artifacts.
 The runner account needs x64 MSVC 14.50 or newer, a Windows SDK, CMake, Ninja,
 Git for Windows, GitHub CLI, PowerShell 7, Bonjour, and an interactive session for UI tests.
 The workflow installs Node. Put the x64 MSVC Rust toolchain and Cargo under
@@ -113,3 +107,24 @@ checks the archive against the locked SHA-256.
 When the runner's working directory contains spaces, set the repository
 variable `WINDOWS_RELEASE_WORKSPACE` to a space-free junction to the same
 NearCast checkout. The runner uses that path for Windows build and test scripts.
+
+## Resume a signed local batch
+
+If publication stops after **Preserve signed packages** succeeds, dispatch from
+the original release branch with the exact tag in `resume_signed_tag`. For example,
+for a signed prerelease that already reserved build 226:
+
+```powershell
+gh workflow run windows-release.yml --ref codex-develop -f resume_signed_tag=v1.0.12.226
+```
+
+The signing runner keeps the staged packages and original run receipt under
+`%LOCALAPPDATA%\NearCastReleaseCI\signed-releases\<tag>`. Resume verifies the
+original signing job, its GitHub manifest receipt, and all local package hashes.
+It publishes the original tag and version, skips exact assets already present in
+a draft, and verifies GitHub Release and Mosapi alpha. Successful publication
+clears the local archive. A retained archive belongs to its original signing
+host and requires that build's GitHub check record.
+
+Use `existing_tag` to backfill Mosapi from an already published GitHub Release
+when the local archive has been cleared.

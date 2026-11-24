@@ -87,8 +87,10 @@ records native input results without reserving a build number or publishing.
 
 ## Windows runners
 
-The default `nearcast-windows-signing` host builds, tests, and signs in
-one job, then publishes the local packages to GitHub Release and Mosapi alpha.
+The default `windows-ci-01` service builds and signs in one job, then publishes
+the local packages to GitHub Release and Mosapi alpha. On this host, the CTest
+step runs in the dedicated `NearCastRxUi` desktop session. The service waits
+for the result of the same build before it signs the package.
 Set `self_hosted=false` to explicitly use GitHub-hosted build capacity.
 Hosted development builds use Windows Server 2025 / Visual Studio 2026.
 Hosted formal builds use Windows 2022. Hosted builds transfer packages through

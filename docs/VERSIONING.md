@@ -41,18 +41,20 @@ GitHub 清单摘要核对本地包，跳过草稿中摘要相同的文件，再�
 已经存在的相同版本会下载核验四个公开资产，完全一致时跳过重复上传；
 缺少资产、渠道或内容不一致时停止。管理 token 仅供 Actions 使用。
 
-## 双 Runner 构建与签名
+## 本机 Runner 构建与签名
 
 `main` 和 `codex-develop` 的常规 Windows 发布使用 `windows-build-signing`。
 独立签名工作流 `windows-sign-release.yml` 同样使用该组。
-新 Runner 同时具备 `self-hosted`、`Windows`、`X64`、`build` 和各自同名标签。
-新主机使用 `C:\DevTools\AutoSigning`，两个 Runner 共用签名锁并各自使用任务工作区。
+RX 使用 `windows-ci-01`，具备 `self-hosted`、`Windows`、`X64` 和 `build` 标签。
+该 Runner 按 Windows 服务运行，使用 `C:\DevTools\AutoSigning` 签名。
+主机使用专用普通用户 `NearCastRxUi` 的 Windows 登录会话运行 CTest。Runner 按实际源码提交、
+Actions 运行编号和可执行文件 SHA-256 核对这批测试结果，通过后继续打包和签名。
+执行测试期间需保持该用户的桌面会话可用。
 
 在 `main` 或 `codex-develop` 当前分支头手动运行 `Windows Release`，选择
-`runner_target=windows-ci-01` 或 `windows-ci-02`，并设 `publish=false` 可生成并保留
+`runner_target=windows-ci-01`，并设 `publish=false` 可生成并保留
 已签名的安装包、ZIP、SHA-256 和发布说明。此模式使用常规 `build-counter` 预留编号。
-默认目标是 `windows-ci`，组内任一 Runner 均可接单。
-可用仓库变量 `WINDOWS_RELEASE_RUNNER_TARGET` 覆盖默认目标。
+仓库变量 `WINDOWS_RELEASE_RUNNER_TARGET` 将默认目标定向到 `windows-ci-01`。
 旧签名机流程使用 `legacy`，指定开发侧分支的发版也走该流程。
 
 新主机的正式发布需要续传时，输入 `resume_signed_tag` 和原始 `resume_run_id`。

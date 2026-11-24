@@ -46,7 +46,7 @@ on:
       runner_target:
         description: Windows release runner group or exact runner
         type: choice
-        options: [default, legacy, windows-ci, windows-ci-01, windows-ci-02]
+        options: [default, legacy, windows-ci, windows-ci-01]
         default: default
       publish:
         description: Publish signed assets to GitHub and Mosapi
@@ -681,6 +681,7 @@ jobs:
       - name: Test
         env:
           TEST_FIXTURE_COMMIT: ${{ inputs.receiver_test_fixture_commit }}
+          RX_DESKTOP_TESTS: ${{ needs.choose_runner.outputs.new-host }}
         run: |
           $ErrorActionPreference = "Stop"
           if ('${{ inputs.self_hosted }}' -eq 'true') {
@@ -691,6 +692,12 @@ jobs:
           if ($env:TEST_FIXTURE_COMMIT) {
             & ./.release-tooling/scripts/Invoke-NearCastReleaseCTest.ps1 -FixtureCommit $env:TEST_FIXTURE_COMMIT `
               -SourceCommit $env:NEARCAST_DEVELOPMENT_SOURCE_COMMIT -ToolingCommit $env:GITHUB_SHA
+          } elseif ($env:RX_DESKTOP_TESTS -eq 'true') {
+            $desktopTests = 'C:\DevTools\NearCastCI\RxDesktopTests\Invoke-NearCastRxDesktopTests.ps1'
+            if (!(Test-Path -LiteralPath $desktopTests -PathType Leaf)) {
+              throw 'Configure the dedicated RX desktop test account on windows-ci-01.'
+            }
+            & $desktopTests
           } else {
             ctest --test-dir build -C Release --output-on-failure
             if ($LASTEXITCODE -ne 0) { throw "CTest failed" }

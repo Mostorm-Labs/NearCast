@@ -18,15 +18,15 @@ jobs:
     name: Sign Windows packages
     if: ${{ github.event_name == 'workflow_dispatch' && contains(fromJSON('["Mostorm-Labs/NearCast/.github/workflows/windows-release.yml@refs/heads/main", "Mostorm-Labs/NearCast/.github/workflows/windows-release.yml@refs/heads/codex-develop"]'), github.workflow_ref) }}
     runs-on:
-      group: nearcast-windows-signing
-      labels: [self-hosted, Windows, X64]
+      group: windows-build-signing
+      labels: [self-hosted, Windows, X64, build]
     timeout-minutes: 35
     defaults:
       run:
         shell: powershell
     env:
       DOTNET_ROLL_FORWARD: Major
-      NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ vars.WINDOWS_SIGNING_TOOL_DIR }}
+      NEARCAST_WINDOWS_SIGNING_TOOL_DIR: 'C:\DevTools\AutoSigning'
     steps:
       - name: Verify release inputs before accessing the signing tools
         env:

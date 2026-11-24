@@ -12,9 +12,9 @@ CMake 先生成当前版本供测试／配置读取，应用目标通过 `nearca
 
 同一批构建的 EXE 版本、包文件名、版本声明、GitHub tag/release 和 Mosapi 版本一致，tag 为 `vX.Y.Z.Build`。发布流程先完成测试和打包，再将 tag 指向验证的 main 提交，发布 GitHub 正式 Release，上传 Mosapi alpha；Mosapi 的 beta/release 提升由人工处理。旧三段版本保留历史兼容。本规则修改本身不执行发布或创建远端计数分支。
 
-`Windows Release` 默认在自托管 Windows 签名机编译、测试、签名和发布。显式设置 `self_hosted=false` 时，托管构建的 ZIP 和校验文件通过保留一天的 Actions artifact 交给签名机。`windows-sign-release.yml` 使用 `nearcast-windows-signing` Runner group，签名和 MSI 工具来自 workflow 固定的 main 提交。它对主程序及工具 EXE 签名，再用已签名的程序生成并签名 MSI。签名必须匹配主机的 `cer.cer` 且具有有效时间戳。发布阶段拆分签名工具，独立发布 `NearCast-Tools-vX.Y.Z.Build-windows-x64.zip`，Launcher 继续使用原名的 script-tools ZIP。GitHub 发布核对四份 ZIP、MSI 及其五份 SHA-256 文件。Mosapi 继续使用 MSI 与 script-tools 的四个资产并核对下载字节。
+`Windows Release` 默认在自托管 Windows 签名机编译、测试、签名和发布。显式设置 `self_hosted=false` 时，托管构建的 ZIP 和校验文件通过保留一天的 Actions artifact 交给签名机。`windows-sign-release.yml` 使用 `windows-build-signing` Runner group，签名和 MSI 工具来自 workflow 固定的 main 提交。它对主程序及工具 EXE 签名，再用已签名的程序生成并签名 MSI。签名必须匹配主机的 `cer.cer` 且具有有效时间戳。发布阶段拆分签名工具，独立发布 `NearCast-Tools-vX.Y.Z.Build-windows-x64.zip`，Launcher 继续使用原名的 script-tools ZIP。GitHub 发布核对四份 ZIP、MSI 及其五份 SHA-256 文件。Mosapi 继续使用 MSI 与 script-tools 的四个资产并核对下载字节。
 
-Runner group 需要允许 `Mostorm-Labs/NearCast` 使用 `Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@refs/heads/main`。签名 runner 使用 `self-hosted`、`Windows`、`X64` 标签，运行账号需能访问签名令牌和时间戳服务。签名工具默认从 runner 安装目录下的 `signingtool` 读取，也可以通过 Actions Variable `WINDOWS_SIGNING_TOOL_DIR` 指定路径。`MOSAPI_TOKEN` 沿用仓库的 Actions Secret。
+Runner group 需要允许 `Mostorm-Labs/NearCast` 使用 `Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@refs/heads/main`。签名 Runner 使用 `self-hosted`、`Windows`、`X64`、`build` 标签，运行账号需能访问签名令牌和时间戳服务。独立签名工作流使用本机 `C:\DevTools\AutoSigning`。`MOSAPI_TOKEN` 沿用仓库的 Actions Secret。
 
 签名任务优先使用签名账号可见的 x64 .NET 8 SDK、WiX 4.0.5 和对应版本的 Util、Firewall 扩展。工作流在系统安装目录、签名账号的工具路径及 `%LOCALAPPDATA%\NearCastReleaseCI\SigningTools` 中查找。缺少 SDK 或 WiX 时安装到此持久目录，缺少的 WiX 扩展由 WiX 安装到签名账号的扩展缓存。签名步骤单独指定 .NET SDK 根目录，PowerShell 7 使用运行器配置的 Runtime。
 
@@ -40,3 +40,20 @@ GitHub 清单摘要核对本地包，跳过草稿中摘要相同的文件，再�
 或移动标签。上传前核对标签提交的成功发布记录、四个精确资产及其 SHA-256，
 已经存在的相同版本会下载核验四个公开资产，完全一致时跳过重复上传；
 缺少资产、渠道或内容不一致时停止。管理 token 仅供 Actions 使用。
+
+## 双 Runner 构建与签名
+
+`main` 和 `codex-develop` 的常规 Windows 发布使用 `windows-build-signing`。
+独立签名工作流 `windows-sign-release.yml` 同样使用该组。
+新 Runner 同时具备 `self-hosted`、`Windows`、`X64`、`build` 和各自同名标签。
+新主机使用 `C:\DevTools\AutoSigning`，两个 Runner 共用签名锁并各自使用任务工作区。
+
+在 `main` 或 `codex-develop` 当前分支头手动运行 `Windows Release`，选择
+`runner_target=windows-ci-01` 或 `windows-ci-02`，并设 `publish=false` 可生成并保留
+已签名的安装包、ZIP、SHA-256 和发布说明。此模式使用常规 `build-counter` 预留编号。
+默认目标是 `windows-ci`，组内任一 Runner 均可接单。
+可用仓库变量 `WINDOWS_RELEASE_RUNNER_TARGET` 覆盖默认目标。
+旧签名机流程使用 `legacy`，指定开发侧分支的发版也走该流程。
+
+新主机的正式发布需要续传时，输入 `resume_signed_tag` 和原始 `resume_run_id`。
+工作流按原签名任务分配 Runner，随后校验签名归档的来源和摘要。

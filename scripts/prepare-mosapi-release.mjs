@@ -91,11 +91,17 @@ function tagAssetDigests(message, assets) {
   return digests;
 }
 
+function approvedSigningRunner(job) {
+  return job.runner_group_name === 'nearcast-windows-signing' ||
+    (job.runner_group_name === 'windows-build-signing' &&
+      ['windows-ci-01', 'windows-ci-02'].includes(job.runner_name));
+}
+
 function localReleasePublished(run, jobs, sourceCommit, toolingCommit) {
   return sourceCommit === toolingCommit &&
     ['main', 'codex-develop'].includes(run.head_branch) &&
     jobs.some(job => job.name === 'Build and validate Windows x64' &&
-      job.runner_group_name === 'nearcast-windows-signing' &&
+      approvedSigningRunner(job) &&
       ['Test', 'Sign and verify local Windows packages', 'Publish local signed GitHub Release']
         .every(name => job.steps?.some(step => step.name === name && step.conclusion === 'success')));
 }
@@ -119,7 +125,7 @@ export function signedBuildRunner(run, jobs, sourceCommit) {
       !['main', 'codex-develop'].includes(run.head_branch) ||
       run.status !== 'completed' || run.conclusion !== 'failure') return undefined;
   return jobs.find(job => job.name === 'Build and validate Windows x64' &&
-    job.runner_group_name === 'nearcast-windows-signing' && job.runner_id > 0 &&
+    approvedSigningRunner(job) && job.runner_id > 0 &&
     succeededSteps(job, ['Test', 'Sign and verify local Windows packages',
       'Separate the signed local tools from the Launcher scripts']) &&
     job.steps.some(step => step.name === 'Publish local signed GitHub Release' && step.conclusion === 'failure'))?.runner_id;
@@ -129,7 +135,7 @@ export function recoveredReleasePublished(run, jobs, sourceCommit, toolingCommit
   return Number.isInteger(runnerId) && runnerId > 0 && ownReleaseRun(run) &&
     releaseWorkflowMatches(run, sourceCommit, toolingCommit) &&
     jobs.some(job => job.name === 'Publish a signed local build' &&
-      job.runner_id === runnerId && job.runner_group_name === 'nearcast-windows-signing' &&
+      job.runner_id === runnerId && approvedSigningRunner(job) &&
       succeededSteps(job, ['Verify signed files and build provenance', 'Publish recovered signed GitHub Release']));
 }
 
@@ -137,7 +143,7 @@ export function archivedSignedJob(run, jobs, sourceCommit) {
   if (!ownReleaseRun(run) || !releaseWorkflowMatches(run, sourceCommit, sourceCommit) ||
       !['main', 'codex-develop'].includes(run.head_branch)) return undefined;
   return jobs.find(job => job.name === 'Build and validate Windows x64' &&
-    job.runner_group_name === 'nearcast-windows-signing' && job.runner_id > 0 &&
+    approvedSigningRunner(job) && job.runner_id > 0 &&
     succeededSteps(job, ['Test', 'Sign and verify local Windows packages',
       'Separate the signed local tools from the Launcher scripts', 'Preserve signed packages']));
 }
@@ -147,7 +153,8 @@ export function resumedLocalPublication(run, jobs, tag, buildJob) {
     run.path?.split('@')[0] === '.github/workflows/windows-release.yml' &&
     run.display_title === 'Resume signed Windows ' + tag &&
     jobs.some(job => job.name === 'Resume signed Windows release' &&
-      job.runner_group_name === 'nearcast-windows-signing' && job.runner_id === buildJob.runner_id &&
+      approvedSigningRunner(job) && job.runner_group_name === buildJob.runner_group_name &&
+      job.runner_name === buildJob.runner_name && job.runner_id === buildJob.runner_id &&
       succeededSteps(job, ['Restore verified signed packages', 'Publish local signed GitHub Release']));
 }
 

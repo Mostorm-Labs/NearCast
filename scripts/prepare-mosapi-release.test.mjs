@@ -10,6 +10,28 @@ const tag = 'v1.0.12.160';
 const names = ['NearCast-1.0.12.160-windows-x64.msi', 'NearCast-v1.0.12.160-script-tools.zip'];
 const release = {tag_name:tag, draft:false, published_at:'2026-11-16T16:48:39Z',
   assets:names.flatMap(name => [{name}, {name:name + '.sha256'}])};
+
+test('new release and resume evidence must name one of the two runners in the dedicated group', () => {
+  const source = 'a'.repeat(40);
+  const repo = {full_name:'Mostorm-Labs/NearCast'};
+  const run = {path:'.github/workflows/windows-release.yml', event:'workflow_dispatch', head_sha:source,
+    head_branch:'main', repository:repo, head_repository:repo, display_title:'Windows @ ' + source};
+  const success = name => ({name, conclusion:'success'});
+  const job = {runner_group_name:'windows-build-signing', runner_id:1, runner_name:'windows-ci-01',
+    name:'Build and validate Windows x64', steps:[
+      success('Test'), success('Sign and verify local Windows packages'), success('Separate the signed local tools from the Launcher scripts'),
+      success('Preserve signed packages'), success('Publish local signed GitHub Release')
+    ]};
+  assert.equal(signedReleasePublished(run, [job], source, source), true);
+  assert.equal(archivedSignedJob(run, [job], source), job);
+  assert.equal(archivedSignedJob(run, [{...job, runner_name:'another-runner'}], source), undefined);
+  assert.equal(archivedSignedJob(run, [{...job, runner_group_name:'Default'}], source), undefined);
+  const resumeRun = {...run, display_title:'Resume signed Windows ' + tag};
+  const resume = {...job, name:'Resume signed Windows release', steps:[
+    success('Restore verified signed packages'), success('Publish local signed GitHub Release')]};
+  assert.equal(resumedLocalPublication(resumeRun,[resume],tag,job), true);
+  assert.equal(resumedLocalPublication(resumeRun,[{...resume,runner_group_name:'nearcast-windows-signing'}],tag,job), false);
+});
 test('a release run can validate a source from another branch only after signed publication', () => {
   const source = 'a'.repeat(40), tooling = 'c'.repeat(40);
   const run = {path:'.github/workflows/windows-release.yml', event:'workflow_dispatch',

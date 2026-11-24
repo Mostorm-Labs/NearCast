@@ -79,7 +79,12 @@ env:
 jobs:
   choose_runner:
     name: Resolve the trusted Windows release runner
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ !inputs.self_hosted && 'ubuntu-latest' ||
+          (contains(fromJSON('["windows-ci","windows-ci-01","windows-ci-02"]'),
+            (inputs.runner_target != 'default' && inputs.runner_target || vars.WINDOWS_RELEASE_RUNNER_TARGET)) &&
+          fromJSON('{"group":"windows-build-signing","labels":["self-hosted","Windows","X64","build"]}') ||
+          fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}')) }}
     permissions:
       contents: read
       actions: read
@@ -94,6 +99,10 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      - name: Locate GitHub CLI for release evidence
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: Join-Path $env:ProgramFiles 'GitHub CLI' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22

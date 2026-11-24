@@ -43,6 +43,19 @@ on:
         description: Build, sign, and publish on the Windows signing host
         type: boolean
         default: true
+      runner_target:
+        description: Windows release runner group or exact runner
+        type: choice
+        options: [default, legacy, windows-ci, windows-ci-01, windows-ci-02]
+        default: default
+      publish:
+        description: Publish signed assets to GitHub and Mosapi
+        type: boolean
+        default: true
+      resume_run_id:
+        description: Original GitHub Actions run ID for a signed archive
+        type: string
+        default: ""
 
 concurrency:
   # A tag is immutable, but this also prevents an accidental duplicate run
@@ -64,7 +77,35 @@ env:
   MOSAPI_PRODUCT_SLUG: nearcast-rx-windows
 
 jobs:
+  choose_runner:
+    name: Resolve the trusted Windows release runner
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      selector: ${{ steps.select.outputs.selector }}
+      new-host: ${{ steps.select.outputs.new-host }}
+      resume-selector: ${{ steps.select.outputs.resume-selector }}
+      resume-new-host: ${{ steps.select.outputs.resume-new-host }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_INPUTS: ${{ toJSON(inputs) }}
+          DEFAULT_RUNNER_TARGET: ${{ vars.WINDOWS_RELEASE_RUNNER_TARGET }}
+        run: node scripts/select-windows-release-runner.mjs
+
   native_touch_diagnostics:
+    needs: choose_runner
     name: Diagnose native touch on signing host
     if: ${{ inputs.native_touch_diagnostics && inputs.resume_signed_tag == '' && inputs.self_hosted && github.ref == 'refs/heads/codex-develop' }}
     runs-on:
@@ -124,9 +165,10 @@ jobs:
           retention-days: 3
 
   release:
+    needs: choose_runner
     if: ${{ !inputs.native_touch_diagnostics && inputs.resume_signed_tag == '' && inputs.existing_tag == '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
     name: Build and validate Windows x64
-    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || ((inputs.development || github.ref_name == 'codex-develop') && 'windows-2025-vs2026' || 'windows-2022') }}
+    runs-on: ${{ inputs.self_hosted && fromJSON(needs.choose_runner.outputs.selector) || ((inputs.development || github.ref_name == 'codex-develop') && 'windows-2025-vs2026' || 'windows-2022') }}
     permissions:
       contents: write
       actions: read
@@ -152,14 +194,14 @@ jobs:
          (github.ref == 'refs/heads/codex-develop' &&
           (!inputs.source_branch || inputs.source_branch == 'codex-develop') &&
           (!inputs.source_commit || inputs.source_commit == github.sha))) }}
-      NEARCAST_RELEASE_WORKSPACE: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}
-      NEARCAST_UI_ARTIFACTS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}/artifacts/tool-ui
-      NODE_OPTIONS: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
+      NEARCAST_RELEASE_WORKSPACE: ${{ inputs.self_hosted && needs.choose_runner.outputs.new-host != 'true' && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}
+      NEARCAST_UI_ARTIFACTS: ${{ inputs.self_hosted && needs.choose_runner.outputs.new-host != 'true' && vars.WINDOWS_RELEASE_WORKSPACE || github.workspace }}/artifacts/tool-ui
+      NODE_OPTIONS: ${{ inputs.self_hosted && needs.choose_runner.outputs.new-host != 'true' && vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
 
     defaults:
       run:
         shell: pwsh
-        working-directory: ${{ inputs.self_hosted && vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
+        working-directory: ${{ inputs.self_hosted && needs.choose_runner.outputs.new-host != 'true' && vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
 
     steps:
       - name: Clear inherited sparse checkout metadata on the release runner
@@ -801,7 +843,7 @@ jobs:
         if: env.LOCAL_WINDOWS_RELEASE == 'true'
         shell: powershell
         env:
-          NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ vars.WINDOWS_SIGNING_TOOL_DIR }}
+          NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ needs.choose_runner.outputs.new-host == 'true' && 'C:\DevTools\AutoSigning' || vars.WINDOWS_SIGNING_TOOL_DIR }}
         run: .\.signing-tooling\scripts\Invoke-NearCastAuthenticode.ps1 -Check
 
       - name: Prepare NearCast signing tools
@@ -818,7 +860,7 @@ jobs:
           DOTNET_ROOT: ${{ steps.signing_tools.outputs.dotnet-root }}
           DOTNET_ROOT_X64: ${{ steps.signing_tools.outputs.dotnet-root }}
           DOTNET_ROLL_FORWARD: Major
-          NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ vars.WINDOWS_SIGNING_TOOL_DIR }}
+          NEARCAST_WINDOWS_SIGNING_TOOL_DIR: ${{ needs.choose_runner.outputs.new-host == 'true' && 'C:\DevTools\AutoSigning' || vars.WINDOWS_SIGNING_TOOL_DIR }}
         run: |
           $ErrorActionPreference = 'Stop'
           $dist = (Resolve-Path -LiteralPath dist).Path
@@ -840,8 +882,21 @@ jobs:
           RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
         run: ./scripts/Update-NearCastToolsSigningArchive.ps1 -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Publish
 
+      - name: Store verified Windows release packages
+        if: env.LOCAL_WINDOWS_RELEASE == 'true' && !inputs.publish
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nearcast-signed-${{ steps.release_identity.outputs.tag }}
+          path: |
+            ${{ env.NEARCAST_RELEASE_WORKSPACE }}/dist/*.zip
+            ${{ env.NEARCAST_RELEASE_WORKSPACE }}/dist/*.msi
+            ${{ env.NEARCAST_RELEASE_WORKSPACE }}/dist/*.sha256
+            ${{ env.NEARCAST_RELEASE_WORKSPACE }}/dist/release-notes.md
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Preserve signed packages
-        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        if: env.LOCAL_WINDOWS_RELEASE == 'true' && inputs.publish
         env:
           RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
           SOURCE_BRANCH: ${{ github.ref_name }}
@@ -849,7 +904,7 @@ jobs:
         run: node scripts/local-signed-release.mjs save $env:RELEASE_TAG
 
       - name: Publish local signed GitHub Release
-        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        if: env.LOCAL_WINDOWS_RELEASE == 'true' && inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
@@ -867,7 +922,7 @@ jobs:
           throw 'GitHub Release publication failed for this signed batch.'
 
       - name: Publish the same local assets to Mosapi
-        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        if: env.LOCAL_WINDOWS_RELEASE == 'true' && inputs.publish
         uses: ./.github/actions/publish-mosapi
         env:
           RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
@@ -880,7 +935,7 @@ jobs:
           use-local-assets: 'true'
 
       - name: Remove completed local release archive
-        if: env.LOCAL_WINDOWS_RELEASE == 'true'
+        if: env.LOCAL_WINDOWS_RELEASE == 'true' && inputs.publish
         continue-on-error: true
         env:
           RELEASE_TAG: ${{ steps.release_identity.outputs.tag }}
@@ -925,11 +980,10 @@ jobs:
           'Actions diagnostics could not be uploaded. Mandatory validation and GitHub Release asset upload remain strict.' >> $env:GITHUB_STEP_SUMMARY
 
   resume:
+    needs: choose_runner
     name: Resume signed Windows release
     if: ${{ inputs.resume_signed_tag != '' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
-    runs-on:
-      group: nearcast-windows-signing
-      labels: [self-hosted, Windows, X64]
+    runs-on: ${{ fromJSON(needs.choose_runner.outputs.resume-selector) }}
     permissions:
       contents: write
       actions: read
@@ -937,14 +991,14 @@ jobs:
     defaults:
       run:
         shell: pwsh
-        working-directory: ${{ vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
+        working-directory: ${{ needs.choose_runner.outputs.resume-new-host != 'true' && vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
     env:
       GIT_CONFIG_COUNT: '2'
       GIT_CONFIG_KEY_0: core.longpaths
       GIT_CONFIG_VALUE_0: 'true'
       GIT_CONFIG_KEY_1: http.https://github.com/.version
       GIT_CONFIG_VALUE_1: HTTP/1.1
-      NODE_OPTIONS: ${{ vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
+      NODE_OPTIONS: ${{ needs.choose_runner.outputs.resume-new-host != 'true' && vars.WINDOWS_RELEASE_WORKSPACE != '' && '--preserve-symlinks-main' || '' }}
     steps:
       - name: Check resume inputs
         shell: powershell
@@ -976,6 +1030,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RESUME_TAG: ${{ inputs.resume_signed_tag }}
+          NEARCAST_RESUME_RUN_ID: ${{ inputs.resume_run_id }}
         run: node scripts/local-signed-release.mjs restore $env:RESUME_TAG
 
       - name: Publish local signed GitHub Release
@@ -990,7 +1045,7 @@ jobs:
         with:
           github-token: ${{ github.token }}
           mosapi-token: ${{ secrets.MOSAPI_TOKEN }}
-          working-directory: ${{ vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
+          working-directory: ${{ needs.choose_runner.outputs.resume-new-host != 'true' && vars.WINDOWS_RELEASE_WORKSPACE || '.' }}
           use-local-assets: 'true'
 
       - name: Remove completed local release archive
@@ -1000,7 +1055,7 @@ jobs:
   sign:
     name: Sign Windows Release
     needs: release
-    if: needs.release.outputs.local-release != 'true'
+    if: inputs.publish && needs.release.outputs.local-release != 'true'
     uses: Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@main
     with:
       tag: ${{ needs.release.outputs.tag }}
@@ -1008,8 +1063,9 @@ jobs:
 
   publish:
     name: Publish signed GitHub Release
-    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || 'ubuntu-latest' }}
-    needs: [release, sign]
+    runs-on: ${{ inputs.self_hosted && fromJSON(needs.choose_runner.outputs.selector) || 'ubuntu-latest' }}
+    needs: [choose_runner, release, sign]
+    if: inputs.publish
     permissions:
       contents: write
     defaults:
@@ -1044,15 +1100,15 @@ jobs:
 
   upload_windows_artifacts_to_mosapi:
     name: Upload Windows Artifacts To Mosapi CMS
-    runs-on: ${{ inputs.self_hosted && fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}') || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.self_hosted && fromJSON(needs.choose_runner.outputs.selector) || 'ubuntu-latest' }}
     permissions:
       contents: read
       actions: read
     defaults:
       run:
         shell: pwsh
-    needs: [release, publish]
-    if: ${{ !inputs.native_touch_diagnostics && inputs.resume_signed_tag == '' && !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
+    needs: [choose_runner, release, publish]
+    if: ${{ inputs.publish && needs.choose_runner.result == 'success' && !inputs.native_touch_diagnostics && inputs.resume_signed_tag == '' && !cancelled() && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) && (inputs.existing_tag != '' || needs.publish.result == 'success') }}
 
     env:
       RELEASE_TAG: ${{ inputs.existing_tag || needs.release.outputs.tag }}

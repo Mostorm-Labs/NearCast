@@ -127,6 +127,9 @@ async function main() {
   } else if (operation === 'restore') {
     const archive = await readSignedRelease(root, tag);
     const {manifest} = archive;
+    if (process.env.NEARCAST_RESUME_RUN_ID && manifest.runId !== process.env.NEARCAST_RESUME_RUN_ID) {
+      throw Error('The local signed archive belongs to a different original run');
+    }
     if (manifest.branch !== GITHUB_REF_NAME) throw Error('Dispatch this resume from ' + manifest.branch);
     await verifyArchiveOrigin(manifest, archive.seal);
     await restoreSignedRelease(archive, 'dist');

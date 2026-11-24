@@ -38,3 +38,19 @@ GitHub 清单摘要核对本地包，跳过草稿中摘要相同的文件，再�
 或移动标签。上传前核对标签提交的成功发布记录、四个精确资产及其 SHA-256，
 已经存在的相同版本会下载核验四个公开资产，完全一致时跳过重复上传；
 缺少资产、渠道或内容不一致时停止。管理 token 仅供 Actions 使用。
+
+## 双 Runner 构建与签名
+
+`windows-build-signing` 仅放行本仓库的 `windows-release.yml@refs/heads/main` 和
+`windows-release.yml@refs/heads/codex-develop`。两条分支受审核与写入保护后再启用。
+新 Runner 同时具备 `self-hosted`、`Windows`、`X64`、`build` 和各自同名标签。
+新主机使用 `C:\DevTools\AutoSigning`，两个 Runner 共用签名锁并各自使用任务工作区。
+
+在 `main` 或 `codex-develop` 当前分支头手动运行 `Windows Release`，选择
+`runner_target=windows-ci-01` 或 `windows-ci-02`，并设 `publish=false` 可生成并保留
+已签名的安装包、ZIP、SHA-256 和发布说明。此模式使用常规 `build-counter` 预留编号。
+生产默认由 `WINDOWS_RELEASE_RUNNER_TARGET` 控制，`windows-ci` 可由任一新 Runner 接单，
+`legacy` 使用原签名机流程。指定开发侧分支的发版由 `legacy` 处理。
+
+新主机的正式发布需要续传时，输入 `resume_signed_tag` 和原始 `resume_run_id`。
+工作流按原签名任务分配 Runner，随后校验签名归档的来源和摘要。

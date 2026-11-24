@@ -7,8 +7,10 @@ const commit = 'b'.repeat(40);
 const release = {ref: 'refs/heads/main', sha, defaultTarget: '', inputs: {self_hosted: true, publish: true}};
 const withInputs = (base, inputs) => ({...base, inputs: {...base.inputs, ...inputs}});
 
-test('legacy remains the fallback and explicit pins remain eligible for both new runners', () => {
-  assert.equal(selectReleaseTarget(release), 'legacy');
+test('both release branches use the new group by default and keep explicit targets', () => {
+  assert.equal(selectReleaseTarget(release), 'windows-ci');
+  assert.equal(selectReleaseTarget({...release, ref: 'refs/heads/codex-develop'}), 'windows-ci');
+  assert.equal(selectReleaseTarget({...release, defaultTarget: 'legacy'}), 'legacy');
   assert.deepEqual(runnerSelector('legacy'), {group: 'nearcast-windows-signing', labels: ['self-hosted','Windows','X64']});
   assert.deepEqual(runnerSelector('windows-ci'), {group: 'windows-build-signing', labels: ['self-hosted','Windows','X64','build']});
   for (const label of ['windows-ci-01', 'windows-ci-02']) {
@@ -29,6 +31,7 @@ test('only a trusted branch head is eligible and old hosted, side-branch and dia
 });
 
 test('artifact-only dispatch cannot reach a legacy, upload, diagnostic or resume path', () => {
+  assert.equal(selectReleaseTarget(withInputs(release, {publish:false})), 'windows-ci');
   const signed = withInputs(release, {publish:false, runner_target:'windows-ci'});
   assert.equal(selectReleaseTarget(signed), 'windows-ci');
   for (const input of [

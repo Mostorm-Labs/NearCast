@@ -248,10 +248,6 @@ public static class FakeWix
     if ($wixArgs -notcontains 'WixToolset.Firewall.wixext') {
         throw 'NearCast MSI build must load WixToolset.Firewall.wixext.'
     }
-    $signingWorkflow = Get-Content -LiteralPath (Join-Path $repoRoot '.github\workflows\windows-sign-release.yml') -Raw
-    if ($signingWorkflow.IndexOf('wix extension add -g WixToolset.Firewall.wixext/4.0.5', [System.StringComparison]::Ordinal) -lt 0) {
-        throw 'Windows signing workflow must install WixToolset.Firewall.wixext at the pinned WiX version.'
-    }
 } finally {
     $env:PATH = $previousPath
     if ($null -eq $previousWixArgsPath) {
@@ -261,6 +257,9 @@ public static class FakeWix
     }
     Remove-Item -LiteralPath $msiBuilderTestRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'Test-NearCastSigningToolchain.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Signing toolchain reuse test failed.' }
 
 $airPlayDependencyRestore = Get-Content -LiteralPath (Join-Path $scriptDir 'Restore-AirPlayDependencies.ps1') -Raw
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'Test-AirPlayDependencyRestore.ps1')

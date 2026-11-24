@@ -1,0 +1,47 @@
+name: Prepare NearCast signing tools
+description: Reuse the signing account's .NET SDK and WiX or provision missing tools in its persistent cache
+outputs:
+  dotnet-root:
+    description: x64 .NET root for the Windows PowerShell signing step
+    value: ${{ steps.prepare.outputs.dotnet-root }}
+runs:
+  using: composite
+  steps:
+    - name: Find an installed x64 .NET 8 SDK
+      id: probe
+      shell: powershell
+      run: |
+        $probe = & (Join-Path $env:GITHUB_ACTION_PATH 'tools.ps1') -Phase Probe
+        @("dotnet-root=$($probe.DotnetRoot)", "sdk-install-root=$($probe.SdkInstallRoot)") |
+          Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+    - name: Checkout the reviewed .NET installer
+      if: steps.probe.outputs.dotnet-root == ''
+      uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      with:
+        repository: actions/setup-dotnet
+        ref: 67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        path: .release-dotnet-installer
+        sparse-checkout: externals/install-dotnet.ps1
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+
+    - name: Install the missing .NET 8 SDK
+      if: steps.probe.outputs.dotnet-root == ''
+      shell: powershell
+      env:
+        SDK_INSTALL_ROOT: ${{ steps.probe.outputs.sdk-install-root }}
+      run: |
+        $installer = Join-Path $env:GITHUB_WORKSPACE '.release-dotnet-installer/externals/install-dotnet.ps1'
+        & $installer -Channel '8.0' -Architecture x64 -InstallDir $env:SDK_INSTALL_ROOT -NoPath
+        if ($LASTEXITCODE -ne 0) { throw 'The signing SDK installation failed.' }
+
+    - name: Prepare WiX and its required extensions
+      id: prepare
+      shell: powershell
+      env:
+        SIGNING_DOTNET_ROOT: ${{ steps.probe.outputs.dotnet-root || steps.probe.outputs.sdk-install-root }}
+      run: |
+        $tools = & (Join-Path $env:GITHUB_ACTION_PATH 'tools.ps1') -Phase Prepare -DotnetRoot $env:SIGNING_DOTNET_ROOT
+        "dotnet-root=$($tools.DotnetRoot)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        $tools.WixRoot | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8

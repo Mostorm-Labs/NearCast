@@ -16,6 +16,8 @@ CMake 先生成当前版本供测试／配置读取，应用目标通过 `nearca
 
 Runner group 需要允许 `Mostorm-Labs/NearCast` 使用 `Mostorm-Labs/NearCast/.github/workflows/windows-sign-release.yml@refs/heads/main`。签名 runner 使用 `self-hosted`、`Windows`、`X64` 标签，运行账号需能访问签名令牌和时间戳服务。签名工具默认从 runner 安装目录下的 `signingtool` 读取，也可以通过 Actions Variable `WINDOWS_SIGNING_TOOL_DIR` 指定路径。`MOSAPI_TOKEN` 沿用仓库的 Actions Secret。
 
+签名任务优先使用签名账号可见的 x64 .NET 8 SDK、WiX 4.0.5 和对应版本的 Util、Firewall 扩展。工作流在系统安装目录、签名账号的工具路径及 `%LOCALAPPDATA%\NearCastReleaseCI\SigningTools` 中查找。缺少 SDK 或 WiX 时安装到此持久目录，缺少的 WiX 扩展由 WiX 安装到签名账号的扩展缓存。签名步骤单独指定 .NET SDK 根目录，PowerShell 7 使用运行器配置的 Runtime。
+
 Windows 文件版本资源的每段受 16 位限制，Build 最大为 65535；到达上限前必须迁移构建身份方案，流程不会悄然回绕。Windows Installer 的 ProductVersion 只比较前三段，安装包文件名和 EXE 显示完整四段。相同 X.Y.Z 不同 Build 的替换不能依赖 MSI 第四段比较；通过相同产品版本的重大升级机制处理，必须验证升级和回滚路径。版本选择与脚本包校验始终精确比较完整四段，旧三段版本按 Build 0 排序。
 
 从 codex-develop 的当前提交启动自托管开发发布时，构建、验证、签名、生成 MSI 和发布都在签名机的同一个任务中完成。构建包在本机交给固定版本的签名工具，GitHub Release 和 Mosapi 使用同一份已签名的本地文件。GitHub 按发布标签记录的 SHA-256 核对上传结果，Mosapi 发布后核对四个公开文件。此路径也适用于从 main 启动的自托管正式发布。

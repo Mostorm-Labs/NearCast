@@ -79,10 +79,11 @@ env:
 jobs:
   choose_runner:
     name: Resolve the trusted Windows release runner
+    if: ${{ github.repository == 'Mostorm-Labs/NearCast' && contains(fromJSON('["refs/heads/main", "refs/heads/codex-develop"]'), github.ref) }}
     runs-on: >-
       ${{ !inputs.self_hosted && 'ubuntu-latest' ||
           (contains(fromJSON('["windows-ci","windows-ci-01","windows-ci-02"]'),
-            (inputs.runner_target != 'default' && inputs.runner_target || vars.WINDOWS_RELEASE_RUNNER_TARGET)) &&
+            (inputs.runner_target != 'default' && inputs.runner_target || vars.WINDOWS_RELEASE_RUNNER_TARGET || 'windows-ci')) &&
           fromJSON('{"group":"windows-build-signing","labels":["self-hosted","Windows","X64","build"]}') ||
           fromJSON('{"group":"nearcast-windows-signing","labels":["self-hosted","Windows","X64"]}')) }}
     permissions:

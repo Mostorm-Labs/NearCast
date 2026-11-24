@@ -9,7 +9,7 @@ const releaseTag = /^v\d+\.\d+\.\d+\.\d+$/;
 export function selectReleaseTarget({inputs, defaultTarget, ref, sha}) {
   const selected = inputs.runner_target || 'default';
   const automatic = selected === 'default';
-  const target = automatic ? defaultTarget || 'legacy' : selected;
+  const target = automatic ? defaultTarget || 'windows-ci' : selected;
   if (!targets.includes(target)) throw Error('Unknown Windows release runner target');
 
   const developmentHead = ref === 'refs/heads/codex-develop' &&

@@ -14,6 +14,7 @@
 #include <gdiplus.h>
 #include <unknwn.h>
 #include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
 #include <wrl.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -162,18 +163,37 @@ void pageBehavior(){
     check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"test COM STA");
     HWND hwnd=CreateWindowExW(0,L"STATIC",L"NearCast controls test",WS_POPUP,0,0,1280,720,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     check(hwnd!=nullptr,"test page parent");
-    ComPtr<ICoreWebView2Environment> env;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> view;
     const auto profile=std::filesystem::temp_directory_path()/(L"nearcast-ui-test-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+    // WebView2 uses this variable in preference to the userDataFolder argument.
+    // Keep the synthetic browser separate from the native hosts in the same test.
+    constexpr wchar_t profileVariable[]=L"WEBVIEW2_USER_DATA_FOLDER";
+    std::wstring previousProfile(32768,L'\0');
+    const auto previousLength=GetEnvironmentVariableW(profileVariable,previousProfile.data(),static_cast<DWORD>(previousProfile.size()));
+    check(previousLength<previousProfile.size(),"read the native fixture's WebView profile");
+    previousProfile.resize(previousLength);
+    struct RestoreProfile {
+        const wchar_t* name;
+        const std::wstring& previous;
+        ~RestoreProfile(){SetEnvironmentVariableW(name,previous.empty()?nullptr:previous.c_str());}
+    } restoreProfile{profileVariable,previousProfile};
+    check(SetEnvironmentVariableW(profileVariable,profile.c_str()),"give the DOM fixture its own effective WebView profile");
+    ComPtr<ICoreWebView2Environment> env;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> view;
     wchar_t executable[MAX_PATH]{};GetModuleFileNameW(nullptr,executable,MAX_PATH);
     const auto loaderPath=std::filesystem::path(executable).parent_path()/L"WebView2Loader.dll";
     HMODULE loader=LoadLibraryExW(loaderPath.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     check(loader!=nullptr,"packaged WebView loader");
     using Create=HRESULT(STDAPICALLTYPE*)(PCWSTR,PCWSTR,ICoreWebView2EnvironmentOptions*,ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
     auto create=reinterpret_cast<Create>(GetProcAddress(loader,"CreateCoreWebView2EnvironmentWithOptions"));
+    // This fixture sends a synthetic mouse through CDP. Give that browser the
+    // corresponding Blink media capabilities even on a console without a mouse.
+    const auto mouseEnvironment=Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+    check(mouseEnvironment&&SUCCEEDED(mouseEnvironment->put_AdditionalBrowserArguments(
+        L"--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2")),
+        "configure the DOM fixture for a fine, hover-capable pointer");
     bool initialized=false,ready=false;HRESULT status=E_FAIL;
     std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds,touchbackCommands,modeCommands,gestureCommands,expandCommands;
     std::vector<PresentationWindowAction> windowCommands;
-    check(SUCCEEDED(create(nullptr,profile.c_str(),nullptr,Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+    check(SUCCEEDED(create(nullptr,profile.c_str(),mouseEnvironment.Get(),Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [&](HRESULT hr,ICoreWebView2Environment* e)->HRESULT{
             status=hr;if(FAILED(hr)){initialized=true;return S_OK;}env=e;
             status=e->CreateCoreWebView2Controller(hwnd,Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
@@ -212,6 +232,10 @@ void pageBehavior(){
             [&](HRESULT h,LPCWSTR text)->HRESULT{hr=h;result=text?text:L"";done=true;return S_OK;}).Get())),"execute page assertion");
         wait([&]{return done;},"page script completion");check(SUCCEEDED(hr),"page script succeeded");return nlohmann::json::parse(utf8(result));
     };
+    const auto fineHover=script(L"matchMedia('(hover: hover) and (pointer: fine)').matches");
+    std::cout<<"DOM fixture: Windows mouse present="<<GetSystemMetrics(SM_MOUSEPRESENT)
+        <<" fine hover media="<<fineHover<<std::endl;
+    check(fineHover==true,"DOM fixture reports its fine, hover-capable pointer");
     nlohmann::json target={{"sessionId","A"},{"sessionGeneration","9007199254740993"},{"slotId",0},{"bindingGeneration","12"},{"lifecycleGeneration","7"}};
     nlohmann::json row={{"target",target},{"enabled",false},{"effective",false},{"visible",true},
         {"inputControl",{{"visible",true},{"enabled",false},{"tone","neutral"},{"supported",true},{"masterEnabled",true}}},
@@ -2326,7 +2350,18 @@ void nativeVideoChromeMaterial(){
     Sample cool;
     try{wait([&]{paint(false);cool=sample(headerY);return cool.high-cool.low>=20&&cool.high-cool.low<=40&&cool.red>48&&cool.red<64;},
         "title matte composites sharp native video with bounded translucency",3000);}
-    catch(...){std::cout<<"initial matte width="<<client.right<<" sample="<<cool.low<<','<<cool.high<<" mean="<<cool.red<<','<<cool.blue<<std::endl;throw;}
+    catch(...){
+        POINT probe{MulDiv(152,GetDpiForWindow(parent),96),headerY};
+        ClientToScreen(parent,&probe);
+        const HWND hit=WindowFromPoint(probe);
+        wchar_t hitClass[96]{};
+        GetClassNameW(hit,hitClass,96);
+        std::cout<<"initial matte width="<<client.right<<" sample="<<cool.low<<','<<cool.high
+            <<" mean="<<cool.red<<','<<cool.blue<<" chromeShown="<<host.ControlsVisible()
+            <<" webviewVisible="<<IsWindowVisible(chrome)<<" foregroundFixture="
+            <<(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent)<<" hitClass="<<utf8(hitClass)<<std::endl;
+        throw;
+    }
     std::cout<<"title first tint="<<cool.red<<','<<cool.blue<<std::endl;
     // A broad range accepts the 180ms reveal transition before full opacity.
     // Use independent hand-derived settled colors before comparing source changes.

@@ -139,6 +139,8 @@ jobs:
           node-version: '22'
       - name: Restore native fixture inputs
         run: |
+          git submodule sync -- third_party/uxplay
+          if ($LASTEXITCODE -ne 0) { throw 'Could not sync the configured UxPlay URL' }
           git -c core.longpaths=true -c 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git' submodule update --init --recursive third_party/axent third_party/uxplay
           if ($LASTEXITCODE -ne 0) { throw 'Diagnostic dependency checkout failed' }
           ./scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD
@@ -293,11 +295,14 @@ jobs:
           NEARCAST_NEW_WINDOWS_HOST: ${{ needs.choose_runner.outputs.new-host }}
         run: |
           $ErrorActionPreference = "Stop"
-          $uxPlayMirror = 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git'
+          git submodule sync -- third_party/uxplay
+          if ($LASTEXITCODE -ne 0) { throw 'Could not sync the configured UxPlay URL' }
+          # Older development source commits can still specify the Gitee URL.
+          $legacyUxPlayRedirect = 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git'
           $gitOptions = @('-c', 'core.longpaths=true')
           $checkoutOptions = @('--init', '--recursive')
           if ($env:NEARCAST_NEW_WINDOWS_HOST -eq 'true') {
-            $gitOptions += @('-c', $uxPlayMirror)
+            $gitOptions += @('-c', $legacyUxPlayRedirect)
             $checkoutOptions += @('--depth', '1')
           }
           $previousErrorActionPreference = $ErrorActionPreference
@@ -306,8 +311,8 @@ jobs:
           $exitCode = $LASTEXITCODE
           $ErrorActionPreference = $previousErrorActionPreference
           if ($exitCode -ne 0) {
-            Write-Warning "Submodule checkout failed. Retrying through the GitHub CI mirror."
-            git -c core.longpaths=true -c $uxPlayMirror submodule update @checkoutOptions --force third_party/axent third_party/uxplay
+            Write-Warning "Submodule checkout failed. Retrying with GitHub routing for legacy UxPlay URLs."
+            git -c core.longpaths=true -c $legacyUxPlayRedirect submodule update @checkoutOptions --force third_party/axent third_party/uxplay
             $exitCode = $LASTEXITCODE
           }
           if ($exitCode -ne 0) {

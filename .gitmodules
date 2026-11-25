@@ -4,5 +4,5 @@
 	branch = main
 [submodule "third_party/uxplay"]
 	path = third_party/uxplay
-	url = https://gitee.com/auditoryworks_hamedal/UxPlay.git
+	url = https://github.com/Mostorm-Labs/NearCast-UxPlay.git
 	branch = codex-develop

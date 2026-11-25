@@ -82,11 +82,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Run-nearcast-Diagnostics.p
 要求：Windows 10/11 x64，Visual Studio 2022 或更新版本的 MSVC，CMake 3.21+，Node.js 22+（构建次数分配）。
 
 ```bat
+git submodule sync -- third_party/uxplay
 git submodule update --init --recursive
 cmake -S . -B build -A x64
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+UxPlay 子模块默认从 GitHub 的 `Mostorm-Labs/NearCast-UxPlay` 检出。更新 UxPlay 时，先将同一个
+`codex-develop` 提交同步到 GitHub 和 Gitee，再更新 NearCast 的子模块引用。
+[UxPlay 同步流程](.codex/skills/nearcast-submodule-sync/SKILL.md)
 
 应用目标每次构建前读取根目录 `build-version.json`，将 Build 加一并写回；版本保持
 `X.Y.Z.Build`。失败构建也保留次数，单独配置和测试／工具目标不增加次数。TX/RX

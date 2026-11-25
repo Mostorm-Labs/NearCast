@@ -640,12 +640,22 @@ jobs:
 
 
       - name: Configure
+        env:
+          RX_DESKTOP_TESTS: ${{ needs.choose_runner.outputs.new-host }}
         run: |
           $ErrorActionPreference = "Stop"
           $generator = if ('${{ inputs.self_hosted }}' -eq 'true') {
             @('-G', 'Ninja Multi-Config', '-DCMAKE_TRY_COMPILE_CONFIGURATION=Release')
           } else { @('-A', 'x64') }
-          cmake -S . -B build @generator `
+          $nodeOptions = @()
+          if ($env:RX_DESKTOP_TESTS -eq 'true') {
+            $node = Join-Path $env:ProgramFiles 'nodejs\node.exe'
+            if (!(Test-Path -LiteralPath $node -PathType Leaf)) {
+              throw 'Install Node.js for all users before configuring RX desktop tests.'
+            }
+            $nodeOptions = @("-DNEARCAST_NODE_EXECUTABLE:FILEPATH=$node", "-DNEARCAST_TEST_NODE:FILEPATH=$node")
+          }
+          cmake -S . -B build @generator @nodeOptions `
             -DNEARCAST_BUILD_VERSION="$env:NEARCAST_RELEASE_VERSION" `
             -DNEARCAST_ENABLE_AIRPLAY_UXPLAY=ON `
             -DNEARCAST_ENABLE_HID_GSTREAMER=ON `

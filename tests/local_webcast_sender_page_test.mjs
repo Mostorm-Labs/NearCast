@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-const page=fs.readFileSync(new URL('../src/webcast/LocalWebCastSenderPage.h',import.meta.url),'utf8');
+const pageHeader=process.argv[2] ?? new URL('../src/webcast/LocalWebCastSenderPage.h',import.meta.url);
+const page=fs.readFileSync(pageHeader,'utf8');
 const script=page.match(/<script>([\s\S]*?)<\/script>/)[1];
 const elements=new Map();
 const element=id=>{if(!elements.has(id))elements.set(id,{value:id==='code'?'TEST':'',checked:true,disabled:false,hidden:false});return elements.get(id);};

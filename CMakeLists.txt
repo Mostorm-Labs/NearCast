@@ -931,7 +931,11 @@ target_link_libraries(LocalWebCastDiscoveryTest PRIVATE nearcast_webcast_signali
 add_test(NAME LocalWebCastDiscoveryTest COMMAND LocalWebCastDiscoveryTest)
 find_program(NEARCAST_NODE_EXECUTABLE NAMES node)
 if(NEARCAST_NODE_EXECUTABLE)
-    add_test(NAME LocalWebCastSenderPageTest COMMAND ${NEARCAST_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/local_webcast_sender_page_test.mjs)
+    set(_nearcast_webcast_sender_fixture "${CMAKE_CURRENT_BINARY_DIR}/generated/test-fixtures/LocalWebCastSenderPage.h")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/webcast/LocalWebCastSenderPage.h"
+        "${_nearcast_webcast_sender_fixture}" COPYONLY)
+    add_test(NAME LocalWebCastSenderPageTest COMMAND "${NEARCAST_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_webcast_sender_page_test.mjs" "${_nearcast_webcast_sender_fixture}")
 endif()
 add_test(NAME WebCastSignalingTest COMMAND WebCastSignalingTest)
 set_tests_properties(WebCastSignalingTest PROPERTIES TIMEOUT 15)
@@ -1940,6 +1944,8 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     endif()
     add_custom_command(TARGET PresentationControlsWebViewTest POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_nearcast_controls_webview_loader}" "$<TARGET_FILE_DIR:PresentationControlsWebViewTest>/WebView2Loader.dll")
+    set(_nearcast_presentation_test_output "${CMAKE_CURRENT_BINARY_DIR}/Testing/presentation")
+    file(MAKE_DIRECTORY "${_nearcast_presentation_test_output}")
     add_test(NAME PresentationControlsWebViewTest COMMAND PresentationControlsWebViewTest)
     add_test(NAME PresentationChromeMaterialTest COMMAND PresentationControlsWebViewTest --material-only)
     add_test(NAME PresentationNativeBackdropTest COMMAND PresentationControlsWebViewTest --native-backdrop-only)
@@ -1951,18 +1957,19 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     if(NEARCAST_TEST_NODE AND EXISTS "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
         add_test(NAME PresentationLayoutSelectorTest COMMAND "${NEARCAST_TEST_NODE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/presentation_layout_selector_test.mjs"
-            --page-exe "$<TARGET_FILE:PresentationControlsWebViewTest>" "${CMAKE_CURRENT_BINARY_DIR}/layout-selector-test")
+            --page-exe "$<TARGET_FILE:PresentationControlsWebViewTest>" "${_nearcast_presentation_test_output}/layout-selector-test")
         set_tests_properties(PresentationLayoutSelectorTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
             ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
         add_test(NAME PresentationToastLocaleTest COMMAND "${NEARCAST_TEST_NODE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/presentation_toast_locale_test.mjs"
-            "$<TARGET_FILE:PresentationControlsWebViewTest>" "${CMAKE_CURRENT_BINARY_DIR}/toast-locale-test")
+            "$<TARGET_FILE:PresentationControlsWebViewTest>" "${_nearcast_presentation_test_output}/toast-locale-test")
         set_tests_properties(PresentationToastLocaleTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
             ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     endif()
     add_test(NAME PresentationSourceControlsTest COMMAND PresentationControlsWebViewTest --compact-only)
     add_test(NAME PresentationSourceExpandTest COMMAND PresentationControlsWebViewTest --source-expand-only)
     set_tests_properties(PresentationSourceExpandTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
+        WORKING_DIRECTORY "${_nearcast_presentation_test_output}"
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME PresentationSourceMaterialTest COMMAND PresentationControlsWebViewTest --source-material-only)
     add_test(NAME PresentationSourceD3DMaterialTest COMMAND PresentationControlsWebViewTest --source-d3d-material-only)
@@ -1978,6 +1985,7 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME PresentationSelfCaptureGuardTest COMMAND PresentationCaptureGuardTest --guard)
     add_test(NAME PresentationSelfCaptureDefaultTest COMMAND PresentationCaptureGuardTest)
     set_tests_properties(PresentationControlsWebViewTest PresentationChromeMaterialTest PresentationNativeBackdropTest PresentationControlsPageTest PresentationSourceControlsTest PresentationSourceMaterialTest PresentationSourceD3DMaterialTest PresentationSourceH264MaterialTest PresentationSourceContrastTest PresentationSourcePatternTest PresentationSelfCaptureGuardTest PresentationSelfCaptureDefaultTest PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE
+        WORKING_DIRECTORY "${_nearcast_presentation_test_output}"
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     add_test(NAME PresentationCaptionDragTest COMMAND PresentationControlsWebViewTest --drag-only)
     option(NEARCAST_ENABLE_NATIVE_TOUCH_DIAGNOSTICS "Register the standalone Win32 touch probe" OFF)
@@ -1992,8 +2000,10 @@ if(NEARCAST_AIRPLAY_UXPLAY_ENABLED)
     add_test(NAME PresentationTouchbackModeTest COMMAND PresentationControlsWebViewTest --touchback-only)
     add_test(NAME PresentationSelfCaptureInputTest COMMAND PresentationControlsWebViewTest --touchback-only)
     set_tests_properties(PresentationSelfCaptureInputTest PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE
+        WORKING_DIRECTORY "${_nearcast_presentation_test_output}"
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR};NEARCAST_SELF_CAPTURE_GUARD=set:1")
     set_tests_properties(PresentationTouchbackModeTest PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE
+        WORKING_DIRECTORY "${_nearcast_presentation_test_output}"
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")
     set_tests_properties(PresentationCaptionDragTest PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE
         ENVIRONMENT_MODIFICATION "${_nearcast_cli_runtime_path_modifications};PATH=path_list_prepend:${NEARCAST_AIRPLAY_VCPKG_BIN_DIR};PATH=path_list_prepend:${NEARCAST_AIRPLAY_DNSSD_BIN_DIR}")

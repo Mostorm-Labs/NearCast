@@ -87,18 +87,26 @@ void waitForAdmissionCompletion(HWND window){
 }
 std::string utf8(const std::wstring& s){const int n=WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);std::string b(n,0);WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n,nullptr,nullptr);return b;}
 std::wstring wide(const std::string& s){const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);std::wstring b(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n);return b;}
-void activateOwnedFixture(HWND window,bool clickEvenIfForeground=false){
+enum class FixtureActivation { Caption, VideoBody };
+void activateOwnedFixture(HWND window,bool clickEvenIfForeground=false,FixtureActivation target=FixtureActivation::Caption){
     if(!clickEvenIfForeground&&GetAncestor(GetForegroundWindow(),GA_ROOT)==window){SendMessageW(window,WM_TIMER,1,0);return;}
     // A background test runner cannot assume SetForegroundWindow succeeds.
     // Establish the foreground precondition with actual input, fenced to this
-    // fixture's current caption. Never send clicks to an unrelated window.
+    // fixture's client area. Never send clicks to an unrelated window.
     struct RestoreCursor {POINT point{};RestoreCursor(){GetCursorPos(&point);}~RestoreCursor(){SetCursorPos(point.x,point.y);}} restore;
-    const auto d=GetDpiForWindow(window)/96.0;POINT point{static_cast<LONG>(180*d),static_cast<LONG>(24*d)};ClientToScreen(window,&point);
+    const bool videoBody=target==FixtureActivation::VideoBody;
+    const auto d=GetDpiForWindow(window)/96.0;POINT point{static_cast<LONG>(180*d),static_cast<LONG>((videoBody?120:24)*d)};ClientToScreen(window,&point);
     if(GetAncestor(WindowFromPoint(point),GA_ROOT)!=window){const auto hit=WindowFromPoint(point);wchar_t name[96]{};GetClassNameW(hit,name,96);
         std::cout<<"activation diagnostic: hit="<<utf8(name)<<" topmost="<<((GetWindowLongPtrW(GetAncestor(hit,GA_ROOT),GWL_EXSTYLE)&WS_EX_TOPMOST)!=0)<<std::endl;}
     check(GetAncestor(WindowFromPoint(point),GA_ROOT)==window,"foreground activation point belongs only to the owned fixture");
-    check(SetCursorPos(point.x,point.y),"place cursor over owned fixture caption");
-    INPUT events[2]{};events[0].type=events[1].type=INPUT_MOUSE;events[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;events[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+    check(SetCursorPos(point.x,point.y),"place cursor over owned fixture activation point");
+    POINT actual{};
+    check(GetCursorPos(&actual)&&actual.x==point.x&&actual.y==point.y&&GetAncestor(WindowFromPoint(actual),GA_ROOT)==window,
+        "cursor reached the owned fixture activation point");
+    INPUT events[2]{};events[0].type=events[1].type=INPUT_MOUSE;
+    // Repeated left clicks on the video body can toggle fullscreen.
+    events[0].mi.dwFlags=videoBody?MOUSEEVENTF_MIDDLEDOWN:MOUSEEVENTF_LEFTDOWN;
+    events[1].mi.dwFlags=videoBody?MOUSEEVENTF_MIDDLEUP:MOUSEEVENTF_LEFTUP;
     check(SendInput(2,events,sizeof(INPUT))==2,"activate owned fixture with a real click");
     wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==window;},"actual input activates the owned fixture");
     // Foreground ownership changes before the receiving UI thread completes
@@ -2298,8 +2306,15 @@ void nativeVideoChromeMaterial(){
     frame.pairing={{"Synthetic WebCast","TEST",""}};
     host.Update(frame);
     frame.regions={{{{"native-pattern",1},0,1,1},{0,0,0,1280,720},false,false}};host.Update(frame);
-    check(host.RaiseWindow(),"owned native-video material fixture raised");
-    SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    const auto activateMatteFixture=[&]{
+        check(host.RaiseWindow(),"owned native-video material fixture raised");
+        check(SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)!=FALSE,
+            "keep the owned material fixture above the desktop");
+        // A scheduled runner may be denied SetForegroundWindow. Click the
+        // owned video body, below the title and away from the source controls.
+        activateOwnedFixture(parent,false,FixtureActivation::VideoBody);
+    };
+    activateMatteFixture();
     RECT client{};GetClientRect(video,&client);
     // Paint the UI-owned native video HWND itself. A test-thread child here
     // would make cross-thread DestroyWindow wait on the unwinding test thread.
@@ -2379,9 +2394,8 @@ void nativeVideoChromeMaterial(){
     for(const auto command:{SC_MAXIMIZE,SC_RESTORE,VK_F11,VK_F11,SC_MAXIMIZE}){
         std::cout<<"resize command="<<command<<std::endl;
         if(command==VK_F11)SendMessageW(video,WM_KEYDOWN,VK_F11,0);else SendMessageW(parent,WM_SYSCOMMAND,command,0);
+        activateMatteFixture();
         GetClientRect(video,&client);
-        check(host.RaiseWindow(),"resized material fixture raised");
-        SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         // The HWND bounds can update before DWM releases the old DC clip.
         // Establish a sharp full-width video fixture before measuring blur.
         wait([&]{paint(false);const auto rawRight=sample(120,client.right-288);return rawRight.high-rawRight.low>150;},
@@ -2404,8 +2418,8 @@ void nativeVideoChromeMaterial(){
             std::cout<<"without material: left="<<left.red<<','<<left.blue<<" right="<<right.red<<','<<right.blue<<std::endl;throw;}
     }
     saveOwnedPreview(parent,L"figma-v3-maximized-preview.png");
-    SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);GetClientRect(video,&client);
-    check(host.RaiseWindow(),"restore normal fixture before panel checks");paint(false);
+    SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);
+    activateMatteFixture();GetClientRect(video,&client);paint(false);
     const auto materials=[&]{
         struct Search {HWND owner;std::vector<RECT> rects;} search{parent};
         EnumThreadWindows(GetWindowThreadProcessId(parent,nullptr),+[](HWND candidate,LPARAM value)->BOOL{

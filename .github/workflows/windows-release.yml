@@ -707,6 +707,25 @@ jobs:
             if (!(Test-Path -LiteralPath $desktopTests -PathType Leaf)) {
               throw 'Configure the dedicated RX desktop test account on windows-ci-01.'
             }
+            # Node resolves each directory in the path to its test entry point.
+            $workspace = 'C:\actions-runner\actions-runner-01\_work\NearCast\NearCast'
+            if ($env:RUNNER_NAME -ne 'windows-ci-01' -or $env:GITHUB_WORKSPACE -ne $workspace) {
+              throw 'Unexpected RX desktop test checkout.'
+            }
+            $checkout = Get-Item -LiteralPath $workspace
+            $workRoot = $checkout.Parent.Parent
+            $scriptAncestors = @($workRoot.Parent, $workRoot, $checkout.Parent, $checkout)
+            if ($scriptAncestors | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }) {
+              throw 'Unexpected reparse point in the RX test checkout.'
+            }
+            $desktopAccount = [Security.Principal.NTAccount]::new($env:COMPUTERNAME, 'NearCastRxUi')
+            $desktopSid = $desktopAccount.Translate([Security.Principal.SecurityIdentifier])
+            $metadataRule = [Security.AccessControl.FileSystemAccessRule]::new($desktopSid, 'ReadAttributes', 'Allow')
+            foreach ($directory in $scriptAncestors) {
+              $acl = [IO.FileSystemAclExtensions]::GetAccessControl($directory, 'Access')
+              $acl.AddAccessRule($metadataRule)
+              [IO.FileSystemAclExtensions]::SetAccessControl($directory, $acl)
+            }
             & $desktopTests
           } else {
             ctest --test-dir build -C Release --output-on-failure

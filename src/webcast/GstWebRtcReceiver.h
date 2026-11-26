@@ -1,6 +1,7 @@
 #pragma once
 #include "media/EncodedMedia.h"
 #include "webcast/WebCastSignaling.h"
+#include <chrono>
 #include <memory>
 #include <cstdint>
 #include <vector>
@@ -39,6 +40,7 @@ public:
     bool SendData(const std::string&);
     bool SendData(const std::vector<std::uint8_t>&);
     void CloseControlChannel();
+    void WaitForControlChannelClose(std::chrono::steady_clock::time_point deadline);
     bool RequestControlChannel();
     void SetSharing(bool);
     bool AcceptsMedia(const WebCastMediaFrame&)const;

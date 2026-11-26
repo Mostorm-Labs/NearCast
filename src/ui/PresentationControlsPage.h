@@ -57,7 +57,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #layout-toggle .layout-symbol-art{display:block;position:absolute;left:0;top:0;width:48px;height:48px;transform:scale(calc(1 / 3));transform-origin:0 0}
 #layout-toggle .layout-symbol-art img{display:block;position:absolute;left:0;top:0}
 #meeting-toggle{position:absolute;left:60px;top:6px;width:44px!important;flex-basis:44px!important}
-#layout-menu{position:absolute;left:8px;top:60px;width:260px;height:248px;max-width:calc(100% - 16px);max-height:calc(100% - 68px);padding:calc(64px / 3);border:1px solid rgba(255,255,255,.2);border-radius:16px;background:var(--rx-matte-fill);color:#fff;z-index:6;overflow:auto;scrollbar-width:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+#layout-menu{position:absolute;left:8px;top:60px;width:260px;height:328px;max-width:calc(100% - 16px);max-height:calc(100% - 68px);padding:calc(64px / 3);border:1px solid rgba(255,255,255,.2);border-radius:16px;background:var(--rx-matte-fill);color:#fff;z-index:6;overflow:auto;scrollbar-width:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 #layout-menu[hidden],#layout-toggle[hidden]{display:none}
 #layout-choices{display:flex;align-items:flex-start;gap:16px}
 #layout-menu .layout-choice{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:calc(16px / 3);width:0;min-width:0;height:auto;flex:1 1 0;border:0;padding:0;border-radius:calc(16px / 3);background:none;backdrop-filter:none;-webkit-backdrop-filter:none;outline:0;box-shadow:none;color:#94a3b8;font-size:calc(32px / 3);font-weight:500;line-height:14px}
@@ -74,13 +74,14 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #layout-menu .layout-choice:disabled{cursor:default;opacity:.45}#layout-menu .layout-choice[aria-checked=true]:disabled{cursor:default;opacity:1}
 #layout-menu[aria-busy=true] .layout-choice:disabled{cursor:progress}
 #layout-automation{margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,.15)}
-#layout-auto-enter{display:flex;justify-content:space-between;gap:8px;width:100%;height:auto;min-height:34px;padding:4px 0;border:0;border-radius:6px;background:none;backdrop-filter:none;color:#fff;font-size:12px;font-weight:600;line-height:16px;text-align:left;overflow-wrap:anywhere}
-#layout-auto-enter:hover:not(:disabled){background:rgba(255,255,255,.07)}
-#layout-auto-enter .layout-switch{position:relative;flex:0 0 32px;height:18px;border:1px solid rgba(255,255,255,.25);border-radius:9px;background:rgba(255,255,255,.14)}
-#layout-auto-enter .layout-switch::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:transform .12s}
-#layout-auto-enter[aria-checked=true] .layout-switch{background:var(--ds-primary);border-color:var(--ds-primary)}
-#layout-auto-enter[aria-checked=true] .layout-switch::after{transform:translateX(14px)}
-#layout-auto-enter-help{margin:3px 0 0;color:#bdcad8;font-size:11px;line-height:15px;overflow-wrap:anywhere}
+.layout-setting-switch{display:flex;justify-content:space-between;gap:8px;width:100%;height:auto;min-height:34px;padding:4px 0;border:0;border-radius:6px;background:none;backdrop-filter:none;color:#fff;font-size:12px;font-weight:600;line-height:16px;text-align:left;overflow-wrap:anywhere}
+.layout-setting-switch:hover:not(:disabled){background:rgba(255,255,255,.07)}
+.layout-setting-switch .layout-switch{position:relative;flex:0 0 32px;height:18px;border:1px solid rgba(255,255,255,.25);border-radius:9px;background:rgba(255,255,255,.14)}
+.layout-setting-switch .layout-switch::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:transform .12s}
+.layout-setting-switch[aria-checked=true] .layout-switch{background:var(--ds-primary);border-color:var(--ds-primary)}
+.layout-setting-switch[aria-checked=true] .layout-switch::after{transform:translateX(14px)}
+.layout-setting-help{margin:3px 0 0;color:#bdcad8;font-size:11px;line-height:15px;overflow-wrap:anywhere}
+.layout-setting-help + .layout-setting-switch{margin-top:8px}
 #layout-result{display:block;margin-top:4px;font-size:11px;line-height:15px;color:#ffd28c}
 #layout-result:empty{display:none}
 #meeting-menu{background:var(--rx-chrome-overlay);border-color:var(--rx-chrome-stroke);backdrop-filter:blur(var(--rx-chrome-blur));-webkit-backdrop-filter:blur(var(--rx-chrome-blur));position:absolute;left:8px;top:60px;width:328px;max-width:calc(100% - 16px);height:446px;max-height:calc(100% - 68px);overflow:auto;z-index:5;padding:12px;color:#fff;border-radius:var(--rx-chrome-radius)}
@@ -130,8 +131,10 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <button type="button" id="layout-presentation" class="layout-choice" role="radio" aria-checked="false" aria-labelledby="layout-presentation-label"><span class="layout-preview layout-presentation-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="layout-presentation-label">Presentation Mode</span></button>
 </div>
 <div id="layout-automation">
-<button type="button" id="layout-auto-enter" role="switch" aria-checked="false" aria-describedby="layout-auto-enter-help"><span id="layout-auto-enter-label"></span><span class="layout-switch" aria-hidden="true"></span></button>
-<p id="layout-auto-enter-help"></p>
+<button type="button" id="layout-auto-enter" class="layout-setting-switch" role="switch" aria-checked="false" aria-describedby="layout-auto-enter-help"><span id="layout-auto-enter-label"></span><span class="layout-switch" aria-hidden="true"></span></button>
+<p id="layout-auto-enter-help" class="layout-setting-help"></p>
+<button type="button" id="layout-auto-primary" class="layout-setting-switch" role="switch" aria-checked="false" aria-describedby="layout-auto-primary-help"><span id="layout-auto-primary-label"></span><span class="layout-switch" aria-hidden="true"></span></button>
+<p id="layout-auto-primary-help" class="layout-setting-help"></p>
 </div><span id="layout-result" role="status" aria-live="polite"></span></section>
 <section id="meeting-menu" class="glass-panel" aria-label="Receiver settings" hidden>
 <div id="settings-tabs" role="tablist" aria-label="Receiver settings"><button type="button" role="tab" id="settings-layout" aria-controls="layout-control-options" aria-selected="false">Layout</button><button type="button" role="tab" id="settings-input" aria-controls="input-control-options" aria-selected="true">Remote control</button></div>
@@ -186,6 +189,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   const meetingMenu=document.getElementById('meeting-menu'),meetingToggle=document.getElementById('meeting-toggle');
   const layoutMenu=document.getElementById('layout-menu'),layoutToggle=document.getElementById('layout-toggle'),layoutResult=document.getElementById('layout-result');
   const layoutAutoEnter=document.getElementById('layout-auto-enter');
+  const layoutAutoPrimary=document.getElementById('layout-auto-primary');
   const layoutButton=mode=>document.getElementById('layout-'+mode);
   let labels;
   const applyLocale=language=>{
@@ -195,6 +199,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     document.getElementById('layout-choices').setAttribute('aria-label',labels.layout);
     document.getElementById('layout-auto-enter-label').textContent=labels.autoEnterPresentation;
     document.getElementById('layout-auto-enter-help').textContent=labels.autoEnterPresentationHelp;
+    document.getElementById('layout-auto-primary-label').textContent=labels.autoPrimarySelection;
+    document.getElementById('layout-auto-primary-help').textContent=labels.autoPrimarySelectionHelp;
   };
   applyLocale(rxLocale);
   layoutToggle.querySelector('img').src=layoutSwitchIcon;
@@ -202,6 +208,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   layoutToggle.addEventListener('click',()=>{if(!layoutToggle.hidden)layoutOpen(layoutMenu.hidden);});
   for(const mode of ['grid','presentation'])layoutButton(mode).addEventListener('click',()=>setting('layoutMode',mode,true));
   layoutAutoEnter.addEventListener('click',()=>setting('presentationAutoEnter',!meeting?.autoEnter,true));
+  const togglePrimarySelection=(fromLayout=false)=>setting('presentationMode',meeting?.mode==='manual'?'automatic':'manual',fromLayout);
+  layoutAutoPrimary.addEventListener('click',()=>togglePrimarySelection(true));
   layoutMenu.addEventListener('pointermove',()=>windowHold(true));layoutMenu.addEventListener('focusin',()=>windowHold(true));
   layoutMenu.addEventListener('keydown',event=>{
     windowHold(true);if(!event.target.closest('#layout-choices')||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
@@ -230,7 +238,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   meetingButton('auto-fit').addEventListener('click',()=>setting('contentAdaptation','auto-fit'));
   meetingButton('side').addEventListener('click',()=>setting('presentationSidebar',meeting.sidebar==='left'?'right':'left'));
   meetingButton('auto-enter').addEventListener('click',()=>setting('presentationAutoEnter',!meeting.autoEnter));
-  meetingButton('mode').addEventListener('click',()=>setting('presentationMode',meeting.mode==='manual'?'automatic':'manual'));
+  meetingButton('mode').addEventListener('click',()=>togglePrimarySelection());
   meetingButton('follow').addEventListener('click',()=>setting('presentationAudioFollow',!meeting.audioFollow));
   meetingButton('focus').addEventListener('click',()=>setting('presentationFocusOnDoubleClick',meeting.focusOnDoubleClick===false));
   meetingButton('cycle-grid').addEventListener('click',()=>setting('presentationGridOnDoubleClick',!meeting.gridOnDoubleClick));
@@ -273,8 +281,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const hasSource=!!(meeting?.presentationTarget||meeting?.primaryTarget);
     layoutButton('presentation').disabled=!!meetingPending||!supported||!meeting?.enabled||!hasSource||!grid;
     layoutButton('presentation').title=hasSource?labels.presentation:labels.startSharing;
-    layoutAutoEnter.disabled=!!meetingPending||!supported||!meeting?.enabled;
+    layoutAutoEnter.disabled=layoutAutoPrimary.disabled=!!meetingPending||!supported||!meeting?.enabled;
     layoutAutoEnter.setAttribute('aria-checked',String(meeting?.autoEnter===true));
+    layoutAutoPrimary.setAttribute('aria-checked',String(meeting?.mode==='automatic'));
   }
   // Hover/focus are activity pulses, never permanent visibility holds.
   windowBar.addEventListener('pointerenter',()=>windowHold(true));

@@ -14,6 +14,7 @@
 #include <gdiplus.h>
 #include <unknwn.h>
 #include <WebView2.h>
+#include <WebView2EnvironmentOptions.h>
 #include <wrl.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -86,18 +87,26 @@ void waitForAdmissionCompletion(HWND window){
 }
 std::string utf8(const std::wstring& s){const int n=WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);std::string b(n,0);WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n,nullptr,nullptr);return b;}
 std::wstring wide(const std::string& s){const int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);std::wstring b(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),b.data(),n);return b;}
-void activateOwnedFixture(HWND window,bool clickEvenIfForeground=false){
+enum class FixtureActivation { Caption, VideoBody };
+void activateOwnedFixture(HWND window,bool clickEvenIfForeground=false,FixtureActivation target=FixtureActivation::Caption){
     if(!clickEvenIfForeground&&GetAncestor(GetForegroundWindow(),GA_ROOT)==window){SendMessageW(window,WM_TIMER,1,0);return;}
     // A background test runner cannot assume SetForegroundWindow succeeds.
     // Establish the foreground precondition with actual input, fenced to this
-    // fixture's current caption. Never send clicks to an unrelated window.
+    // fixture's client area. Never send clicks to an unrelated window.
     struct RestoreCursor {POINT point{};RestoreCursor(){GetCursorPos(&point);}~RestoreCursor(){SetCursorPos(point.x,point.y);}} restore;
-    const auto d=GetDpiForWindow(window)/96.0;POINT point{static_cast<LONG>(180*d),static_cast<LONG>(24*d)};ClientToScreen(window,&point);
+    const bool videoBody=target==FixtureActivation::VideoBody;
+    const auto d=GetDpiForWindow(window)/96.0;POINT point{static_cast<LONG>(180*d),static_cast<LONG>((videoBody?120:24)*d)};ClientToScreen(window,&point);
     if(GetAncestor(WindowFromPoint(point),GA_ROOT)!=window){const auto hit=WindowFromPoint(point);wchar_t name[96]{};GetClassNameW(hit,name,96);
         std::cout<<"activation diagnostic: hit="<<utf8(name)<<" topmost="<<((GetWindowLongPtrW(GetAncestor(hit,GA_ROOT),GWL_EXSTYLE)&WS_EX_TOPMOST)!=0)<<std::endl;}
     check(GetAncestor(WindowFromPoint(point),GA_ROOT)==window,"foreground activation point belongs only to the owned fixture");
-    check(SetCursorPos(point.x,point.y),"place cursor over owned fixture caption");
-    INPUT events[2]{};events[0].type=events[1].type=INPUT_MOUSE;events[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;events[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+    check(SetCursorPos(point.x,point.y),"place cursor over owned fixture activation point");
+    POINT actual{};
+    check(GetCursorPos(&actual)&&actual.x==point.x&&actual.y==point.y&&GetAncestor(WindowFromPoint(actual),GA_ROOT)==window,
+        "cursor reached the owned fixture activation point");
+    INPUT events[2]{};events[0].type=events[1].type=INPUT_MOUSE;
+    // Repeated left clicks on the video body can toggle fullscreen.
+    events[0].mi.dwFlags=videoBody?MOUSEEVENTF_MIDDLEDOWN:MOUSEEVENTF_LEFTDOWN;
+    events[1].mi.dwFlags=videoBody?MOUSEEVENTF_MIDDLEUP:MOUSEEVENTF_LEFTUP;
     check(SendInput(2,events,sizeof(INPUT))==2,"activate owned fixture with a real click");
     wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==window;},"actual input activates the owned fixture");
     // Foreground ownership changes before the receiving UI thread completes
@@ -162,18 +171,37 @@ void pageBehavior(){
     check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"test COM STA");
     HWND hwnd=CreateWindowExW(0,L"STATIC",L"NearCast controls test",WS_POPUP,0,0,1280,720,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     check(hwnd!=nullptr,"test page parent");
-    ComPtr<ICoreWebView2Environment> env;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> view;
     const auto profile=std::filesystem::temp_directory_path()/(L"nearcast-ui-test-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+    // WebView2 uses this variable in preference to the userDataFolder argument.
+    // Keep the synthetic browser separate from the native hosts in the same test.
+    constexpr wchar_t profileVariable[]=L"WEBVIEW2_USER_DATA_FOLDER";
+    std::wstring previousProfile(32768,L'\0');
+    const auto previousLength=GetEnvironmentVariableW(profileVariable,previousProfile.data(),static_cast<DWORD>(previousProfile.size()));
+    check(previousLength<previousProfile.size(),"read the native fixture's WebView profile");
+    previousProfile.resize(previousLength);
+    struct RestoreProfile {
+        const wchar_t* name;
+        const std::wstring& previous;
+        ~RestoreProfile(){SetEnvironmentVariableW(name,previous.empty()?nullptr:previous.c_str());}
+    } restoreProfile{profileVariable,previousProfile};
+    check(SetEnvironmentVariableW(profileVariable,profile.c_str()),"give the DOM fixture its own effective WebView profile");
+    ComPtr<ICoreWebView2Environment> env;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> view;
     wchar_t executable[MAX_PATH]{};GetModuleFileNameW(nullptr,executable,MAX_PATH);
     const auto loaderPath=std::filesystem::path(executable).parent_path()/L"WebView2Loader.dll";
     HMODULE loader=LoadLibraryExW(loaderPath.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     check(loader!=nullptr,"packaged WebView loader");
     using Create=HRESULT(STDAPICALLTYPE*)(PCWSTR,PCWSTR,ICoreWebView2EnvironmentOptions*,ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
     auto create=reinterpret_cast<Create>(GetProcAddress(loader,"CreateCoreWebView2EnvironmentWithOptions"));
+    // This fixture sends a synthetic mouse through CDP. Give that browser the
+    // corresponding Blink media capabilities even on a console without a mouse.
+    const auto mouseEnvironment=Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+    check(mouseEnvironment&&SUCCEEDED(mouseEnvironment->put_AdditionalBrowserArguments(
+        L"--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2")),
+        "configure the DOM fixture for a fine, hover-capable pointer");
     bool initialized=false,ready=false;HRESULT status=E_FAIL;
     std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds,touchbackCommands,modeCommands,gestureCommands,expandCommands;
     std::vector<PresentationWindowAction> windowCommands;
-    check(SUCCEEDED(create(nullptr,profile.c_str(),nullptr,Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+    check(SUCCEEDED(create(nullptr,profile.c_str(),mouseEnvironment.Get(),Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [&](HRESULT hr,ICoreWebView2Environment* e)->HRESULT{
             status=hr;if(FAILED(hr)){initialized=true;return S_OK;}env=e;
             status=e->CreateCoreWebView2Controller(hwnd,Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
@@ -212,6 +240,10 @@ void pageBehavior(){
             [&](HRESULT h,LPCWSTR text)->HRESULT{hr=h;result=text?text:L"";done=true;return S_OK;}).Get())),"execute page assertion");
         wait([&]{return done;},"page script completion");check(SUCCEEDED(hr),"page script succeeded");return nlohmann::json::parse(utf8(result));
     };
+    const auto fineHover=script(L"matchMedia('(hover: hover) and (pointer: fine)').matches");
+    std::cout<<"DOM fixture: Windows mouse present="<<GetSystemMetrics(SM_MOUSEPRESENT)
+        <<" fine hover media="<<fineHover<<std::endl;
+    check(fineHover==true,"DOM fixture reports its fine, hover-capable pointer");
     nlohmann::json target={{"sessionId","A"},{"sessionGeneration","9007199254740993"},{"slotId",0},{"bindingGeneration","12"},{"lifecycleGeneration","7"}};
     nlohmann::json row={{"target",target},{"enabled",false},{"effective",false},{"visible",true},
         {"inputControl",{{"visible",true},{"enabled",false},{"tone","neutral"},{"supported",true},{"masterEnabled",true}}},
@@ -2274,8 +2306,15 @@ void nativeVideoChromeMaterial(){
     frame.pairing={{"Synthetic WebCast","TEST",""}};
     host.Update(frame);
     frame.regions={{{{"native-pattern",1},0,1,1},{0,0,0,1280,720},false,false}};host.Update(frame);
-    check(host.RaiseWindow(),"owned native-video material fixture raised");
-    SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    const auto activateMatteFixture=[&]{
+        check(host.RaiseWindow(),"owned native-video material fixture raised");
+        check(SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)!=FALSE,
+            "keep the owned material fixture above the desktop");
+        // A scheduled runner may be denied SetForegroundWindow. Click the
+        // owned video body, below the title and away from the source controls.
+        activateOwnedFixture(parent,false,FixtureActivation::VideoBody);
+    };
+    activateMatteFixture();
     RECT client{};GetClientRect(video,&client);
     // Paint the UI-owned native video HWND itself. A test-thread child here
     // would make cross-thread DestroyWindow wait on the unwinding test thread.
@@ -2326,7 +2365,18 @@ void nativeVideoChromeMaterial(){
     Sample cool;
     try{wait([&]{paint(false);cool=sample(headerY);return cool.high-cool.low>=20&&cool.high-cool.low<=40&&cool.red>48&&cool.red<64;},
         "title matte composites sharp native video with bounded translucency",3000);}
-    catch(...){std::cout<<"initial matte width="<<client.right<<" sample="<<cool.low<<','<<cool.high<<" mean="<<cool.red<<','<<cool.blue<<std::endl;throw;}
+    catch(...){
+        POINT probe{MulDiv(152,GetDpiForWindow(parent),96),headerY};
+        ClientToScreen(parent,&probe);
+        const HWND hit=WindowFromPoint(probe);
+        wchar_t hitClass[96]{};
+        GetClassNameW(hit,hitClass,96);
+        std::cout<<"initial matte width="<<client.right<<" sample="<<cool.low<<','<<cool.high
+            <<" mean="<<cool.red<<','<<cool.blue<<" chromeShown="<<host.ControlsVisible()
+            <<" webviewVisible="<<IsWindowVisible(chrome)<<" foregroundFixture="
+            <<(GetAncestor(GetForegroundWindow(),GA_ROOTOWNER)==parent)<<" hitClass="<<utf8(hitClass)<<std::endl;
+        throw;
+    }
     std::cout<<"title first tint="<<cool.red<<','<<cool.blue<<std::endl;
     // A broad range accepts the 180ms reveal transition before full opacity.
     // Use independent hand-derived settled colors before comparing source changes.
@@ -2344,9 +2394,8 @@ void nativeVideoChromeMaterial(){
     for(const auto command:{SC_MAXIMIZE,SC_RESTORE,VK_F11,VK_F11,SC_MAXIMIZE}){
         std::cout<<"resize command="<<command<<std::endl;
         if(command==VK_F11)SendMessageW(video,WM_KEYDOWN,VK_F11,0);else SendMessageW(parent,WM_SYSCOMMAND,command,0);
+        activateMatteFixture();
         GetClientRect(video,&client);
-        check(host.RaiseWindow(),"resized material fixture raised");
-        SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         // The HWND bounds can update before DWM releases the old DC clip.
         // Establish a sharp full-width video fixture before measuring blur.
         wait([&]{paint(false);const auto rawRight=sample(120,client.right-288);return rawRight.high-rawRight.low>150;},
@@ -2369,8 +2418,8 @@ void nativeVideoChromeMaterial(){
             std::cout<<"without material: left="<<left.red<<','<<left.blue<<" right="<<right.red<<','<<right.blue<<std::endl;throw;}
     }
     saveOwnedPreview(parent,L"figma-v3-maximized-preview.png");
-    SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);GetClientRect(video,&client);
-    check(host.RaiseWindow(),"restore normal fixture before panel checks");paint(false);
+    SendMessageW(parent,WM_SYSCOMMAND,SC_RESTORE,0);
+    activateMatteFixture();GetClientRect(video,&client);paint(false);
     const auto materials=[&]{
         struct Search {HWND owner;std::vector<RECT> rects;} search{parent};
         EnumThreadWindows(GetWindowThreadProcessId(parent,nullptr),+[](HWND candidate,LPARAM value)->BOOL{

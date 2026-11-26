@@ -1,13 +1,13 @@
 ---
 name: nearcast-submodule-sync
-description: NearCast submodule remote synchronization workflow for checking and syncing third_party/uxplay across its Gitee origin and GitHub mirror remotes, verifying submodule pointers, and reporting divergence. Use when the user asks to sync UxPlay, check submodule remotes, confirm both remotes are aligned, or push missing UxPlay commits.
+description: Verify or synchronize NearCast's UxPlay submodule across its GitHub source and Gitee mirror. Use for UxPlay remote changes, mirror checks, and publishing a new pinned UxPlay commit.
 ---
 
 # NearCast Submodule Sync
 
 ## Overview
 
-Use this skill to inspect and synchronize NearCast submodules, especially `third_party/uxplay`, which may have both Gitee and GitHub remotes. Default to verification; push to a remote only when the user clearly asks to sync or confirms the direction.
+NearCast checks out `third_party/uxplay` from GitHub. When publishing a UxPlay update, publish the same commit to GitHub and Gitee before advancing the NearCast pin.
 
 ## Known NearCast Submodule Layout
 
@@ -17,14 +17,21 @@ Expected UxPlay path:
 third_party/uxplay
 ```
 
-Known remotes may include:
+Use the following remote layout for updates.
 
 ```text
-origin -> https://gitee.com/auditoryworks_hamedal/UxPlay.git
-github -> https://github.com/Mostorm-Labs/NearCast-UxPlay.git
+origin -> https://github.com/Mostorm-Labs/NearCast-UxPlay.git
+gitee  -> https://gitee.com/auditoryworks_hamedal/UxPlay.git
 ```
 
-Do not assume remote names blindly; always inspect `git -C third_party/uxplay remote -v`.
+Inspect the effective fetch and push URLs with `git -C third_party/uxplay remote -v`. Reuse an existing Gitee alias if present and use its name in the commands below.
+
+After changing `.gitmodules` in an existing checkout, sync the local URL. Add the Gitee remote if the checkout has no Gitee alias.
+
+```powershell
+git submodule sync -- third_party/uxplay
+git -C third_party/uxplay remote add gitee https://gitee.com/auditoryworks_hamedal/UxPlay.git
+```
 
 ## Verification Workflow
 
@@ -46,17 +53,11 @@ git -C third_party/uxplay remote -v
 git -C third_party/uxplay branch -vv -a
 ```
 
-3. Fetch all submodule remotes:
-
-```powershell
-git -C third_party/uxplay fetch --all --prune
-```
-
-If fetch-all is unreliable because of credential or mirror issues, fetch each known remote separately:
+3. Fetch the GitHub source and Gitee mirror separately. Verify that Git URL rewriting routes each request to the intended host.
 
 ```powershell
 git -C third_party/uxplay fetch origin --prune
-git -C third_party/uxplay fetch github --prune
+git -C third_party/uxplay fetch gitee --prune
 ```
 
 4. Determine the tracked branch. Prefer `.gitmodules` branch value; otherwise use current branch:
@@ -69,38 +70,32 @@ git -C third_party/uxplay branch --show-current
 5. Compare HEAD and remote branch tips:
 
 ```powershell
-git -C third_party/uxplay rev-parse HEAD origin/<branch> github/<branch>
-git -C third_party/uxplay rev-list --left-right --count origin/<branch>...github/<branch>
+git -C third_party/uxplay rev-parse HEAD origin/<branch> gitee/<branch>
+git -C third_party/uxplay rev-list --left-right --count origin/<branch>...gitee/<branch>
 git -C third_party/uxplay rev-list --left-right --count HEAD...origin/<branch>
-git -C third_party/uxplay rev-list --left-right --count HEAD...github/<branch>
+git -C third_party/uxplay rev-list --left-right --count HEAD...gitee/<branch>
 ```
 
-6. Report exact commit IDs, branch names, and divergence counts. If all counts are `0 0`, say the remotes are synchronized.
+6. Report the pinned commit, both branch tips, and divergence counts. The mirror is synchronized when the remote tips match. The parent Git link can intentionally pin an earlier commit.
 
 ## Sync Workflow
 
-Use only when the user asks to synchronize or confirms the direction after divergence is reported.
+Use when the user asks to update or synchronize UxPlay.
 
-1. If one remote is behind and the other is ahead, identify the source of truth.
-2. If local `HEAD` is the desired commit and a remote lacks it, push current branch to that remote:
-
-```powershell
-git -C third_party/uxplay push <remote> HEAD:<branch>
-```
-
-3. If `origin/<branch>` should update `github/<branch>`:
+1. Fetch both remotes and identify the exact commit to publish. Verify that it can fast-forward both remote branches. If both branches contain unique commits, report the divergence and confirm the intended history.
+2. Push the same commit to both remotes. This example publishes local `HEAD` to the branch configured in `.gitmodules`.
 
 ```powershell
-git -C third_party/uxplay push github origin/<branch>:<branch>
+$branch = git config -f .gitmodules --get submodule.third_party/uxplay.branch
+$revision = git -C third_party/uxplay rev-parse HEAD
+$refspec = $revision + ':refs/heads/' + $branch
+git -C third_party/uxplay push origin $refspec
+if ($LASTEXITCODE -ne 0) { throw 'UxPlay push to GitHub failed' }
+git -C third_party/uxplay push gitee $refspec
+if ($LASTEXITCODE -ne 0) { throw 'UxPlay push to Gitee failed' }
 ```
 
-4. If `github/<branch>` should update `origin/<branch>`:
-
-```powershell
-git -C third_party/uxplay push origin github/<branch>:<branch>
-```
-
-5. Fetch both remotes again and repeat the comparison.
+3. Fetch both remotes again and verify that both branch tips equal the published commit. If either push fails, report the partial update and keep the NearCast pin until the mirror is verified.
 
 ## Parent Pointer Handling
 
@@ -111,17 +106,13 @@ git status --short
 git diff --submodule
 ```
 
-If the parent pointer changed because of the requested sync, ask before committing it unless the user explicitly requested a parent repository update.
-
-If only remote references changed and `third_party/uxplay` stayed on the same commit, no parent commit is needed.
+Advance the parent Git link only when the user asks to update the pinned UxPlay revision. When changing the canonical URL, update the tracked `.gitmodules` entry and preserve the existing Git link. Check the pinned commit in a fresh recursive checkout from GitHub.
 
 ## Safety
 
-- Do not force-push submodule remotes unless the user explicitly asks and confirms the exact branch.
-- Do not change `.gitmodules` unless the user asks to change the canonical remote or branch.
-- Do not update the parent submodule pointer merely to match a remote branch unless the user asks to advance the pinned UxPlay version.
+- Use fast-forward pushes. Force-pushing requires explicit authorization for the exact branch.
+- Change `.gitmodules` only when changing the requested canonical URL or branch.
 - If `third_party/uxplay` has uncommitted changes, stop before checkout, reset, pull, or merge.
-- If remotes diverged with unique commits on both sides, report the divergence and ask which remote is authoritative.
 
 ## Final Response
 
@@ -132,7 +123,7 @@ Include:
 - Parent pinned commit.
 - Remote URLs.
 - Compared branch.
-- `origin` tip and `github` tip.
+- `origin` tip and `gitee` tip.
 - Divergence counts.
 - Any push performed.
 - Whether the parent repository pointer changed.

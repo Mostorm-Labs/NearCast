@@ -98,6 +98,8 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     check(host.WaitingForSharePeers().empty(),"room membership alone cannot show a connected waiting guide");
     check(wire->refreshes==0,"data-only admission is not a successful-casting refresh trigger");
     Sender sender;typed_input_fixture::Server inputServer([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;
+    bool senderReceivedLeave=false;
+    bool checkingInitialPriming=false;
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     incoming("offer",sender.Offer());
     auto pump=[&]{
@@ -107,17 +109,19 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
         for(const auto& candidate:candidates)incoming("ice-candidate",candidate);
         for(const auto& text:data){const auto j=Json::parse(text);
             if(j["action"]=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);
+            else if(j["action"]=="leave")senderReceivedLeave=j["data"]["reason"]=="kicked_by_host";
             else inputServer.product(j);
         }
         if(sender.Open()&&!sourceSent){sender.Send(inputServer.sourceInfo());sender.Send(inputServer.source());sourceSent=true;}
         host.Poll();
-        if(sender.Open()&&runtime->Snapshot().presentedSessions.empty())
+        if(checkingInitialPriming&&sender.Open()&&runtime->Snapshot().presentedSessions.empty())
             check(!host.WaitingForSharePeers().empty(),"decoder priming cannot create an empty/hideable UI frame between waiting and presentation");
         while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
         runtime->PollPresentation();
     };
     auto wait=[&](auto predicate,const char* why){auto until=std::chrono::steady_clock::now()+12s;while(std::chrono::steady_clock::now()<until){pump();if(predicate())return;std::this_thread::sleep_for(5ms);}throw std::runtime_error(why);};
     wait([&]{return sender.Open()&&host.WaitingForSharePeers().size()==1;},"actual serial owner completes data-first peer and projects waiting UI");
+    checkingInitialPriming=true;
     const auto waitingPeer=host.WaitingForSharePeers().front();
     check(waitingPeer.id=="s"&&waitingPeer.generation>0&&runtime->Snapshot().sessionCount==0,"waiting guide keeps exact peer generation without fake media admission");
     auto share=[&](const char* revision,bool active){sender.Send({{"action","nearcast-share-state"},{"data",{{"version",1},{"roomId","r"},{"senderUserId","s"},{"receiverUserId","h"},{"revision",revision},{"sharing",active}}}});};
@@ -125,6 +129,7 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     sender.AddMedia();if(hardware)sender.SetVideoSize(videoWidth,videoHeight);sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
     share("1",true);
     wait([&]{return !runtime->Snapshot().presentedSessions.empty()&&host.Snapshot().audioBuffers>10;},"actual cloud owner routes DC renegotiation into shared media");
+    checkingInitialPriming=false;
     // PollPresentation above can make the renderer visible after this pump's
     // host.Poll. Let the serial host consume that presentation on its next tick.
     wait([&]{return host.WaitingForSharePeers().empty();},"first actual video removes pre-share guidance");
@@ -194,8 +199,31 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     wire->message(R"({"type":"restored","roomId":"r","userId":"h","hostUserId":"h","needsRenegotiation":true})");host.Poll();
     wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"5678"})");host.Poll();check(host.PrivatePairCode()=="5678","restored room requests and exposes fresh private code");
     const auto presented=runtime->Snapshot().presentedSessions.front();
-    nearcast::presentation::RetentionRequest retention;retention.session=presented;retention.action=nearcast::presentation::RetentionAction::Disconnect;
-    check(host.ApplyRetention(retention)&&host.Snapshot().nativePeers==0,"shared UI/FIFO retirement fences exact WebCast peer before server ack");
+    if (hardware) {
+        check(host.ApplyRetention({presented,nearcast::presentation::RetentionAction::Disconnect}) &&
+            host.Snapshot().nativePeers==0,"retirement fences exact WebCast peer before server ack");
+    } else {
+        WebCastReceiverProvider replacementProvider(runtime,"replacement-fixture");
+        Session replacement(&replacementProvider,"replacement");
+        replacement.Wait([&]{return replacement.nativeChannel&&replacement.sender.Open();},"replacement connects without taking the slot");
+        replacement.sender.AddMedia();
+        replacement.sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",replacement.sender.Offer()}}}});
+        wait([&]{
+            replacement.Pump();
+            const auto sessions=runtime->Snapshot().presentedSessions;
+            return sessions.size()==1&&!(sessions.front()==presented);
+        },"new source replaces the WebCast picture at capacity one");
+
+        // UnifiedCastHost polls the WebCast owner before draining retention.
+        host.Poll();
+        const auto requests=runtime->TakeRetentionRequests();
+        check(requests.size()==1&&requests.front().session==presented,"single-slot replacement requests retirement for the old peer");
+        check(host.ApplyRetention(requests.front())&&host.Snapshot().nativePeers==0,"replaced WebCast peer is fenced immediately");
+        check(std::any_of(wire->sent.begin(),wire->sent.end(),[](const auto& message){
+            return message["type"]=="kick_member"&&message["targetId"]=="s";
+        }),"replaced WebCast member is kicked through signaling");
+        wait([&]{return senderReceivedLeave;},"replaced WebCast sender receives leave before backend acknowledgement");
+    }
     check(!host.SendTouchback(target,down),"retired WebCast picture cannot receive another contact");
     wire->message(R"({"type":"member_left","roomId":"r","userId":"s"})");host.Poll();
     check(host.Snapshot().nativePeers==0,"authoritative leave seals exact helper");

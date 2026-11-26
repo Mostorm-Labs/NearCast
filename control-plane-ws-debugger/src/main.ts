@@ -1,8 +1,11 @@
 import "./styles.css";
 import "./workspace.css";
+import { getVersion } from "@tauri-apps/api/app";
+import { isTauri } from "@tauri-apps/api/core";
 import { ControlConsole } from "./control-console";
 import { CastCodes, redactCredentials } from "./cast-codes";
 import { rememberedEndpoint } from "./control-console-model";
+import { localRestartTarget } from "./receiver-restart";
 import { workspaceMarkup, selectTab, wireTabNavigation } from "./workspace-shell";
 import { ToolsWorkspace } from "./tools-workspace";
 import { UnifiedDebugState, WebCastBackendDebugState, settingsDefaults, unifiedStatusParams } from "./unified-control";
@@ -448,6 +451,7 @@ const disconnectButton = requireElement<HTMLButtonElement>("disconnectButton");
 const statusDot = requireElement<HTMLSpanElement>("statusDot");
 const statusText = requireElement<HTMLElement>("statusText");
 const statusDetail = requireElement<HTMLElement>("statusDetail");
+const debuggerVersion = requireElement<HTMLElement>("debuggerVersion");
 const methodInput = requireElement<HTMLInputElement>("methodInput");
 const paramsInput = requireElement<HTMLTextAreaElement>("paramsInput");
 const sendEditedButton = requireElement<HTMLButtonElement>("sendEditedButton");
@@ -519,6 +523,12 @@ rawInput.value = prettyJson({
   }
 });
 setStatus("disconnected", "Ready to connect");
+if (isTauri()) {
+  getVersion().then((version) => {
+    debuggerVersion.textContent = `Debugger ${version.replace("+", ".")}`;
+    debuggerVersion.hidden = false;
+  }).catch((error) => addErrorLog("Could not read Debugger build version", error));
+}
 refreshIdentifyPreview();
 wireWorkspaceNavigation();
 wireEvents();
@@ -616,6 +626,13 @@ function wireEvents(): void {
   seedInput.addEventListener("input", refreshIdentifyPreview);
 }
 
+function connectionProblem(endpoint: string, message: string): string {
+  const hint = localRestartTarget(endpoint)
+    ? "Check the WS port or start the local receiver in Tools."
+    : "Check the receiver and its endpoint.";
+  return `${message} at ${endpoint}. ${hint}`;
+}
+
 function connect(): void {
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
     return;
@@ -650,6 +667,16 @@ function connect(): void {
   }
 
   const activeSocket = socket;
+  const timeout = setTimeout(() => {
+    if (socket !== activeSocket || isIdentified() || status === "closing") return;
+    const detail = connectionProblem(endpoint, activeSocket.readyState === WebSocket.OPEN
+      ? "No receiver handshake" : "Could not connect in time");
+    socket = null;
+    activeSocket.close();
+    setStatus("error", detail);
+    addErrorLog("Receiver connection timed out", new Error(detail));
+    updateControls();
+  }, 8000);
   socket.addEventListener("open", () => {
     if (socket !== activeSocket) return;
     const remembered = rememberedEndpoint(endpoint);
@@ -668,11 +695,12 @@ function connect(): void {
   socket.addEventListener("message", (event) => {
     if (socket !== activeSocket) return;
     handleIncoming(event.data);
+    if (isIdentified()) clearTimeout(timeout);
   });
 
   socket.addEventListener("error", (event) => {
-    if (socket !== activeSocket) return;
-    setStatus("error", "Socket error");
+    if (socket !== activeSocket || status === "closing") return;
+    setStatus("error", connectionProblem(endpoint, isIdentified() ? "Socket error" : "Could not connect"));
     addLog({
       direction: "system",
       kind: "error",
@@ -684,7 +712,10 @@ function connect(): void {
   });
 
   socket.addEventListener("close", (event) => {
+    clearTimeout(timeout);
     if (socket !== activeSocket) return;
+    const wasClosing = status === "closing";
+    const wasIdentified = !!sid;
     const reason = event.reason ? `${event.code}: ${event.reason}` : `code ${event.code}`;
     addLog({
       direction: "system",
@@ -696,7 +727,12 @@ function connect(): void {
     socket = null;
     sid = "";
     resetUnifiedConnection();
-    setStatus("disconnected", reason);
+    if (!wasClosing && !wasIdentified) {
+      setStatus("error", connectionProblem(endpoint, "Could not connect"));
+    } else {
+      setStatus("disconnected", !wasClosing && event.code === 1006
+        ? connectionProblem(endpoint, "Connection lost") : reason);
+    }
     updateControls();
     renderMetrics();
   });
@@ -1031,6 +1067,7 @@ function handleControlResponse(data: JsonObject | undefined): void {
 function renderUnified(): void {
   renderCodeQuery();
   operatorConsole.update({ unified, backend: webcastBackend, codes:castCodes, refreshCodes:()=>{castCodes.query(sendRequest);renderUnified();}, connected: isIdentified(), syncMessage:unifiedMessage, endpoint:endpointInput.value, send: sendRequest, reconnectAfterRestart,
+    connectionError: status === "error" ? statusDetail.textContent ?? undefined : undefined,
     refresh: () => { syncAttempts = 0; backendAttempts = 0; requestCapabilities(); }, error: (message, error) => { operatorConsole.showError(message); addErrorLog(message, error); } });
   const selected = targetSelect.value;
   const targets = unified.targets();
@@ -1336,7 +1373,7 @@ function setStatus(nextStatus: ConnectionStatus, detail: string): void {
 
 function updateControls(): void {
   const open = Boolean(socket && socket.readyState === WebSocket.OPEN);
-  const connecting = status === "connecting";
+  const connecting = status === "connecting" || socket?.readyState === WebSocket.CONNECTING;
   const identified = isIdentified();
 
   connectButton.disabled = open || connecting;

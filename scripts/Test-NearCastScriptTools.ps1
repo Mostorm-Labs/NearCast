@@ -220,6 +220,10 @@ public static class FakeWix
     $namespaces = New-Object System.Xml.XmlNamespaceManager($wxs.NameTable)
     $namespaces.AddNamespace('wix', 'http://wixtoolset.org/schemas/v4/wxs')
     $namespaces.AddNamespace('firewall', 'http://wixtoolset.org/schemas/v4/wxs/firewall')
+    $package = $wxs.SelectSingleNode('/wix:Wix/wix:Package', $namespaces)
+    if ($package.Manufacturer -cne 'Auditoryworks, Inc.') {
+        throw "NearHub Cast MSI publisher must be 'Auditoryworks, Inc.', found '$($package.Manufacturer)'."
+    }
     $firewallRules = @($wxs.SelectNodes('//firewall:FirewallException', $namespaces))
     if ($firewallRules.Count -ne 4) {
         throw "NearCast MSI must contain four program rules: TCP and WebRTC UDP for Domain and Private; found $($firewallRules.Count)."

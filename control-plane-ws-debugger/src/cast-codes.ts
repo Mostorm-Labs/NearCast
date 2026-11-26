@@ -1,6 +1,7 @@
 import type { JsonObject } from "./unified-control";
 const object=(v:unknown):JsonObject|undefined=>v!==null&&typeof v==="object"&&!Array.isArray(v)?v as JsonObject:undefined;
 export type CodeProtocol = "airplay" | "webcast";
+type WebCastCodeBackend = "cloud" | "local";
 export class CastCodes {
   private pending = new Map<number, CodeProtocol>();
   private latest = new Map<CodeProtocol, number>();
@@ -29,12 +30,15 @@ export class CastCodes {
     const protocol=object(data.config)?.protocol??object(data.source)?.protocol;
     return protocol==="webcast"?"webcast":"airplay";
   }
-  display(protocol:CodeProtocol):string {
+  display(protocol:CodeProtocol, backend?:WebCastCodeBackend):string {
     if(this.latest.has(protocol))return "Reading current code…";
-    const state=this.values.get(protocol);if(!state)return "Current code unavailable. Refresh to query.";
-    const suffix=protocol==="webcast"?` · ${String(state.backend??"unknown backend")}`:"";
-    if(state.enabled===false)return `Disabled${suffix}`;
-    if(state.hasPinCode!==true)return `No active code${suffix}`;
+    const config=this.values.get(protocol);if(!config)return "Current code unavailable. Refresh to query.";
+    const suffix=protocol==="webcast"&&!backend?` · ${String(config.backend??"unknown backend")}`:"";
+    if(config.enabled===false)return `Disabled${suffix}`;
+    const state=backend
+      ? object(object(config.backends)?.[backend]) ?? (config.backend===backend ? config : undefined)
+      : config;
+    if(state?.hasPinCode!==true)return `No active code${suffix}`;
     const entries=Array.isArray(state.challenges)?state.challenges:[];
     const codes=entries.map(c=>{const v=object(c);return typeof v?.pinCode==="string"?`Attempt ${String(v.attemptId)}: ${v.pinCode}`:"";}).filter(Boolean);
     const prepared=state.scope==="access"&&typeof state.pinCode==="string"?`${state.pinCode} · next access code`:undefined;

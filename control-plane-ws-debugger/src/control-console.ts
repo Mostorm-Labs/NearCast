@@ -17,6 +17,7 @@ type ConsoleState = { unified: UnifiedDebugState; backend: WebCastBackendDebugSt
   codes: CastCodes; refreshCodes: () => void;
   syncMessage?: string;
   endpoint?: string;
+  connectionError?: string;
   reconnectAfterRestart: (endpoint: string, nextEndpoint: string) => void;
   send: (method: string, params: JsonObject) => number | undefined; refresh: () => void; error: (message: string, error: unknown) => void };
 
@@ -61,29 +62,36 @@ export class ControlConsole {
   private receiverRestart: ReceiverRestartControls;
   private readonly persistEdits: HTMLInputElement;
   constructor(private readonly root: HTMLElement, icon: (name: ReceiverModuleIcon | "refresh") => string) {
-    const panel = (id: ReceiverModule, css: string, content: string, actions = "") => `
+    const panel = (id: ReceiverModule, css: string, content: string, actions = "", navigation = "") => `
       <section id="receiver-${id}-panel" class="receiver-module ${css}" data-console-module-panel="${id}"
           role="tabpanel" aria-labelledby="receiver-${id}-tab" tabindex="0" ${id === "overview" ? "" : "hidden"}>
         <header class="receiver-module-header">
           <h2>${receiverModules[id].label}</h2>
           ${actions}
         </header>
+        ${navigation}
         <div class="receiver-module-content">${content}</div>
       </section>`;
+    const settingTabs = `<nav class="setting-tabs" aria-label="Settings groups">
+      ${[...new Set(settingDefinitions.map(d => d.group))].map((group, i) =>
+        `<button data-group="${escape(group)}" aria-pressed="${i === 0}">${escape(group)}</button>`).join("")}
+    </nav>`;
 
     root.innerHTML = `
-      <nav class="receiver-module-nav" role="tablist" aria-label="Receiver modules" aria-orientation="vertical">
-        ${Object.entries(receiverModules).map(([id, module]) => `
-          <button type="button" id="receiver-${id}-tab" data-console-module="${id}" role="tab"
-              aria-controls="receiver-${id}-panel" aria-selected="${id === "overview"}" tabindex="${id === "overview" ? 0 : -1}">
-            ${icon(module.icon)}<span>${module.label}</span>
-          </button>`).join("")}
-      </nav>
-      <div class="receiver-main">
-        <div class="receiver-toolbar">
+      <div class="receiver-sidebar">
+        <nav class="receiver-module-nav" role="tablist" aria-label="Receiver modules" aria-orientation="vertical">
+          ${Object.entries(receiverModules).map(([id, module]) => `
+            <button type="button" id="receiver-${id}-tab" data-console-module="${id}" role="tab"
+                aria-controls="receiver-${id}-panel" aria-selected="${id === "overview"}" tabindex="${id === "overview" ? 0 : -1}">
+              ${icon(module.icon)}<span>${module.label}</span>
+            </button>`).join("")}
+        </nav>
+        <div class="receiver-status">
           <p class="console-health" role="status"></p>
-          <button class="secondary-action" data-refresh>${icon("refresh")}Refresh state</button>
+          <button type="button" class="secondary-action" data-refresh aria-label="Refresh state" title="Refresh state">${icon("refresh")}</button>
         </div>
+      </div>
+      <div class="receiver-main">
         <div class="console-columns">
           ${panel("overview", "overview-workspace", `
             <div class="receiver-overview"></div>
@@ -137,29 +145,13 @@ export class ControlConsole {
           ${panel("codes", "codes-workspace", `
             <dl class="pairing-codes">
               <div><dt>AirPlay</dt><dd data-code="airplay"></dd></div>
-              <div><dt>WebCast</dt><dd data-code="webcast"></dd></div>
+              <div><dt>WebCast Cloud</dt><dd data-code="webcast-cloud"></dd></div>
+              <div><dt>WebCast Local</dt><dd data-code="webcast-local"></dd></div>
             </dl>
             <p class="source-note">Codes are redacted in Traffic and exports.</p>`,
             '<button class="secondary-action" data-refresh-codes>Refresh codes</button>')}
           ${panel("settings", "settings-workspace", `
             <p class="settings-help"></p>
-            <section class="receiver-restart" hidden aria-label="Restart receiver">
-              <div class="restart-actions">
-                <button class="secondary-action" data-plan-restart>Restart receiver…</button>
-                <button class="secondary-action" data-plan-local-restart hidden>Restart with local control…</button>
-              </div>
-              <pre class="restart-command" data-restart-command tabindex="0" aria-label="Restart command" hidden></pre>
-              <div class="restart-confirmation" data-restart-confirmation hidden>
-                <span data-restart-notice></span>
-                <button class="secondary-action" data-confirm-restart>Confirm restart</button>
-                <button class="secondary-action" data-cancel-restart>Cancel</button>
-              </div>
-              <p class="source-note" data-restart-status role="status" hidden></p>
-            </section>
-            <nav class="setting-tabs" aria-label="Settings groups">
-              ${[...new Set(settingDefinitions.map(d => d.group))].map((group, i) =>
-                `<button data-group="${escape(group)}" aria-pressed="${i === 0}">${escape(group)}</button>`).join("")}
-            </nav>
             <div data-setting-group="Next startup" hidden>
               <section class="receiver-control-settings" aria-label="Control endpoint">
                 <h3>Control endpoint</h3>
@@ -210,7 +202,23 @@ export class ControlConsole {
                 <small>Restored settings take effect at the next launch.</small>
               </div>
             </section>`,
-            '<label class="persist-setting"><input type="checkbox" data-console-persist> Save each change</label>')}
+            `<div class="settings-header-actions">
+              <label class="persist-setting"><input type="checkbox" data-console-persist> Save each change</label>
+              <div class="receiver-restart" hidden>
+                <button type="button" class="secondary-action" data-plan-restart aria-haspopup="dialog">Restart receiver…</button>
+                <button type="button" class="secondary-action" data-plan-local-restart aria-haspopup="dialog" hidden>Restart with local control…</button>
+                <dialog class="restart-dialog" aria-labelledby="receiverRestartHeading">
+                  <h3 id="receiverRestartHeading">Restart receiver</h3>
+                  <p class="source-note" data-restart-notice hidden></p>
+                  <pre class="restart-command" data-restart-command tabindex="0" aria-label="Restart command" hidden></pre>
+                  <p class="source-note" data-restart-status role="status" hidden></p>
+                  <div class="restart-dialog-actions">
+                    <button type="button" class="secondary-action" data-cancel-restart autofocus>Cancel</button>
+                    <button type="button" class="secondary-action" data-confirm-restart hidden>Confirm restart</button>
+                  </div>
+                </dialog>
+              </div>
+            </div>`, settingTabs)}
         </div>
         <p class="console-error" role="alert" hidden></p>
         <div class="console-operation" role="status" aria-live="polite" hidden></div>
@@ -474,7 +482,14 @@ export class ControlConsole {
     this.pollTimer = setTimeout(() => { this.pollTimer = undefined; if (this.busyCommand && this.state?.connected) { this.query(); this.scheduleQuery(); } }, 1200);
   }
   update(state: ConsoleState) {
-    for(const protocol of ["airplay","webcast"] as const)this.root.querySelector(`[data-code="${protocol}"]`)!.textContent=state.connected?state.codes.display(protocol):"Disconnected";
+    for (const [key, protocol, codeBackend] of [
+      ["airplay", "airplay", undefined],
+      ["webcast-cloud", "webcast", "cloud"],
+      ["webcast-local", "webcast", "local"],
+    ] as const) {
+      this.root.querySelector(`[data-code="${key}"]`)!.textContent =
+        state.connected ? state.codes.display(protocol, codeBackend) : "Disconnected";
+    }
     this.root.querySelector<HTMLButtonElement>("[data-refresh-codes]")!.disabled=!state.connected;
     this.state = state;
     const { unified, backend, connected } = state, snapshot = unified.snapshot, caps = unified.capabilities;
@@ -528,7 +543,7 @@ export class ControlConsole {
     const configuredControl = object(receiverSettings?.configured);
     const activeControl = object(receiverSettings?.applied);
     this.receiverRestart.update({endpoint: state.endpoint?.trim() ?? "", runtime: String(caps?.runtimeInstanceId ?? ""),
-      storeRevision: storeVersion, enabled: managed && !locked,
+      storeRevision: storeVersion, enabled: managed && !locked, connectionError: state.connectionError,
       canEditLocally: hasControlSettings && activeControl?.controlListenOnLan===true, reconnect: state.reconnectAfterRestart});
     const endpointStatus=this.root.querySelector<HTMLElement>("[data-control-endpoint-status]")!;
     endpointStatus.textContent=!connected ? "Connect to a receiver to read its WS endpoint settings." :

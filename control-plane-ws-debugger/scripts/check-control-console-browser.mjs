@@ -18,12 +18,23 @@ try {
   const target={session:{id:'fixture-webcast',generation:'18446744073709551614'},slotId:0,bindingGeneration:'9007199254740993',lifecycleGeneration:'12'};
   const values={layoutMode:'grid',contentAdaptation:'auto-fit',audioControlMode:'manual',audioMixMode:'exclusive',capacity:2,enabledProtocols:['hid','airplay','webcast'],profileHint:'unified',presentationAutoEnter:true,presentationMode:'manual',presentationSidebar:'right',presentationAudioFollow:true,presentationFocusOnDoubleClick:true,presentationGridOnDoubleClick:false,canvasMode:'adaptive',baseWidth:1280,baseHeight:720,maxWidth:1920,maxHeight:1080};
   const restartCalls=[];
+  let localInspections = 0;
+  const launchConfiguration = { capacity: 4, enabledProtocols: ['airplay', 'webcast'],
+    controlPort: 18724, controlBindAddress: '0.0.0.0', startupWindowMode: 'windowed', storageState: 'loaded',
+    settingsFile: 'C:\\ProgramData\\NearCast\\Settings\\receiver-settings.json' };
   const commandLine='"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -File "C:\\Receiver Build\\Run-NearCast.ps1" -r -path "C:\\Receiver Build\\nearcast.exe"';
-  const plan={processId:42,startTicks:'639307614096777003',executable:'C:\\Receiver Build\\nearcast.exe',port:18720,binding:'127.0.0.1',receiptHash:'abc',commandLine};
+  const plan={processId:42,startTicks:'639307614096777003',executable:'C:\\Receiver Build\\nearcast.exe',port:18720,binding:'127.0.0.1',nextPort:18724,nextBinding:'0.0.0.0',receiptHash:'abc',commandLine};
   await page.exposeFunction('testRestartInvoke', (method, args) => {
+    if (method === 'plugin:app|version') return '1.0.12+987';
+    if (method === 'run_debugger_tool') {
+      assert.equal(args.request.action, 'inspect');
+      localInspections++;
+      return {ok:true,data:{local:{version:'1.0.12.236',receiverOwnsSettings:true,
+        receiverOwnsControlEndpoint:true,launchConfiguration,options:{ControlPort:7020,Capacity:1}}}};
+    }
     restartCalls.push({method,args});
     if(method==='receiver_restart_plan')return args.localOnly ?
-      {...plan,port:args.port,localOnly:true,commandLine:commandLine+' --control-bind 127.0.0.1'} : plan;
+      {...plan,port:args.port,nextBinding:'127.0.0.1',localOnly:true,commandLine:commandLine+' --control-bind 127.0.0.1'} : plan;
     assert.equal(method,'restart_receiver');
     const newRuntime='00000000-0000-4000-8000-000000000002';
     caps.runtimeInstanceId=snapshot.controlSync.runtimeInstanceId=prefs.runtimeInstanceId=newRuntime;
@@ -36,7 +47,7 @@ try {
   });
   await page.addInitScript(()=>{
     window.isTauri=true;
-    window.__TAURI_INTERNALS__={invoke:(method,args)=>window.testRestartInvoke(method,args)};
+    window.__TAURI_INTERNALS__={invoke:(method,args)=>window.testRestartInvoke(method,args),transformCallback:()=>1,unregisterCallback:()=>{}};
   });
   const caps={runtimeInstanceId:epoch,supportedControlVersions:[1],methods:['cast.setPresentationSettings','cast.stopPresentation','cast.setSessionAudioEnabled','cast.setPresentationFocus','cast.getControlOperation','cast.setMuted','cast.stopSession','cast.setWindowState','cast.setAirPlayName','cast.getTouchbackState','cast.setTouchbackEnabled','cast.setTouchbackResolutionPreference','cast.getInputMode','cast.setInputMode','cast.getTouchbackMaster','cast.setTouchbackMaster'],events:["cast.presentationChanged","cast.presentationSettingsChanged","cast.audioPolicyChanged","cast.controlOperationChanged","cast.touchbackChanged"],audioPolicy:{supportsPerSessionEnable:true,supportsMasterMute:true},presentationSettings:{fields:Object.keys(values),supportsPersistence:true,canvasMaxWidth:1920,canvasMaxHeight:1080},meetingPresentation:{supportsFocusView:true},touchback:{protocols:['webcast'],inputTypes:['touch'],formats:['input-sample-v1'],supportsPerTarget:true,supportsControlPlane:true},airplayControl:{supportsLiveRename:true}};
   const snapshot={controlSync:{controlVersion:1,runtimeInstanceId:epoch,revision:'9007199254740993',eventSequence:'10'},receivers:[{receiverId:'webcast',protocol:'webcast',state:'ready'}],sessions:[{receiverId:'webcast',protocol:'webcast',session:target.session}],presentation:{layoutMode:'grid',contentAdaptation:'auto-fit',lifecycleGeneration:'12',slots:[{occupied:true,slotId:0,bindingGeneration:target.bindingGeneration,target}],meeting:{revision:'23',autoEnter:true,autoEnterSuppressed:false,mode:'manual',sidebar:'right',audioFollow:true,focusOnDoubleClick:true,gridOnDoubleClick:false,sidebarPage:0,sidebarPageCount:2}},touchback:[{target:{sessionId:target.session.id,sessionGeneration:target.session.generation,slotId:'0',bindingGeneration:target.bindingGeneration,lifecycleGeneration:target.lifecycleGeneration},receiverOptIn:true,controllerRequested:false,effectiveEnabled:false,acceptedInputTypes:[],lifecycleState:'inactive',format:'input-sample-v1',canvasRevision:'12',geometryRevision:'9',revision:'0',diagnosticReason:'DISABLED',resolutionPreference:'inherit'}],airplay:{enabled:true,displayName:'NearCast browser fixture',publishState:'published',randomPasswordEnabled:true,attempts:[{attemptId:'18446744073709551614',state:'waitingForPassword'}]},audioPolicy:{masterMuted:false,enabledSessions:[],effectiveAudioSessions:[]},window:{},presentationSettings:{settingsRevision:'9007199254740993',settingsEventSequence:'20',lockedFields:[],configured:{...values},applied:{...values},activeStartup:{...values},persistedValues:{...values},pendingRestart:[],unsavedFields:[],unappliedFields:[],storageState:'ready',storeRevision:'5',appliedControlRevision:'9007199254740993'}};
@@ -49,6 +60,7 @@ try {
   snapshot.presentation.appliedCapacity=2;
   snapshot.presentation.slots.push({occupied:false,slotId:1,bindingGeneration:'0'});
   const writes=[];const touchWrites=[];let operation;let hold=false;let peer;let timeoutNext=false;let currentCode='TEST';let inputMode='native';let gestureSettings={rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true};const modeWrites=[];const masterWrites=[];let legacyInput=false,failInputReads=false;let masterEnabled=true;let masterRevision='0';
+  let localCode='LAN1';
   const prefs={runtimeInstanceId:epoch,storeRevision:'9007199254740997',storageState:'loaded',supportsPersistence:true,backupAvailable:true,
     recoveredFromBackup:false,configured:{airplayName:'Saved fixture',airplayRandomPassword:true},
     applied:{airplayName:'NearCast browser fixture',airplayRandomPassword:true},persistedOverrides:{airplayName:'Saved fixture',airplayRandomPassword:true}};
@@ -71,7 +83,12 @@ try {
       let result;
       if(method==='cast.setMuted'&&timeoutNext){timeoutNext=false;writes.push({method,params});socket.send(JSON.stringify({op:8,sid:'fixture-session',d:{id,status:{ok:false,code:6,msg:'TIMEOUT'}}}));return;}
 
-      if(method==='cast.getPinCodeConfig')result={protocol:params.protocol,enabled:true,hasPinCode:params.protocol!=='webcast'||!!currentCode,pinCode:params.protocol==='webcast'?currentCode||undefined:'1234',backend:params.protocol==='webcast'?'cloud':undefined};
+      if(method==='cast.getPinCodeConfig'){
+        result=params.protocol==='webcast'
+          ? {protocol:'webcast',enabled:true,backend:'cloud',hasPinCode:!!currentCode,pinCode:currentCode||undefined,
+            backends:{cloud:{hasPinCode:!!currentCode,pinCode:currentCode||undefined},local:{hasPinCode:!!localCode,pinCode:localCode||undefined}}}
+          : {protocol:'airplay',enabled:true,hasPinCode:true,pinCode:'1234'};
+      }
       else if(method==='cast.getControlCapabilities')result=caps;
       else if(method==='cast.getStatus'){if(hold)return;result=snapshot;}
       else if(method==='cast.getReceiverSettings')result=structuredClone(prefs);
@@ -132,16 +149,25 @@ try {
     socket.send(JSON.stringify({op:0,sid:'',d:{axtpVersion:'1.0'}}));
   });
   await page.goto('http://127.0.0.1:4179');
+  const version = page.getByText('Debugger 1.0.12.987', {exact:true});
+  await version.waitFor({state:'visible',timeout:3000});
   const openModule = name => page.getByRole('tablist', {name:'Receiver modules'}).getByRole('tab', {name, exact:true}).click();
   assert.equal(await page.locator('[data-apply]:enabled').count(),0);
   await page.locator('#endpointInput').fill('ws://127.0.0.1:18720/');
   await page.locator('#connectButton').click();
   await page.waitForFunction(count=>document.querySelectorAll('[data-apply]:enabled').length===count,Object.keys(values).length);
+  assert.equal(await page.locator('.receiver-sidebar').getByRole('button',{name:'Refresh state'}).count(),1,
+    'receiver refresh is available in the sidebar across modules');
   await openModule('Pairing codes');
-  await page.waitForFunction(()=>document.querySelector('[data-code="webcast"]').textContent==='TEST · cloud');
+  await page.waitForFunction(()=>document.querySelector('[data-code="webcast-cloud"]').textContent==='TEST');
+  assert.equal(await page.locator('[data-code="webcast-local"]').textContent(),'LAN1');
   assert.equal(await page.locator('[data-code="airplay"]').textContent(),'1234');
+  localCode='LAN2';
+  peer.send(JSON.stringify({op:6,d:{event:'cast.pinCodeChanged',data:{config:{protocol:'webcast',backend:'cloud',hasPinCode:true,pinCode:currentCode},redactionRequired:true,changedFields:['backends']}}}));
+  await page.waitForFunction(()=>document.querySelector('[data-code="webcast-local"]').textContent==='LAN2');
+  assert.equal(await page.locator('[data-code="webcast-cloud"]').textContent(),'TEST','local code changes refresh alongside the selected cloud code');
   currentCode='NEXT';peer.send(JSON.stringify({op:6,d:{event:'cast.pinCodeChanged',data:{config:{protocol:'webcast',hasPinCode:true,pinCode:currentCode},redactionRequired:true,changedFields:['pinCode']}}}));
-  await page.waitForFunction(()=>document.querySelector('[data-code="webcast"]').textContent==='NEXT · cloud');
+  await page.waitForFunction(()=>document.querySelector('[data-code="webcast-cloud"]').textContent==='NEXT');
   await page.locator('[data-workspace="protocol"]').click();await page.locator('#followLatestInput').uncheck();
   await page.locator('#logList [data-log-id]').filter({hasText:'cast.pinCodeChanged'}).first().click();
   const credentialFrame=await page.locator('#selectedView').textContent();
@@ -159,6 +185,8 @@ try {
   assert.equal((await page.locator('#credentialQueryJson').textContent()).includes('NEXT'),false,'expired code is removed from the explicit display');
   await page.locator('[data-workspace="receiver"]').click();
   assert.ok(await page.getByRole('tabpanel',{name:'Pairing codes'}).isVisible(),'workspace switches retain the last receiver module');
+  assert.equal(await page.locator('[data-code="webcast-cloud"]').textContent(),'No active code');
+  assert.equal(await page.locator('[data-code="webcast-local"]').textContent(),'LAN2','cloud code loss keeps the independent local code visible');
   await openModule('Remote control');
   assert.equal(await page.locator('.touchback-workspace').count(),1,'Touchback has a dedicated control-plane section');
   assert.equal(await page.locator('[data-touchback-target]').count(),1);
@@ -265,6 +293,21 @@ try {
   assert.equal(writes.length,0);
   await openModule('Receiver settings');
   await page.locator('[data-group="Canvas"]').click();
+  const settingsPanel=page.getByRole('tabpanel',{name:'Receiver settings'});
+  const settingsBody=settingsPanel.locator('.receiver-module-content');
+  const settingsTabs=settingsPanel.getByRole('navigation',{name:'Settings groups'});
+  const viewport=page.viewportSize();
+  await page.setViewportSize({width:960,height:600});
+  const tabsBefore=await settingsTabs.boundingBox();
+  assert.ok(await settingsBody.evaluate(body=>{
+    body.scrollTop=body.scrollHeight;
+    return body.scrollTop>0;
+  }),'the settings body actually scrolls at a shorter window height');
+  assert.deepEqual(await settingsTabs.boundingBox(),tabsBefore,'settings categories sit outside the scrolling settings body');
+  assert.ok(tabsBefore.y+tabsBefore.height<=(await settingsBody.boundingBox()).y,
+    'tabs reserve their own space above the settings scrollport');
+  await settingsBody.evaluate(body=>body.scrollTop=0);
+  await page.setViewportSize(viewport);
   assert.equal(await page.locator('[data-field="baseWidth"] input').getAttribute('max'),'1920');
   assert.equal(await page.locator('[data-field="maxHeight"] input').getAttribute('max'),'1080');
   assert.equal(await page.locator('[data-field="canvasMode"]').isVisible(),true);
@@ -527,12 +570,17 @@ try {
     await page.screenshot({path:path.join(out,'control-console.png')});
   }
   await openModule('Receiver settings');
+  const restartDialog=page.getByRole('dialog',{name:'Restart receiver'});
+  assert.equal(await restartDialog.isVisible(),false,'restart preview does not occupy space while idle');
+  assert.equal(await settingsPanel.locator('header').getByRole('button',{name:'Restart receiver…',exact:true}).count(),1);
   await page.locator('[data-plan-restart]').click();
-  await page.locator('[data-confirm-restart]').waitFor();
+  await restartDialog.locator('[data-confirm-restart]').waitFor();
   assert.equal(await page.locator('[data-restart-command]').textContent(),commandLine);
+  assert.match(await page.locator('[data-restart-notice]').textContent(), /0\.0\.0\.0:18724/);
   const targetEndpoint={address:'127.0.0.1',port:18720};
   assert.deepEqual(restartCalls,[{method:'receiver_restart_plan',args:targetEndpoint}]);
   await page.locator('[data-cancel-restart]').click();
+  assert.equal(await restartDialog.isVisible(),false);
   assert.equal(await page.locator('[data-restart-command]').isVisible(),false);
   assert.equal(restartCalls.length,1,'canceling a restart only discards its preview');
   await page.locator('[data-plan-restart]').click();
@@ -541,6 +589,7 @@ try {
   assert.deepEqual(restartCalls.at(-1),{method:'restart_receiver',args:{...targetEndpoint,expected:plan}});
   assert.equal(await page.locator('#endpointInput').inputValue(),'ws://127.0.0.1:18724/','reconnect uses the verified replacement port');
   assert.equal(await page.locator('[data-restart-command]').textContent(),commandLine);
+  await restartDialog.getByRole('button',{name:'Close',exact:true}).click();
   await page.locator('[data-plan-local-restart]').click();
   await page.locator('[data-confirm-restart]').waitFor();
   assert.deepEqual(restartCalls.at(-1),{method:'receiver_restart_plan',args:{...targetEndpoint,port:18724,localOnly:true}});
@@ -548,6 +597,24 @@ try {
   await page.locator('[data-cancel-restart]').click();
   await page.locator('#disconnectButton').click();
   await page.waitForFunction(()=>document.querySelector('#credentialQueryResult').hidden&&document.querySelector('#credentialQueryJson').textContent==='');
+  assert.ok(await version.isVisible(),'the build version is independent of the connected receiver');
+  await page.getByRole('tab', {name:'Tools',exact:true}).click();
+  await page.getByText('Launch options', {exact:true}).click();
+  const savedStartup = page.getByRole('region', {name:'Saved startup preferences'});
+  await savedStartup.waitFor();
+  assert.equal(await savedStartup.locator('[data-saved-startup="capacity"]').textContent(),'4');
+  assert.match(await savedStartup.locator('[data-saved-startup="endpoint"]').textContent(), /18724 · Local network/);
+  assert.equal(await savedStartup.locator('[data-launch-settings-file]').textContent(),launchConfiguration.settingsFile);
+  assert.equal(await page.getByText('Presets for older receivers', {exact:true}).isVisible(),false);
+  await page.getByLabel('Override WS settings for this launch').check();
+  const toolsPort = page.getByRole('tabpanel', {name:'Tools',exact:true}).getByLabel('WS debugger port', {exact:true});
+  await toolsPort.fill('18729');
+  await page.getByRole('tab', {name:'Receiver',exact:true}).click();
+  launchConfiguration.capacity=9;
+  await page.getByRole('tab', {name:'Tools',exact:true}).click();
+  await page.waitForFunction(() => document.querySelector('[data-saved-startup="capacity"]').textContent === '9');
+  assert.equal(localInspections,2,'returning to Tools reads the current receiver preferences');
+  assert.equal(await toolsPort.inputValue(),'18729','refresh leaves a one-time override draft intact');
   assert.deepEqual(errors,[]);
   console.log('PASS: console DOM/AXTP, presentation settings, startup saves and restart, AirPlay policy, backup/default restore, read-only and historical receiver compatibility.');
 } finally {await browser?.close();await server.close();}

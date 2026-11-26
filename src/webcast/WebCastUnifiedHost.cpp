@@ -13,6 +13,7 @@
 #include <thread>
 namespace nearcast::webcast {
 namespace {
+constexpr auto kControlCloseTimeout = std::chrono::seconds(1);
 std::uint64_t nowMs(){return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
 std::uint32_t newInputSeed(){try{return std::random_device{}();}catch(...){return static_cast<std::uint32_t>(nowMs());}}
 using Key=std::pair<std::string,std::uint64_t>;
@@ -27,6 +28,10 @@ public:
 }
 struct WebCastUnifiedHost::Impl {
     struct NetworkEvent {unsigned kind;std::uint64_t serial;std::string text;std::uint32_t error=0;};
+    struct RetiredPeer {
+        std::unique_ptr<GstWebRtcReceiver> receiver;
+        std::chrono::steady_clock::time_point controlCloseDeadline;
+    };
     struct Ingress {
         std::mutex mutex;std::deque<NetworkEvent> events;std::size_t bytes=0;bool sealed=false,overflow=false;
         void push(NetworkEvent e){std::lock_guard<std::mutex> lock(mutex);if(sealed)return;
@@ -42,7 +47,7 @@ struct WebCastUnifiedHost::Impl {
     std::unique_ptr<WebCastTransport> transport;
     std::map<Key,std::unique_ptr<GstWebRtcReceiver>> peers;
     std::set<Key> presented,pendingCodeRefresh,waitingForShare,stoppedShares;
-    std::mutex reapMutex;std::condition_variable reapWake;std::deque<std::unique_ptr<GstWebRtcReceiver>> retired;
+    std::mutex reapMutex;std::condition_variable reapWake;std::deque<RetiredPeer> retired;
     std::thread reaper;std::atomic<std::size_t> reaping{0};bool reapStop=false;
     bool started=false,stopped=false,socketOpen=false;
     std::uint64_t serial=0,epoch=0,retryAt=0;unsigned retryDelay=2000,maxPeers=4;
@@ -66,17 +71,19 @@ struct WebCastUnifiedHost::Impl {
     void diagnostic(const std::string& reason){if(options.diagnostic)try{options.diagnostic(reason);}catch(...){}}
     Impl(std::shared_ptr<WebCastReceiverProvider::Runtime> r,TransportFactory f,std::string endpoint):runtime(r),provider(std::move(r),std::move(endpoint)),factory(std::move(f)){
         if(!factory)factory=[] {return std::make_unique<HttpTransport>();};
-        reaper=std::thread([this]{for(;;){std::unique_ptr<GstWebRtcReceiver> peer;
+        reaper=std::thread([this]{for(;;){RetiredPeer peer;
             {std::unique_lock<std::mutex> lock(reapMutex);reapWake.wait(lock,[this]{return reapStop||!retired.empty();});if(retired.empty()&&reapStop)break;peer=std::move(retired.front());retired.pop_front();}
-            peer->Stop();peer.reset();--reaping;
+            peer.receiver->WaitForControlChannelClose(peer.controlCloseDeadline);
+            peer.receiver->Stop();peer.receiver.reset();--reaping;
         }});
     }
-    void reap(std::unique_ptr<GstWebRtcReceiver> peer){
-        peer->Seal();++reaping;{std::lock_guard<std::mutex> lock(reapMutex);retired.push_back(std::move(peer));}reapWake.notify_one();
+    void reap(std::unique_ptr<GstWebRtcReceiver> peer,std::chrono::steady_clock::time_point controlCloseDeadline={}){
+        peer->Seal();++reaping;{std::lock_guard<std::mutex> lock(reapMutex);retired.push_back({std::move(peer),controlCloseDeadline});}reapWake.notify_one();
     }
     void close(const PeerKey& key){provider.Close(key);presented.erase(mapKey(key));pendingCodeRefresh.erase(mapKey(key));waitingForShare.erase(mapKey(key));stoppedShares.erase(mapKey(key));auto i=peers.find(mapKey(key));if(i==peers.end())return;
         i->second->CloseControlChannel();inputPeers.erase(mapKey(key));const auto s=i->second->Snapshot();counters.nativeDropped+=s.dropped;counters.nativeRejected+=s.rejected;
-        auto peer=std::move(i->second);peers.erase(i);reap(std::move(peer));
+        // Keep the sealed helper alive while the channel closes and flushes its queued leave.
+        auto peer=std::move(i->second);peers.erase(i);reap(std::move(peer),std::chrono::steady_clock::now()+kControlCloseTimeout);
     }
     void disconnected(std::uint32_t error){if(!socketOpen&&!retryAt&&stopped)return;socketOpen=false;counters.lastNetworkError=error;
         apply(signaling.SocketClosed(epoch,error!=0));retryAt=nowMs()+retryDelay;retryDelay=std::min(30000U,retryDelay*2);}
@@ -232,7 +239,11 @@ void WebCastUnifiedHost::Poll(){
         }}
     }
     for(auto it=s.presented.begin();it!=s.presented.end();)if(!currentPresented.count(*it)){
-        const auto peer=s.peers.find(*it);if(peer!=s.peers.end())peer->second->CloseControlChannel();
+        const auto session=s.provider.SessionForPeer({it->first,it->second});
+        const auto peer=s.peers.find(*it);
+        // Retention is drained after this poll. Let it send leave before closing the channel.
+        if(peer!=s.peers.end()&&(!session||!s.runtime->HasPendingRetentionRequest(*session)))
+            peer->second->CloseControlChannel();
         s.inputPeers.erase(*it);it=s.presented.erase(it);
     }else ++it;
     for(auto& input:s.inputPeers)input.second->Tick(nowMs());

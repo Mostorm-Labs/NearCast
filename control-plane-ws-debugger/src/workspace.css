@@ -70,7 +70,10 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 }
 .tab-count { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: #ececec; color: #4f4f4f; }
 .connection-summary { margin-left:auto; display:flex; align-items:center; gap:8px; padding:0; min-width:120px; max-width:260px; border:0; background:none; }
-.connection-summary>div { min-width:0; }.connection-summary strong { display:block; font-size:12px; }#statusDetail { display:block; font-size:10px; color:#758398; max-width:230px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.connection-summary>div { min-width:0; }
+.connection-summary strong { display:block; font-size:12px; }
+#statusDetail, #debuggerVersion:not([hidden]) { display:block; font-size:10px; color:#657387; white-space:nowrap; }
+#statusDetail { max-width:230px; overflow:hidden; text-overflow:ellipsis; }
 .connect-strip {
   position: relative;
   z-index: 10;
@@ -224,7 +227,7 @@ pre { min-height:0; padding:10px; border-radius:5px; background:#f7f9fc; color:#
   .workspace-tabs { gap: 2px; }
   .workspace-tabs button { padding-inline: 3px; font-size: 11px; }
   .workspace-tabs button svg, .workspace-tabs .tab-count { display: none; }
-  .connection-summary { max-width: 90px; gap: 5px; }
+  .connection-summary { max-width: 125px; gap: 5px; }
   .connection-summary strong { font-size: 10px; }
   .workspace { padding: 8px; }
   .protocol-grid { grid-template-columns: minmax(0, 1fr); }

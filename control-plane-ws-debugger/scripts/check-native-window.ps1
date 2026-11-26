@@ -2,6 +2,8 @@ param([Parameter(Mandatory)][string]$Executable,[Parameter(Mandatory)][string]$E
 $ErrorActionPreference='Stop'
 $Executable=[IO.Path]::GetFullPath($Executable)
 if([IO.Path]::GetFileName($Executable) -notin @('nearhub-cast-debugger.exe','NearHub Cast Debugger.exe')){throw 'Use a NearHub Cast Debugger executable'}
+$fileVersion=(Get-Item -LiteralPath $Executable).VersionInfo
+$version="$($fileVersion.FileMajorPart).$($fileVersion.FileMinorPart).$($fileVersion.FileBuildPart).$($fileVersion.FilePrivatePart)"
 $evidence=[IO.Path]::GetFullPath($EvidenceDirectory)
 New-Item -ItemType Directory -Path $evidence -Force|Out-Null
 Add-Type -TypeDefinition @'
@@ -34,7 +36,7 @@ $child=Start-Process -FilePath $Executable -WorkingDirectory (Split-Path -Parent
 @{pid=$child.Id;executable=$Executable;cdpPort=$cdpPort;webviewProfile=$env:WEBVIEW2_USER_DATA_FOLDER}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $evidence 'owned-launch.json') -Encoding utf8
 $previousDpi=[OwnedDebuggerWindow]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
 try{
- & node (Join-Path $PSScriptRoot 'check-native-webview.mjs') $cdpPort $evidence;if($LASTEXITCODE){throw 'Owned native WebView initialization failed'}
+ & node (Join-Path $PSScriptRoot 'check-native-webview.mjs') $cdpPort $evidence $version;if($LASTEXITCODE){throw 'Owned native WebView initialization failed'}
  $deadline=[DateTime]::UtcNow.AddSeconds(45)
  do{$child.Refresh();if($child.HasExited){throw 'Owned debugger exited'};$handle=$child.MainWindowHandle;if($handle -eq [IntPtr]::Zero){$handle=[OwnedDebuggerWindow]::Find([uint32]$child.Id);if($handle -ne [IntPtr]::Zero){[OwnedDebuggerWindow]::ShowWindowAsync($handle,9)|Out-Null}else{Start-Sleep -Milliseconds 100}}}while($handle -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline)
  if($handle -eq [IntPtr]::Zero){throw 'No owned native window'}

@@ -2,6 +2,11 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+. (Join-Path $PSScriptRoot 'Read-NearCastLaunchConfiguration.ps1')
+
+function Get-ControlPortListeners([int]$Port) {
+    Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq $Port
+}
 
 function Get-ReceiverRestartTarget($Address, [int]$Port, [bool]$LocalOnly = $false) {
     $localBindings = switch ($Address) {
@@ -12,10 +17,10 @@ function Get-ReceiverRestartTarget($Address, [int]$Port, [bool]$LocalOnly = $fal
     }
     if ($Port -lt 1 -or $Port -gt 65535) { throw 'Invalid receiver control port.' }
 
-    $listeners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
-        Where-Object { $_.LocalAddress -in $localBindings })
+    $listeners = @(Get-ControlPortListeners $Port | Where-Object { $_.LocalAddress -in $localBindings })
     $owners = @($listeners | Select-Object -ExpandProperty OwningProcess -Unique)
-    if ($owners.Count -ne 1) { throw 'No unique local receiver is listening at this endpoint.' }
+    if (!$owners.Count) { throw "Nothing is listening on $Address at TCP port $Port. Start the local receiver in Tools." }
+    if ($owners.Count -ne 1) { throw "Several processes are listening on TCP port $Port. Use the receiver's exact loopback address." }
     $listener = $listeners | Sort-Object { [array]::IndexOf($localBindings, $_.LocalAddress) } | Select-Object -First 1
     $process = [Diagnostics.Process]::GetProcessById($owners[0])
     # Hold a handle to this instance across the exit request and wait.
@@ -25,7 +30,7 @@ function Get-ReceiverRestartTarget($Address, [int]$Port, [bool]$LocalOnly = $fal
     }
     $executable = $process.MainModule.FileName
     if ([IO.Path]::GetFileName($executable) -ine 'nearcast.exe') {
-        throw 'The control port is owned by a different application.'
+        throw "TCP port $Port at $Address belongs to $([IO.Path]::GetFileName($executable)) (PID $($process.Id))."
     }
 
     $root = Split-Path -Parent $executable
@@ -85,6 +90,32 @@ function Get-ReceiverRestartTarget($Address, [int]$Port, [bool]$LocalOnly = $fal
     }
 }
 
+function Get-ReceiverRestartPlan($Target) {
+    $plan = $Target.plan
+    $plan.nextPort = $plan.port
+    $plan.nextBinding = $plan.binding
+    if ($Target.usesSavedEndpoint) {
+        $configuration = Read-NearCastLaunchConfiguration $plan.executable -LocalOnly:$plan.localOnly
+        $plan.nextPort = $configuration.controlPort
+        $plan.nextBinding = $configuration.controlBindAddress
+    }
+
+    $bind = [Net.IPAddress]::Parse($plan.nextBinding)
+    $any = if ($bind.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetwork) { [Net.IPAddress]::Any }
+        else { [Net.IPAddress]::IPv6Any }
+    foreach ($listener in @(Get-ControlPortListeners $plan.nextPort)) {
+        if ($listener.OwningProcess -eq $plan.processId) { continue }
+        $listenerAddress = [Net.IPAddress]::Parse($listener.LocalAddress)
+        if ($bind.AddressFamily -eq $listenerAddress.AddressFamily -and
+            ($bind.Equals($any) -or $listenerAddress.Equals($any) -or $bind.Equals($listenerAddress))) {
+            $owner = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
+            $who = if ($owner) { "$($owner.ProcessName) (PID $($listener.OwningProcess))" } else { "PID $($listener.OwningProcess)" }
+            throw "Next startup TCP port $($plan.nextPort) is in use by $who. The receiver is still running."
+        }
+    }
+    return $plan
+}
+
 function Stop-ReceiverForRestart($Process) {
     Add-Type -TypeDefinition @'
 using System;
@@ -123,7 +154,8 @@ public static class NearCastConsoleExit {
 
 function Invoke-ReceiverRestart($Request) {
     if ($Request.action -eq 'plan') {
-        return (Get-ReceiverRestartTarget $Request.address $Request.port ($Request.localOnly -eq $true)).plan
+        $target = Get-ReceiverRestartTarget $Request.address $Request.port ($Request.localOnly -eq $true)
+        return Get-ReceiverRestartPlan $target
     }
     if ($Request.action -ne 'restart' -or !$Request.expected.processId) { throw 'A verified restart plan is required.' }
     $mutex = [Threading.Mutex]::new($false, 'Local\NearCast.ConsoleRestart.' + [int]$Request.expected.processId)
@@ -132,9 +164,10 @@ function Invoke-ReceiverRestart($Request) {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { throw 'This receiver already has a restart in progress.' }
         $target = Get-ReceiverRestartTarget $Request.address $Request.port ($Request.expected.localOnly -eq $true)
-        foreach ($key in $target.plan.Keys) {
-            if ([string]$target.plan[$key] -cne [string]$Request.expected.$key) {
-                throw 'The receiver or its launcher changed. Review a new restart plan.'
+        $plan = Get-ReceiverRestartPlan $target
+        foreach ($key in $plan.Keys) {
+            if ([string]$plan[$key] -cne [string]$Request.expected.$key) {
+                throw 'The receiver, its launcher, or its next control endpoint changed. Review a new restart plan.'
             }
         }
         Stop-ReceiverForRestart $target.process

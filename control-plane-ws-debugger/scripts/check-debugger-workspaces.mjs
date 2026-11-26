@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { mkdir } from 'node:fs/promises';
+import { createServer as createTcpServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -69,6 +70,23 @@ try {
  await page.locator('#formatRequestButton').click();
  assert.deepEqual(JSON.parse(await page.locator('#paramsInput').inputValue()),{message:'manual',value:42});
  assert.equal(frames.length,0,'format, navigation and edits never send');
+ const portReservation = createTcpServer();
+ await new Promise((resolve, reject) => {
+  portReservation.once('error', reject);
+  portReservation.listen(0, '127.0.0.1', resolve);
+ });
+ const unavailablePort = portReservation.address().port;
+ await new Promise((resolve, reject) => portReservation.close(error => error ? reject(error) : resolve()));
+ await page.locator('#endpointInput').fill(`ws://127.0.0.1:${unavailablePort}/`);
+ await page.locator('#connectButton').click();
+ await page.waitForFunction(() => document.querySelector('#statusDetail').textContent.includes('Could not connect'), null, {timeout: 8000});
+ assert.ok(await page.locator('#connectButton').isEnabled(), 'a failed connection leaves Connect available for a retry');
+ const silentEndpoint = `ws://127.0.0.1:${unavailablePort}/silent`;
+ await page.routeWebSocket(silentEndpoint, () => {});
+ await page.locator('#endpointInput').fill(silentEndpoint);
+ await page.locator('#connectButton').click();
+ await page.waitForFunction(() => document.querySelector('#statusDetail').textContent.includes('No receiver handshake'));
+ assert.ok(await page.locator('#connectButton').isEnabled(), 'a non-receiver WebSocket cannot hold Connect indefinitely');
  await page.locator('#endpointInput').fill('ws://127.0.0.1:18723/');await page.locator('#connectButton').click();
  await page.waitForFunction(()=>!document.querySelector('#sendEditedButton').disabled);
  await page.locator('.request-preview > summary').click();

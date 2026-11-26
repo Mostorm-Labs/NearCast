@@ -8,6 +8,8 @@ pub struct RestartPlan {
     executable: String,
     port: u16,
     binding: String,
+    next_port: u16,
+    next_binding: String,
     #[serde(default)]
     local_only: bool,
     receipt_hash: String,
@@ -32,17 +34,33 @@ fn validate_endpoint(address: &str, port: u16) -> Result<(), String> {
 
 #[cfg(windows)]
 fn run<T: DeserializeOwned>(request: serde_json::Value) -> Result<T, String> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use std::{os::windows::process::CommandExt, path::PathBuf, process::Command};
+    use crate::local_tools::OperationDirectory;
+    use std::{fs, os::windows::process::CommandExt, path::PathBuf, process::Command};
 
     let windows =
         std::env::var_os("SystemRoot").ok_or("Windows system directory is unavailable.")?;
     let powershell = PathBuf::from(windows).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let script = include_str!("../../../scripts/Restart-NearCastFromConsole.ps1");
-    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let directory = OperationDirectory::create()?;
+    let script = directory.path.join("Restart-NearCastFromConsole.ps1");
+    fs::write(
+        &script,
+        include_bytes!("../../../scripts/Restart-NearCastFromConsole.ps1"),
+    )
+    .map_err(|error| error.to_string())?;
+    fs::write(
+        directory.path.join("Read-NearCastLaunchConfiguration.ps1"),
+        include_bytes!("../../../scripts/Read-NearCastLaunchConfiguration.ps1"),
+    )
+    .map_err(|error| error.to_string())?;
     let result = Command::new(powershell)
-        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
-        .arg(STANDARD.encode(bytes))
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(script)
         // Windows PowerShell must discover its own modules and compiler libraries.
         .env_remove("PSModulePath")
         .env_remove("LIB")

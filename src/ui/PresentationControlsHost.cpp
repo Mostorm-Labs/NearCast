@@ -1134,7 +1134,7 @@ struct PresentationControlsHost::Impl {
             bool accepted=false;
             {std::lock_guard<std::mutex> lock(mutex);
             const bool publicLayoutSetting=layoutMenuOpen&&chromeShown&&ShowLayoutSelector(topBar,frame)&&
-                (c->settingField=="layoutMode"||c->settingField=="presentationAutoEnter");
+                (c->settingField=="layoutMode"||c->settingField=="presentationAutoEnter"||c->settingField=="presentationMode");
             if(!interactionClosed&&commands.size()<32&&
                 ((!c->settingField.empty()&&frame.supportsMeeting&&
                   (topBar.showDebug||publicLayoutSetting)&&

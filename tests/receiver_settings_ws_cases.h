@@ -72,6 +72,17 @@ void CheckReceiverSettingsPersistence(){
         require(temporary.at("settings").at("configured").at("airplayName")=="Temporary Room" &&
             temporary.at("settings").at("persistedOverrides").at("airplayName")=="WS Room",
             "temporary name never leaks into durable settings");
+        const Json layoutPreferences={{"presentationAutoEnter",false},{"presentationMode","manual"}};
+        for(const auto& preference:layoutPreferences.items()){
+            auto save=rpc.Params();
+            save["expectedSettingsRevision"]=rpc.Snapshot().at("presentationSettings").at("settingsRevision");
+            save["persist"]=true;
+            save["patch"]={{preference.key(),preference.value()}};
+            rpc.Success("cast.setPresentationSettings",save);
+            const auto saved=rpc.Done(save);
+            require(saved.at("state")=="applied" && saved.at("settingsResult").at("persistenceStatus")=="stored",
+                "each layout menu preference can be persisted on its own");
+        }
     }
     host.Stop();
     start(Json::object());
@@ -82,6 +93,9 @@ void CheckReceiverSettingsPersistence(){
         require(state.at("applied").at("airplayName")=="WS Room" && state.at("applied").at("airplayRandomPassword")==false &&
             rpc.Snapshot().at("presentationSettings").at("activeStartup").at("capacity")==9,
             "new RX process options use saved WS settings with no Launcher preferences");
+        const auto meeting=host.Runtime()->Snapshot().meeting;
+        require(!meeting.autoEnter && meeting.mode==presentation::MeetingMode::Manual,
+            "RX restores saved automatic entry and primary selection independently on restart");
         auto restore=Json{{"source","defaults"},{"runtimeInstanceId",state.at("runtimeInstanceId")},{"expectedStoreRevision",state.at("storeRevision")}};
         const auto result=rpc.Success("cast.restoreReceiverSettings",restore);
         require(result.at("applicationStatus")=="pendingRestart" && result.at("settings").at("persistedOverrides").empty() &&

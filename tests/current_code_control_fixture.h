@@ -42,12 +42,23 @@ void CheckCurrentCodes(const std::filesystem::path& data) {
     require(query("webcast")["backend"]=="cloud"&&!query("webcast")["hasPinCode"],"restored cloud never substitutes stale cloud or unselected local code");
     wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"C003"})");host.Poll();
     require(query("webcast")["backend"]=="cloud"&&query("webcast")["pinCode"]=="C003","cloud recovery selects refreshed cloud code");
+    const auto both=query("webcast");
+    const auto localCode=host.WebCast()->PrivateLocalPairCode();
+    require(!localCode.empty()&&both.contains("backends")&&both["backends"]["cloud"]["pinCode"]=="C003"&&
+        both["backends"]["local"]["pinCode"]==localCode,"one explicit query exposes independent cloud and local codes");
+    require(axent::control::validate_payload("cast.getPinCodeConfig",axent::control::PayloadRole::Response,both),
+        "extended query still validates the generated credential schema");
+    const auto metadata=query("webcast",false);
+    require(!metadata.contains("pinCode")&&metadata["backends"]["cloud"]["hasPinCode"]==true&&
+        metadata["backends"]["local"]["hasPinCode"]==true&&!metadata["backends"]["cloud"].contains("pinCode")&&
+        !metadata["backends"]["local"].contains("pinCode"),"metadata queries never contain a backend credential");
     bool rotated=false,cleared=false,required=false;
     {std::lock_guard<std::mutex> lock(rpc.mutex);for(const auto& e:rpc.messages)if(e.at("op")==6){
         const auto name=e.at("d").value("event",std::string{});const auto& payload=e.at("d").at("data");
         if(name=="cast.pinCodeChanged"||name=="cast.pinCodeRequired"){
             require(axent::control::validate_payload(name,axent::control::PayloadRole::Event,payload),"credential event validates generated schema");
             const auto config=payload.value("config",Json::object());
+            require(!config.contains("backends"),"backend credentials are kept in explicit query responses");
             if(config.value("protocol","")=="webcast"&&config.value("pinCode","")=="C002")rotated=true;
             if(config.value("protocol","")=="airplay"&&!config.value("hasPinCode",true))cleared=true;
             if(name=="cast.pinCodeRequired"&&payload.contains("pinCode"))required=true;

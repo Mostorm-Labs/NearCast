@@ -74,8 +74,14 @@ try {
         [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $stage $package), $zip)
         Write-Checksum $zip
     }
-    & (Join-Path $PSScriptRoot 'Test-NearCastLaunchPackage.ps1') -PackageRoot $packageRoot `
-        -ToolsArchive (Join-Path $OutputRoot "$tools.zip")
+    $launcherArchive = Join-Path $OutputRoot "$tools.zip"
+    if (Test-Path -LiteralPath (Join-Path $toolsRoot '_nearcast-tools') -PathType Container) {
+        # Verify the Launcher layout produced by the same split used at publication.
+        Copy-Item -LiteralPath $launcherArchive, "$launcherArchive.sha256" -Destination $stage
+        & (Join-Path $PSScriptRoot 'Update-NearCastToolsSigningArchive.ps1') -Tag $Tag -ArtifactRoot $stage -Stage Publish
+        $launcherArchive = Join-Path $stage "$tools.zip"
+    }
+    & (Join-Path $PSScriptRoot 'Test-NearCastLaunchPackage.ps1') -PackageRoot $packageRoot -ToolsArchive $launcherArchive
 
     & (Join-Path $PSScriptRoot 'Build-NearCastMsi.ps1') -PackageRoot $packageRoot `
         -OutputRoot $OutputRoot -Version $Tag -IconPath $icon

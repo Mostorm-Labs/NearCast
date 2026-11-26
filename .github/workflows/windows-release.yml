@@ -761,7 +761,7 @@ jobs:
         if: env.LOCAL_WINDOWS_RELEASE == 'true'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: 98199c6152cad851e1c2afe0cae3f37d6804e954
+          ref: 6d554360fab46530e4948771e8863e92b53ce6fb
           path: .signing-tooling
           persist-credentials: false
           sparse-checkout: scripts

@@ -2432,7 +2432,9 @@ void nativeVideoChromeMaterial(){
     struct RestoreCursor {POINT point{};RestoreCursor(){GetCursorPos(&point);}~RestoreCursor(){SetCursorPos(point.x,point.y);}} cursor;
     POINT settings{MulDiv(80,GetDpiForWindow(parent),96),headerY};ClientToScreen(parent,&settings);
     check(GetAncestor(WindowFromPoint(settings),GA_ROOTOWNER)==parent,"settings click belongs only to this fixture");SetCursorPos(settings.x,settings.y);
-    check(nearcast::test::InvokePresentationButton(parent,settings),"open the owned WebView settings button through accessibility");
+    // The WebView accessibility tree can lag the restored native chrome bounds.
+    const auto invokeSettings=[&]{return nearcast::test::InvokePresentationButton(parent,settings);};
+    wait(invokeSettings,"open the owned WebView settings button through accessibility",2500);
     RECT menu{};wait([&]{for(const auto& rect:materials())if(rect.top>headerY&&rect.top<client.bottom/2){menu=rect;return true;}return false;},"settings creates its own bounded native backdrop");
     paint(false);Sample panel;
     // The right gutter contains Chromium's opaque scrollbar. Sample the left
@@ -2440,7 +2442,7 @@ void nativeVideoChromeMaterial(){
     const int panelInset=MulDiv(8,GetDpiForWindow(parent),96);
     try {wait([&]{paint(false);panel=sample((menu.top+menu.bottom)/2,menu.left+panelInset,4);return panel.high-panel.low<=8&&panel.red<38;},"settings material suppresses native pattern contrast with compositor blur or its dark fallback",3000);}
     catch(...){std::cout<<"settings material: "<<panel.low<<','<<panel.high<<" mean="<<panel.red<<','<<panel.blue<<std::endl;saveOwnedPreview(parent,L"figma-native-video-chrome-failure.png");throw;}
-    check(nearcast::test::InvokePresentationButton(parent,settings),"close settings before testing the independent layout toast");
+    wait(invokeSettings,"close settings before testing the independent layout toast",2500);
     wait([&]{return materials().empty();},"closing settings withdraws the native backdrop");
     frame.meetingView=nearcast::presentation::MeetingView::Sidebar;host.Update(frame);
     const auto toastBounds=PresentationViewToastRect(client.right,client.bottom,GetDpiForWindow(parent));

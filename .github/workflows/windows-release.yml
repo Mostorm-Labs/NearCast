@@ -412,143 +412,6 @@ jobs:
           "source-commit=$env:DEVELOPMENT_SOURCE_COMMIT" >> $env:GITHUB_OUTPUT
           "local-release=$env:LOCAL_WINDOWS_RELEASE" >> $env:GITHUB_OUTPUT
 
-      - name: Resolve NearHub Cast Debugger
-        id: resolve_debugger
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          git fetch --tags --force
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-
-          $currentTag = "${{ steps.release_identity.outputs.tag }}"
-          $defaultDebuggerExePath = "control-plane-ws-debugger\src-tauri\target\release\nearhub-cast-debugger.exe"
-          $shouldBuild = $true
-          $debuggerExePath = $defaultDebuggerExePath
-
-          if ($currentTag -notmatch '^v\d+\.\d+\.\d+\.\d+$') {
-            Write-Warning "Current ref '$currentTag' is not a simple vX.Y.Z tag; building NearHub Cast Debugger."
-          } else {
-            $currentVersion = [System.Version]::Parse($currentTag.TrimStart("v"))
-            $previousTags = @(git tag --list "v*" |
-              Where-Object { $_ -match '^v\d+\.\d+\.\d+(?:\.\d+)?$' } |
-              Where-Object { [System.Version]::Parse($_.TrimStart("v")) -lt $currentVersion } |
-              Sort-Object { [System.Version]::Parse($_.TrimStart("v")) } -Descending |
-              Select-Object)
-            $previousTag = ""
-            $previousAssetName = ""
-
-            foreach ($candidateTag in $previousTags) {
-              $previousErrorActionPreference = $ErrorActionPreference
-              $ErrorActionPreference = "Continue"
-              $releaseAssets = @(gh release view $candidateTag `
-                --repo "${{ github.repository }}" `
-                --json assets `
-                --jq ".assets[].name" 2>$null)
-              $releaseViewExitCode = $LASTEXITCODE
-              $ErrorActionPreference = $previousErrorActionPreference
-              if ($releaseViewExitCode -ne 0) {
-                Write-Warning "Skipping $candidateTag because its GitHub release is unavailable."
-                $global:LASTEXITCODE = 0
-                continue
-              }
-              $candidateAssetName = @("NearCast-Tools-$candidateTag-windows-x64.zip", "NearCast-$candidateTag-script-tools.zip") |
-                Where-Object { $releaseAssets -contains $_ } | Select-Object -First 1
-              if ($candidateAssetName) {
-                $previousTag = $candidateTag
-                $previousAssetName = $candidateAssetName
-                break
-              }
-              Write-Warning "Skipping $candidateTag because it has no Debugger bundle."
-            }
-
-            if ([string]::IsNullOrWhiteSpace($previousTag)) {
-              Write-Host "No previous release with a Debugger bundle found; building NearHub Cast Debugger."
-            } else {
-              Write-Host "Previous reusable release tag: $previousTag"
-              $debuggerInputs = @(
-                "control-plane-ws-debugger/index.html",
-                "control-plane-ws-debugger/package.json",
-                "control-plane-ws-debugger/package-lock.json",
-                "control-plane-ws-debugger/tsconfig.json",
-                "control-plane-ws-debugger/vite.config.ts",
-                "control-plane-ws-debugger/src",
-                "control-plane-ws-debugger/src-tauri",
-                "scripts/Check-NearCastGStreamer.ps1",
-                "scripts/Download-NearCastScriptTools.ps1",
-                "scripts/Install-LatestNearCast.ps1",
-                "scripts/Invoke-NearCastGStreamerMaintenance.ps1",
-                "scripts/Invoke-NearHubCastDebuggerTool.ps1",
-                "scripts/NearCast-InstallPrerequisites.psm1",
-                "scripts/NearCast-LaunchOptions.cs",
-                "scripts/NearCast-VersionedLaunch.cs",
-                "scripts/Restart-NearCastFromConsole.ps1",
-                "scripts/Stop-NearCast.ps1",
-                "scripts/Upload-NearCastLogs.ps1"
-              )
-              $changedInputs = @(git diff --name-only "$previousTag..HEAD" -- @debuggerInputs)
-
-              if ($changedInputs.Count -gt 0) {
-                Write-Host "NearHub Cast Debugger inputs changed since $previousTag; building current debugger."
-                $changedInputs | ForEach-Object { Write-Host "  $_" }
-              } else {
-                Write-Host "NearHub Cast Debugger inputs are unchanged since $previousTag; trying to reuse previous release exe."
-                try {
-                  $assetName = $previousAssetName
-                  $downloadRoot = "dist\previous-debugger-bundle-download"
-                  $inspectRoot = "dist\previous-debugger-bundle"
-                  if (Test-Path -LiteralPath $downloadRoot) {
-                    Remove-Item -LiteralPath $downloadRoot -Recurse -Force
-                  }
-                  if (Test-Path -LiteralPath $inspectRoot) {
-                    Remove-Item -LiteralPath $inspectRoot -Recurse -Force
-                  }
-                  New-Item -ItemType Directory -Force -Path $downloadRoot | Out-Null
-
-                  $previousErrorActionPreference = $ErrorActionPreference
-                  $ErrorActionPreference = "Continue"
-                  gh release download $previousTag `
-                    --repo "${{ github.repository }}" `
-                    --pattern $assetName `
-                    --dir $downloadRoot
-                  $releaseDownloadExitCode = $LASTEXITCODE
-                  $ErrorActionPreference = $previousErrorActionPreference
-                  if ($releaseDownloadExitCode -ne 0) {
-                    throw "Previous Debugger bundle download failed: $assetName"
-                  }
-
-                  $assetPath = Join-Path $downloadRoot $assetName
-                  if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
-                    throw "Previous Debugger bundle was not downloaded: $assetName"
-                  }
-
-                  Expand-Archive -LiteralPath $assetPath -DestinationPath $inspectRoot -Force
-                  $sourceExe = Join-Path $inspectRoot "NearHub Cast Debugger.exe"
-                  if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
-                    throw "Previous archive did not contain NearHub Cast Debugger.exe"
-                  }
-
-                  $reusedExePath = "dist\reused-control-plane-debugger.exe"
-                  Copy-Item -LiteralPath $sourceExe -Destination $reusedExePath -Force
-                  $debuggerExePath = (Resolve-Path -LiteralPath $reusedExePath).Path
-                  $shouldBuild = $false
-                  Write-Host "Reusing NearHub Cast Debugger exe from ${previousTag}: $debuggerExePath"
-                } catch {
-                  Write-Warning "Failed to reuse previous NearHub Cast Debugger exe: $($_.Exception.Message)"
-                  Write-Warning "Falling back to building NearHub Cast Debugger."
-                  $shouldBuild = $true
-                  $debuggerExePath = $defaultDebuggerExePath
-                  $global:LASTEXITCODE = 0
-                }
-              }
-            }
-          }
-
-          "should-build=$($shouldBuild.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          "debugger-exe-path=$debuggerExePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          Write-Host "NearHub Cast Debugger should-build=$($shouldBuild.ToString().ToLowerInvariant())"
-          Write-Host "NearHub Cast Debugger exe path=$debuggerExePath"
-
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -557,11 +420,11 @@ jobs:
           cache-dependency-path: control-plane-ws-debugger/package-lock.json
 
       - name: Setup Rust
-        if: steps.resolve_debugger.outputs.should-build == 'true' && !inputs.self_hosted
+        if: ${{ !inputs.self_hosted }}
         uses: dtolnay/rust-toolchain@stable
 
       - name: Check the installed Windows Rust toolchain
-        if: steps.resolve_debugger.outputs.should-build == 'true' && inputs.self_hosted
+        if: inputs.self_hosted
         run: |
           rustc --version
           if ($LASTEXITCODE -ne 0) { throw 'Install the x64 MSVC Rust toolchain for the Windows release runner.' }
@@ -569,7 +432,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cargo is unavailable on the Windows release runner.' }
 
       - name: Cache NearHub Cast Debugger build
-        if: steps.resolve_debugger.outputs.should-build == 'true' && !inputs.self_hosted
+        if: ${{ !inputs.self_hosted }}
         uses: actions/cache@v4
         with:
           path: |
@@ -737,7 +600,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "CTest failed" }
           }
 
-      - name: Test ControlPlane console and build changed debugger
+      - name: Test ControlPlane console and build matching debugger
         run: |
           $ErrorActionPreference = "Stop"
           Push-Location control-plane-ws-debugger
@@ -755,13 +618,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Debugger native App integration failed" }
           npm audit --audit-level=high
           if ($LASTEXITCODE -ne 0) { throw "Debugger dependency audit failed" }
-          if ('${{ steps.resolve_debugger.outputs.should-build }}' -eq 'true') {
-            if ('${{ inputs.self_hosted }}' -eq 'true') {
-              # Bound peak memory commitment on the Windows signing host.
-              $env:CARGO_BUILD_JOBS = '1'
-            }
-            npx tauri build --no-bundle -- --locked
-            if ($LASTEXITCODE -ne 0) { throw "Tauri build failed" }
+          if ('${{ inputs.self_hosted }}' -eq 'true') {
+            # Bound peak memory commitment on the Windows signing host.
+            $env:CARGO_BUILD_JOBS = '1'
+          }
+          npm run tauri:build -- --no-bundle -- --locked
+          if ($LASTEXITCODE -ne 0) { throw "Tauri build failed" }
+          $debugger = Get-Item -LiteralPath 'src-tauri/target/release/nearhub-cast-debugger.exe'
+          $fileVersion = $debugger.VersionInfo
+          $debuggerVersion = "$($fileVersion.FileMajorPart).$($fileVersion.FileMinorPart).$($fileVersion.FileBuildPart).$($fileVersion.FilePrivatePart)"
+          if ($debuggerVersion -ne $env:NEARCAST_RELEASE_VERSION) {
+            throw "Debugger build $debuggerVersion does not match RX release $env:NEARCAST_RELEASE_VERSION"
           }
           Pop-Location
 
@@ -789,7 +656,7 @@ jobs:
           $toolsPackage = @{
             OutputRoot = 'dist'
             PackageName = "NearCast-Tools-$tag-windows-x64"
-            ControlPlaneDebuggerExePath = "${{ steps.resolve_debugger.outputs.debugger-exe-path }}"
+            ControlPlaneDebuggerExePath = 'control-plane-ws-debugger/src-tauri/target/release/nearhub-cast-debugger.exe'
             AxtpctlExePath = "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\axtpctl.exe"
             PairingToolExePath = "$env:NEARCAST_RELEASE_WORKSPACE\build\script-tools\Release\NA20-NT10-Tail-Tool.exe"
           }

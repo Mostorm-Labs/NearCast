@@ -22,6 +22,9 @@ WebCast returns `protocol`, `backend` (`cloud`, `local`, `none`), `enabled`,
 `hasPinCode` and, when requested and available, `pinCode`. This is the backend
 selected for new joins, even if existing media peers remain on another backend.
 Ready signaling without a refreshed code must not reuse the previous code.
+The query also returns `backends.cloud` and `backends.local` with independent
+`hasPinCode` values. Each entry includes `pinCode` when its current code is
+available and the request explicitly asks for plaintext.
 
 AirPlay default `scope: "access"` returns the prepared code for new joins before
 any request exists. `codeGeneration` is a decimal uint64 string; repeated digits
@@ -45,22 +48,31 @@ The floating prompt's display lease remains independent of credential validity.
 
 ## Events and recovery
 
-Subscribe to `cast.pinCodeChanged` (or `cast.*`). Inspect `data.config.protocol`
+Subscribe to `cast.pinCodeChanged` and `cast.pinCodeRequired` (or `cast.*`). Inspect `data.config.protocol`
 to select the owner. WebCast rotation, loss/restoration and backend changes
-publish the current code state, including `hasPinCode: false` on loss. AirPlay
-creation/redisplay/retirement publishes changes with the affected `challenge`
+publish a notification for either backend. Query the current cloud and local
+codes after a notification. AirPlay creation/redisplay/retirement publishes
+changes with the affected `challenge`
 identity; each password display occurrence also publishes `cast.pinCodeRequired`
 with the code and exact `config`. Withdrawal contains no retired plaintext.
 Events can carry secret material and mark `redactionRequired: true`.
+
+When a WebCast code display request successfully shows a receiver prompt,
+`cast.pinCodeRequired` carries `data.config.protocol = "webcast"`,
+`data.config.backend = "local"` or `"cloud"`, and the exact `data.pinCode`
+displayed by the receiver. For version 2 HTTPS requests, RX adds `requestId`
+as an optional product extension. Launcher uses this event's code for the display
+request, even when its requested backend differs from the default for new joins.
+The HTTPS acknowledgement contains status and identifiers only.
 
 Query again on connection/reconnection and after a notification. An event is not
 a durable history or a guarantee that its credential is still valid when read.
 Queries execute on the same owner lane as backend selection; they never alter
 the receiver, refresh/rotate a code, reconnect a sender or replay authentication.
 
-The debugger's **Current pairing codes** panel queries both protocols, refreshes
-on PIN notifications, clears on disconnect/failure and ignores superseded query
-responses. Explicit code display exists only in memory. Traffic, inspector,
+The debugger's **Pairing codes** panel shows AirPlay, WebCast Cloud and WebCast
+Local. It refreshes on PIN notifications, clears on disconnect/failure and
+ignores superseded query responses. Explicit code display exists only in memory. Traffic, inspector,
 copy/export logs redact credential values recursively. Raw manual requests keep
 their exact outgoing text; only their diagnostic copy is redacted if necessary.
 An explicit `includeSecret` / `includeSensitive` Method+Params query also opens

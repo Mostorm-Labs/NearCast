@@ -1609,6 +1609,13 @@ bool HidConcurrentPresentationRuntime::SetAudioEnabled(const SessionKey& session
     return true;
 }
 
+bool HidConcurrentPresentationRuntime::HasPendingRetentionRequest(const SessionKey& session) const
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    return std::any_of(runtime_->retention.begin(), runtime_->retention.end(),
+        [&session](const auto& request) { return request.session == session; });
+}
+
 std::vector<nearcast::presentation::RetentionRequest>
 HidConcurrentPresentationRuntime::TakeRetentionRequests()
 {

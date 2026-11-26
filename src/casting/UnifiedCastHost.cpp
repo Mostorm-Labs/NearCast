@@ -508,6 +508,13 @@ struct UnifiedCastHost::Impl {
         else if(challenges.size()==1){result["codeGeneration"]=challenges[0].at("codeGeneration");if(secret&&challenges[0].contains("pinCode"))result["pinCode"]=challenges[0].at("pinCode");}
         return result;
     }
+    Json WebCastCodeConfig(const std::string& backend,const std::string& code,bool secret) const {
+        Json result={{"enabled",Enabled("webcast")},{"hasPinCode",!code.empty()},{"protocol","webcast"},{"backend",backend},
+            {"generatedBy",backend=="local"?"nearcast":"external"},{"pinDisplay","both"},{"visibility","both"},
+            {"redactionRequired",true},{"redacted",!code.empty()&&!secret}};
+        if(secret&&!code.empty())result["pinCode"]=code;
+        return result;
+    }
     Json CodeState(const std::string& protocol,bool secret,const std::string& attempt={}) {
         if(protocol=="airplay"){
             Json challenges=Json::array();
@@ -518,10 +525,28 @@ struct UnifiedCastHost::Impl {
         const auto selected=web?web->BackendObservation().selected:webcast::WebCastBackendKind::None;
         const std::string backend=selected==webcast::WebCastBackendKind::Cloud?"cloud":selected==webcast::WebCastBackendKind::Local?"local":"none";
         const auto code=web&&backend!="none"?web->PrivatePairCode():std::string{};
-        Json result={{"enabled",Enabled("webcast")},{"hasPinCode",!code.empty()},{"protocol","webcast"},{"backend",backend},
-            {"generatedBy",backend=="local"?"nearcast":"external"},{"pinDisplay","both"},{"visibility","both"},
-            {"redactionRequired",true},{"redacted",!code.empty()&&!secret}};
-        if(secret&&!code.empty())result["pinCode"]=code;return result;
+        auto result=WebCastCodeConfig(backend,code,secret);
+        const auto projectCode=[secret](const std::string& pin){
+            Json entry={{"hasPinCode",!pin.empty()}};
+            if(secret&&!pin.empty())entry["pinCode"]=pin;
+            return entry;
+        };
+        result["backends"]={{"cloud",projectCode(web?web->PrivateCloudPairCode():std::string{})},
+            {"local",projectCode(web?web->PrivateLocalPairCode():std::string{})}};
+        return result;
+    }
+    axent::control::ControlResult ShowWebCastCode(const std::string& requestedBackend={},const std::string& requestId={}) {
+        if(!ui||!web)return {Status::unavailable(),Json::object()};
+        // Resolve the same code as the native prompt on the owner lane.
+        const std::string backend=requestedBackend.empty()?(web->Snapshot().cloudReady?"cloud":"local"):requestedBackend;
+        const auto code=backend=="cloud"?web->PrivateCloudPairCode():web->PrivateLocalPairCode();
+        UpdateUi();
+        if(code.empty()||!ui->ShowWebCastCode(requestedBackend))return {Status::unavailable(),Json::object()};
+        Json event={{"pinCode",code},{"config",WebCastCodeConfig(backend,code,true)},
+            {"visibility","both"},{"redactionRequired",true},{"requestedAt",ObservedAt()}};
+        if(!requestId.empty())event["requestId"]=requestId;
+        endpoint.QueueEvent(control::kCastPinCodeRequired,std::move(event));
+        return {Status::success(),Json::object()};
     }
     void PublishCodeChanges(){
         std::deque<LocalObserver::CodeEvent> events;
@@ -544,8 +569,12 @@ struct UnifiedCastHost::Impl {
         }
         auto current=CodeState("webcast",true);
         if(current!=previousWebCode){
-            if(!previousWebCode.is_null())endpoint.QueueEvent(control::kCastPinCodeChanged,{{"changedFields",Json::array({"backend","hasPinCode","pinCode"})},
-                {"config",current},{"reason","backendChanged"},{"updatedAt",ObservedAt()},{"redactionRequired",true}});
+            if(!previousWebCode.is_null()){
+                auto config=current;
+                config.erase("backends");
+                endpoint.QueueEvent(control::kCastPinCodeChanged,{{"changedFields",Json::array({"backend","hasPinCode","pinCode","backends"})},
+                    {"config",std::move(config)},{"reason","backendChanged"},{"updatedAt",ObservedAt()},{"redactionRequired",true}});
+            }
             previousWebCode=std::move(current);
         }
     }
@@ -1150,21 +1179,14 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
             s.options.webcast.local.showCode=[&s]{
                 // The HTTPS worker cannot read the WebCast/UI owners directly.
                 // Shutdown seals this queue before joining the listener.
-                const auto result=s.OnOwner([&s]{
-                    s.UpdateUi();
-                    const bool shown=s.ui&&s.web&&!s.web->PrivatePairCode().empty()&&s.ui->ShowWebCastCode();
-                    return axent::control::ControlResult{shown?Status::success():Status::unavailable(),Json::object()};
-                });
-                return result.status.ok();
+                return s.OnOwner([&s]{return s.ShowWebCastCode();}).status.ok();
             };
             s.options.webcast.local.showBackendCode=[&s](const webcast::CodeDisplayRequest& request){
-                const auto backend=request.backend,instance=request.runtimeInstanceId;
-                const auto result=s.OnOwner([&s,backend,instance]{
-                    if(!s.web||instance!=s.control->RuntimeInstanceId())return axent::control::ControlResult{Status::unavailable(),Json::object()};
-                    const auto code=backend=="local"?s.web->PrivateLocalPairCode():s.web->PrivateCloudPairCode();
-                    s.UpdateUi();const bool shown=!code.empty()&&s.ui&&s.ui->ShowWebCastCode(backend);
-                    return axent::control::ControlResult{shown?Status::success():Status::unavailable(),Json::object()};
-                });return result.status.ok();
+                const auto backend=request.backend,instance=request.runtimeInstanceId,requestId=request.requestId;
+                return s.OnOwner([&s,backend,instance,requestId]{
+                    if(instance!=s.control->RuntimeInstanceId())return axent::control::ControlResult{Status::unavailable(),Json::object()};
+                    return s.ShowWebCastCode(backend,requestId);
+                }).status.ok();
             };
             if(s.ui)s.options.webcast.local.showTrust=[&s](const std::string& fingerprint){
                 const auto result=s.OnOwner([&s,fingerprint]{

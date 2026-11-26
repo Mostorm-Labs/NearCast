@@ -25,6 +25,7 @@ try {
   const commandLine='"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -File "C:\\Receiver Build\\Run-NearCast.ps1" -r -path "C:\\Receiver Build\\nearcast.exe"';
   const plan={processId:42,startTicks:'639307614096777003',executable:'C:\\Receiver Build\\nearcast.exe',port:18720,binding:'127.0.0.1',nextPort:18724,nextBinding:'0.0.0.0',receiptHash:'abc',commandLine};
   await page.exposeFunction('testRestartInvoke', (method, args) => {
+    if (method === 'plugin:app|version') return '1.0.12+987';
     if (method === 'run_debugger_tool') {
       assert.equal(args.request.action, 'inspect');
       localInspections++;
@@ -59,6 +60,7 @@ try {
   snapshot.presentation.appliedCapacity=2;
   snapshot.presentation.slots.push({occupied:false,slotId:1,bindingGeneration:'0'});
   const writes=[];const touchWrites=[];let operation;let hold=false;let peer;let timeoutNext=false;let currentCode='TEST';let inputMode='native';let gestureSettings={rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true};const modeWrites=[];const masterWrites=[];let legacyInput=false,failInputReads=false;let masterEnabled=true;let masterRevision='0';
+  let localCode='LAN1';
   const prefs={runtimeInstanceId:epoch,storeRevision:'9007199254740997',storageState:'loaded',supportsPersistence:true,backupAvailable:true,
     recoveredFromBackup:false,configured:{airplayName:'Saved fixture',airplayRandomPassword:true},
     applied:{airplayName:'NearCast browser fixture',airplayRandomPassword:true},persistedOverrides:{airplayName:'Saved fixture',airplayRandomPassword:true}};
@@ -81,7 +83,12 @@ try {
       let result;
       if(method==='cast.setMuted'&&timeoutNext){timeoutNext=false;writes.push({method,params});socket.send(JSON.stringify({op:8,sid:'fixture-session',d:{id,status:{ok:false,code:6,msg:'TIMEOUT'}}}));return;}
 
-      if(method==='cast.getPinCodeConfig')result={protocol:params.protocol,enabled:true,hasPinCode:params.protocol!=='webcast'||!!currentCode,pinCode:params.protocol==='webcast'?currentCode||undefined:'1234',backend:params.protocol==='webcast'?'cloud':undefined};
+      if(method==='cast.getPinCodeConfig'){
+        result=params.protocol==='webcast'
+          ? {protocol:'webcast',enabled:true,backend:'cloud',hasPinCode:!!currentCode,pinCode:currentCode||undefined,
+            backends:{cloud:{hasPinCode:!!currentCode,pinCode:currentCode||undefined},local:{hasPinCode:!!localCode,pinCode:localCode||undefined}}}
+          : {protocol:'airplay',enabled:true,hasPinCode:true,pinCode:'1234'};
+      }
       else if(method==='cast.getControlCapabilities')result=caps;
       else if(method==='cast.getStatus'){if(hold)return;result=snapshot;}
       else if(method==='cast.getReceiverSettings')result=structuredClone(prefs);
@@ -142,16 +149,23 @@ try {
     socket.send(JSON.stringify({op:0,sid:'',d:{axtpVersion:'1.0'}}));
   });
   await page.goto('http://127.0.0.1:4179');
+  const version = page.getByText('Debugger 1.0.12.987', {exact:true});
+  await version.waitFor({state:'visible',timeout:3000});
   const openModule = name => page.getByRole('tablist', {name:'Receiver modules'}).getByRole('tab', {name, exact:true}).click();
   assert.equal(await page.locator('[data-apply]:enabled').count(),0);
   await page.locator('#endpointInput').fill('ws://127.0.0.1:18720/');
   await page.locator('#connectButton').click();
   await page.waitForFunction(count=>document.querySelectorAll('[data-apply]:enabled').length===count,Object.keys(values).length);
   await openModule('Pairing codes');
-  await page.waitForFunction(()=>document.querySelector('[data-code="webcast"]').textContent==='TEST · cloud');
+  await page.waitForFunction(()=>document.querySelector('[data-code="webcast-cloud"]').textContent==='TEST');
+  assert.equal(await page.locator('[data-code="webcast-local"]').textContent(),'LAN1');
   assert.equal(await page.locator('[data-code="airplay"]').textContent(),'1234');
+  localCode='LAN2';
+  peer.send(JSON.stringify({op:6,d:{event:'cast.pinCodeChanged',data:{config:{protocol:'webcast',backend:'cloud',hasPinCode:true,pinCode:currentCode},redactionRequired:true,changedFields:['backends']}}}));
+  await page.waitForFunction(()=>document.querySelector('[data-code="webcast-local"]').textContent==='LAN2');
+  assert.equal(await page.locator('[data-code="webcast-cloud"]').textContent(),'TEST','local code changes refresh alongside the selected cloud code');
   currentCode='NEXT';peer.send(JSON.stringify({op:6,d:{event:'cast.pinCodeChanged',data:{config:{protocol:'webcast',hasPinCode:true,pinCode:currentCode},redactionRequired:true,changedFields:['pinCode']}}}));
-  await page.waitForFunction(()=>document.querySelector('[data-code="webcast"]').textContent==='NEXT · cloud');
+  await page.waitForFunction(()=>document.querySelector('[data-code="webcast-cloud"]').textContent==='NEXT');
   await page.locator('[data-workspace="protocol"]').click();await page.locator('#followLatestInput').uncheck();
   await page.locator('#logList [data-log-id]').filter({hasText:'cast.pinCodeChanged'}).first().click();
   const credentialFrame=await page.locator('#selectedView').textContent();
@@ -169,6 +183,8 @@ try {
   assert.equal((await page.locator('#credentialQueryJson').textContent()).includes('NEXT'),false,'expired code is removed from the explicit display');
   await page.locator('[data-workspace="receiver"]').click();
   assert.ok(await page.getByRole('tabpanel',{name:'Pairing codes'}).isVisible(),'workspace switches retain the last receiver module');
+  assert.equal(await page.locator('[data-code="webcast-cloud"]').textContent(),'No active code');
+  assert.equal(await page.locator('[data-code="webcast-local"]').textContent(),'LAN2','cloud code loss keeps the independent local code visible');
   await openModule('Remote control');
   assert.equal(await page.locator('.touchback-workspace').count(),1,'Touchback has a dedicated control-plane section');
   assert.equal(await page.locator('[data-touchback-target]').count(),1);
@@ -559,6 +575,7 @@ try {
   await page.locator('[data-cancel-restart]').click();
   await page.locator('#disconnectButton').click();
   await page.waitForFunction(()=>document.querySelector('#credentialQueryResult').hidden&&document.querySelector('#credentialQueryJson').textContent==='');
+  assert.ok(await version.isVisible(),'the build version is independent of the connected receiver');
   await page.getByRole('tab', {name:'Tools',exact:true}).click();
   await page.getByText('Launch options', {exact:true}).click();
   const savedStartup = page.getByRole('region', {name:'Saved startup preferences'});

@@ -14,6 +14,9 @@ parameters/fragments. Reconnection is explicit and never replays writes.
 The desktop application uses the native Windows title bar, resize borders and
 minimize/maximize/close buttons. Scrolling the page cannot hide window controls.
 Workspace tabs support arrow keys, Home/End and Ctrl+1 through Ctrl+4.
+The header shows the desktop Debugger's four-part build version. To build a
+matched pair locally, build RX first to allocate the number in
+`build-version.json`, then build the Debugger from the same checkout.
 
 ### Tools
 

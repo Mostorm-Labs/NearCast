@@ -338,6 +338,7 @@ class HidConcurrentPresentationRuntime
         const nearcast::presentation::PresentationControlTarget& target,
         nearcast::presentation::PresentationControlAction action, bool enabled = false,
         std::optional<std::uint64_t> expectedMeetingRevision = {},std::optional<std::uint32_t> sidebarPage = {});
+    bool HasPendingRetentionRequest(const nearcast::presentation::SessionKey& session) const;
     std::vector<nearcast::presentation::RetentionRequest> TakeRetentionRequests();
     HidConcurrentPresentationSnapshot Snapshot() const;
     HidConcurrentControlSnapshot CaptureControlSnapshot() const;

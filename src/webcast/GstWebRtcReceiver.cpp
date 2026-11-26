@@ -10,6 +10,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <thread>
 namespace nearcast::webcast {
 using namespace nearcast::media;
 namespace {
@@ -298,6 +299,27 @@ void GstWebRtcReceiver::CloseControlChannel(){
     auto& s=*state_;GstWebRTCDataChannel* channel=nullptr;
     {std::lock_guard<std::mutex> lock(s.channelMutex);if(s.channel)channel=GST_WEBRTC_DATA_CHANNEL(g_object_ref(s.channel));}
     if(channel){gst_webrtc_data_channel_close(channel);g_object_unref(channel);}
+}
+void GstWebRtcReceiver::WaitForControlChannelClose(std::chrono::steady_clock::time_point deadline)
+{
+    if (std::chrono::steady_clock::now() >= deadline) return;
+
+    auto& state = *state_;
+    GstWebRTCDataChannel* channel = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(state.channelMutex);
+        if (state.channel) channel = GST_WEBRTC_DATA_CHANNEL(g_object_ref(state.channel));
+    }
+    if (!channel) return;
+
+    for (;;) {
+        GstWebRTCDataChannelState readyState;
+        g_object_get(channel, "ready-state", &readyState, nullptr);
+        const auto now = std::chrono::steady_clock::now();
+        if (readyState == GST_WEBRTC_DATA_CHANNEL_STATE_CLOSED || now >= deadline) break;
+        std::this_thread::sleep_until(std::min(deadline, now + std::chrono::milliseconds(5)));
+    }
+    g_object_unref(channel);
 }
 bool GstWebRtcReceiver::RequestControlChannel(){
     auto& s=*state_;if(!s.started||s.stopping||!s.remoteReady)return false;

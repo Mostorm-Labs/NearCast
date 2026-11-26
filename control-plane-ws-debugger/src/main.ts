@@ -1,5 +1,7 @@
 import "./styles.css";
 import "./workspace.css";
+import { getVersion } from "@tauri-apps/api/app";
+import { isTauri } from "@tauri-apps/api/core";
 import { ControlConsole } from "./control-console";
 import { CastCodes, redactCredentials } from "./cast-codes";
 import { rememberedEndpoint } from "./control-console-model";
@@ -449,6 +451,7 @@ const disconnectButton = requireElement<HTMLButtonElement>("disconnectButton");
 const statusDot = requireElement<HTMLSpanElement>("statusDot");
 const statusText = requireElement<HTMLElement>("statusText");
 const statusDetail = requireElement<HTMLElement>("statusDetail");
+const debuggerVersion = requireElement<HTMLElement>("debuggerVersion");
 const methodInput = requireElement<HTMLInputElement>("methodInput");
 const paramsInput = requireElement<HTMLTextAreaElement>("paramsInput");
 const sendEditedButton = requireElement<HTMLButtonElement>("sendEditedButton");
@@ -520,6 +523,12 @@ rawInput.value = prettyJson({
   }
 });
 setStatus("disconnected", "Ready to connect");
+if (isTauri()) {
+  getVersion().then((version) => {
+    debuggerVersion.textContent = `Debugger ${version.replace("+", ".")}`;
+    debuggerVersion.hidden = false;
+  }).catch((error) => addErrorLog("Could not read Debugger build version", error));
+}
 refreshIdentifyPreview();
 wireWorkspaceNavigation();
 wireEvents();

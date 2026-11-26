@@ -25,49 +25,6 @@ using Json=nlohmann::json;
 using airplay_test::require;
 using namespace std::chrono_literals;
 namespace {
-void CheckWebCastCodeDisplay(const std::filesystem::path& data){
-    auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
-    // Allow private prompts, while the idle media window remains hidden.
-    options.syntheticOutput=true;options.visible=true;options.controlPort=0;
-    options.startupOverrides={{"enabledProtocols",Json::array({"webcast"})}};
-    options.installationEndpoint="code-display-fixture";options.webcast.localFallback=false;
-    options.webcast.local.bindAddress="127.0.0.1";options.webcast.local.port=0;options.webcast.local.dataDirectory=data;
-    options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
-    std::string error;const bool started=host.Start(std::move(options),error);require(started,("isolated WebCast display host starts: "+error).c_str());
-    const auto port=host.WebCast()->Snapshot().localPort;
-    require(port!=0,"healthy-cloud discovery has an owned HTTPS listener");
-    const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
-    const auto thread=GetWindowThreadProcessId(parent,nullptr);
-    const auto visible=[&]{HWND candidate=nullptr;while((candidate=FindWindowExW(nullptr,candidate,L"NearCastWebCastCodeToast",nullptr)))if(GetWindowThreadProcessId(candidate,nullptr)==thread&&IsWindowVisible(candidate))return true;return false;};
-    std::atomic<unsigned> posts{0};
-    const auto post=[&](bool trust=false){return std::async(std::launch::async,[&,port,trust]{
-        const auto attempt=++posts;
-        ix::HttpClient http;ix::SocketTLSOptions tls;tls.caFile=(data/"local-cert.pem").u8string();http.setTLSOptions(tls);
-        auto request=http.createRequest();request->connectTimeout=3;request->transferTimeout=5;request->extraHeaders["Content-Type"]="application/json";
-        Json body={{"type",trust?"nearcast.trust_display.request":"nearcast.code_display.request"},{"version",1},{"deviceId","code-display-fixture"},{"requestId","display-fixture"}};
-        if(!trust)body["reason"]="sender-device-selected";
-        const auto response=http.post("https://localhost:"+std::to_string(port)+(trust?"/nearcast/trust-display":"/nearcast/code-display"),body.dump(),request);
-        if(response->statusCode!=200){
-            // Shutdown may close the socket before an acknowledgement can
-            // leave the sealed owner queue; a transport failure is cancellation.
-            if(attempt==3)return Json{{"status","unavailable"},{"transportError",true}};
-            std::cerr<<"display attempt="<<attempt<<" status="<<response->statusCode<<" error="<<static_cast<int>(response->errorCode)<<" detail="<<response->errorMsg<<'\n';
-            require(false,"real product HTTPS display acknowledgement");
-        }
-        return Json::parse(response->body);
-    });};
-    const auto pump=[&](auto& future){while(future.wait_for(0ms)!=std::future_status::ready){require(host.Poll(),"display owner continues polling");std::this_thread::sleep_for(5ms);}return future.get();};
-    auto initial=post(true);require(pump(initial)["status"]=="shown"&&!visible(),"trust bootstrap displays fingerprint with no code and cannot reveal a stale code prompt");
-    wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"1234","maxMembers":32})");host.Poll();
-    auto display=post();const auto result=pump(display);
-    require(result["status"]=="shown"&&result.size()==4&&visible()&&!host.Controls()->WindowState().visible,"HTTPS crosses owner queue to independent prompt without opening media or returning code");
-    wire->closed(12002);host.Poll();
-    const auto until=GetTickCount64()+2000;while(visible()&&GetTickCount64()<until){host.Poll();std::this_thread::sleep_for(5ms);}
-    require(!visible(),"code retirement withdraws actual product prompt");
-    auto pending=post();std::this_thread::sleep_for(150ms);host.Stop();
-    require(pending.wait_for(5s)==std::future_status::ready&&pending.get()["status"]=="unavailable"&&!visible(),"shutdown seals an outstanding HTTP owner request before listener join");
-    std::cout<<"Product HTTPS/owner/UI display lifecycle passed using synthetic code and output\n";
-}
 struct Rpc {
     casting::UnifiedCastHost& host;ix::WebSocket socket;std::mutex mutex;std::deque<Json> messages;std::map<std::string,unsigned> eventCounts;
     std::string sid;unsigned next=0;
@@ -112,6 +69,80 @@ struct Rpc {
     }
     std::string client=control::NewControlUuid();
 };
+void CheckWebCastCodeDisplay(const std::filesystem::path& data){
+    auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
+    // Allow private prompts, while the idle media window remains hidden.
+    options.syntheticOutput=true;options.visible=true;options.controlPort=0;
+    options.startupOverrides={{"enabledProtocols",Json::array({"webcast"})}};
+    options.installationEndpoint="code-display-fixture";options.webcast.localFallback=false;
+    options.webcast.local.bindAddress="127.0.0.1";options.webcast.local.port=0;options.webcast.local.dataDirectory=data;
+    options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
+    std::string error;const bool started=host.Start(std::move(options),error);require(started,("isolated WebCast display host starts: "+error).c_str());
+    Rpc rpc(host);
+    const auto instance=host.Control()->RuntimeInstanceId();
+    const auto port=host.WebCast()->Snapshot().localPort;
+    require(port!=0,"healthy-cloud discovery has an owned HTTPS listener");
+    const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
+    const auto thread=GetWindowThreadProcessId(parent,nullptr);
+    const auto visible=[&]{HWND candidate=nullptr;while((candidate=FindWindowExW(nullptr,candidate,L"NearCastWebCastCodeToast",nullptr)))if(GetWindowThreadProcessId(candidate,nullptr)==thread&&IsWindowVisible(candidate))return true;return false;};
+    const auto post=[&](bool trust=false,std::string backend={},bool shuttingDown=false){
+        return std::async(std::launch::async,[&,trust,backend=std::move(backend),shuttingDown]{
+            ix::HttpClient http;ix::SocketTLSOptions tls;tls.caFile=(data/"local-cert.pem").u8string();http.setTLSOptions(tls);
+            auto request=http.createRequest();request->connectTimeout=3;request->transferTimeout=5;request->extraHeaders["Content-Type"]="application/json";
+            Json body={{"type",trust?"nearcast.trust_display.request":"nearcast.code_display.request"},{"version",1},
+                {"deviceId","code-display-fixture"},{"requestId","display-"+backend}};
+            if(!trust)body["reason"]="sender-device-selected";
+            if(!backend.empty()){
+                body["version"]=2;body["backend"]=backend;body["runtimeInstanceId"]=instance;
+            }
+            const auto response=http.post("https://localhost:"+std::to_string(port)+(trust?"/nearcast/trust-display":"/nearcast/code-display"),body.dump(),request);
+            if(response->statusCode!=200){
+                // Shutdown may close the connection before the cancellation acknowledgement.
+                if(shuttingDown)return Json{{"status","unavailable"},{"transportError",true}};
+                std::cerr<<"display status="<<response->statusCode<<" error="<<static_cast<int>(response->errorCode)<<" detail="<<response->errorMsg<<'\n';
+                require(false,"real product HTTPS display acknowledgement");
+            }
+            return Json::parse(response->body);
+        });
+    };
+    const auto pump=[&](auto& future){while(future.wait_for(0ms)!=std::future_status::ready){require(host.Poll(),"display owner continues polling");std::this_thread::sleep_for(5ms);}return future.get();};
+    const auto requireDisplayEvent=[&](const std::string& backend,const std::string& code,const std::string& requestId={}){
+        Json event;
+        do{event=rpc.Take(6).at("d");}while(event["event"]!="cast.pinCodeRequired");
+        const auto& payload=event.at("data");
+        const auto& config=payload.at("config");
+        require(axent::control::validate_payload("cast.pinCodeRequired",axent::control::PayloadRole::Event,payload),"WebCast display event validates the PIN event schema");
+        require(config["protocol"]=="webcast"&&config["backend"]==backend&&config["pinCode"]==code&&payload["pinCode"]==code&&
+            payload["redactionRequired"]==true&&payload.value("requestId",std::string{})==requestId,"event carries only the displayed backend's code and request identity");
+    };
+    auto initial=post(true);require(pump(initial)["status"]=="shown"&&!visible(),"trust bootstrap displays fingerprint with no code and cannot reveal a stale code prompt");
+    // Three display requests share a ten-second limiter with the trust prompt.
+    const auto quotaReset=GetTickCount64()+10100;
+    const auto localDeadline=GetTickCount64()+8000;
+    while(!host.WebCast()->Snapshot().localReady&&GetTickCount64()<localDeadline){host.Poll();std::this_thread::sleep_for(5ms);}
+    const auto localCode=host.WebCast()->PrivateLocalPairCode();
+    require(!localCode.empty(),"independent local WebCast code is ready");
+    const std::string cloudCode="C234";
+    wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"C234","maxMembers":32})");host.Poll();
+    auto display=post();const auto result=pump(display);
+    require(result["status"]=="shown"&&result.size()==4&&visible()&&!host.Controls()->WindowState().visible,"HTTPS crosses owner queue to independent prompt without opening media or returning code");
+    requireDisplayEvent("cloud",cloudCode);
+    auto local=post(false,"local");const auto localResult=pump(local);
+    require(localResult["status"]=="shown"&&!localResult.contains("pinCode")&&visible()&&host.WebCast()->PrivatePairCode()==cloudCode,
+        "explicit local request displays while cloud remains the default");
+    requireDisplayEvent("local",localCode,"display-local");
+    while(GetTickCount64()<quotaReset){host.Poll();std::this_thread::sleep_for(10ms);}
+    auto cloud=post(false,"cloud");const auto cloudResult=pump(cloud);
+    require(cloudResult["status"]=="shown"&&!cloudResult.contains("pinCode")&&visible(),"explicit cloud request displays without returning its code over HTTPS");
+    requireDisplayEvent("cloud",cloudCode,"display-cloud");
+    wire->closed(12002);host.Poll();
+    const auto until=GetTickCount64()+2000;while(visible()&&GetTickCount64()<until){host.Poll();std::this_thread::sleep_for(5ms);}
+    require(!visible(),"code retirement withdraws actual product prompt");
+    auto pending=post(false,{},true);std::this_thread::sleep_for(150ms);host.Stop();
+    require(pending.wait_for(5s)==std::future_status::ready&&pending.get()["status"]=="unavailable"&&!visible(),"shutdown seals an outstanding HTTP owner request before listener join");
+    require(rpc.Events("cast.pinCodeRequired")==3,"only successful code display requests emit a credential event");
+    std::cout<<"Product HTTPS/owner/UI display lifecycle and WebCast PIN events passed\n";
+}
 template<typename Pump>
 presentation::SessionKey SubmitHidFixtureCast(casting::UnifiedCastHost& host,const std::string& id,const Pump& pump){
     auto* bus=host.Hid()->ControlHost();

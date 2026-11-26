@@ -138,7 +138,8 @@ export class ControlConsole {
           ${panel("codes", "codes-workspace", `
             <dl class="pairing-codes">
               <div><dt>AirPlay</dt><dd data-code="airplay"></dd></div>
-              <div><dt>WebCast</dt><dd data-code="webcast"></dd></div>
+              <div><dt>WebCast Cloud</dt><dd data-code="webcast-cloud"></dd></div>
+              <div><dt>WebCast Local</dt><dd data-code="webcast-local"></dd></div>
             </dl>
             <p class="source-note">Codes are redacted in Traffic and exports.</p>`,
             '<button class="secondary-action" data-refresh-codes>Refresh codes</button>')}
@@ -475,7 +476,14 @@ export class ControlConsole {
     this.pollTimer = setTimeout(() => { this.pollTimer = undefined; if (this.busyCommand && this.state?.connected) { this.query(); this.scheduleQuery(); } }, 1200);
   }
   update(state: ConsoleState) {
-    for(const protocol of ["airplay","webcast"] as const)this.root.querySelector(`[data-code="${protocol}"]`)!.textContent=state.connected?state.codes.display(protocol):"Disconnected";
+    for (const [key, protocol, codeBackend] of [
+      ["airplay", "airplay", undefined],
+      ["webcast-cloud", "webcast", "cloud"],
+      ["webcast-local", "webcast", "local"],
+    ] as const) {
+      this.root.querySelector(`[data-code="${key}"]`)!.textContent =
+        state.connected ? state.codes.display(protocol, codeBackend) : "Disconnected";
+    }
     this.root.querySelector<HTMLButtonElement>("[data-refresh-codes]")!.disabled=!state.connected;
     this.state = state;
     const { unified, backend, connected } = state, snapshot = unified.snapshot, caps = unified.capabilities;

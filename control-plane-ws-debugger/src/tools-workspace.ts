@@ -14,7 +14,7 @@ const actions = {
   downloadMsi: "Downloading installer",
   install: "Installing receiver",
   installAndRun: "Installing and starting receiver",
-  saveOptions: "Saving launch options",
+  saveOptions: "Saving tool options",
   planLaunch: "Checking launch options",
   run: "Starting receiver",
   stop: "Stopping receiver",
@@ -59,6 +59,13 @@ const confirmation: Partial<Record<Action, string>> = {
 
 const text = (value: unknown): string => typeof value === "string" ? value : "";
 const record = (value: unknown): Data => value && typeof value === "object" && !Array.isArray(value) ? value as Data : {};
+const receiverProtocolNames: Record<string, string> = { hid: "HID", airplay: "AirPlay", webcast: "WebCast" };
+const startupWindowNames: Record<string, string> = { fullscreen: "Fullscreen", windowed: "Windowed" };
+const startupStorageMessages: Record<string, string> = {
+  absent: "The receiver will use its defaults.",
+  invalid: "The saved configuration could not be loaded. The receiver will use its defaults.",
+  unavailable: "The saved configuration could not be read. The receiver will use its defaults.",
+};
 const button = (action: Action, label: string, primary = false) =>
   `<button type="button" class="${primary ? "primary-action" : "secondary-action"}" data-tool-action="${action}">${label}</button>`;
 
@@ -87,6 +94,19 @@ function toolsMarkup(): string {
         </div>
         <details class="tools-launch">
           <summary>Launch options</summary>
+          <section class="tools-saved-startup" data-launch-configuration hidden aria-label="Saved startup preferences">
+            <h3>Saved startup preferences</h3>
+            <p class="source-note" data-launch-configuration-status role="status"></p>
+            <dl class="tools-receiver-facts" data-launch-configuration-values>
+              <div><dt>Source capacity</dt><dd data-saved-startup="capacity"></dd></div>
+              <div><dt>Enabled receivers</dt><dd data-saved-startup="protocols"></dd></div>
+              <div><dt>WS endpoint</dt><dd data-saved-startup="endpoint"></dd></div>
+              <div><dt>Window on startup</dt><dd data-saved-startup="window"></dd></div>
+              <div><dt>AirPlay name</dt><dd data-saved-startup="airplayName"></dd></div>
+              <div><dt>AirPlay authentication</dt><dd data-saved-startup="airplayAuth"></dd></div>
+            </dl>
+            <p class="source-note tools-settings-path" data-launch-settings-file></p>
+          </section>
           <div class="tools-form">
             <label>Profile<select data-option="Profile"><option value="unified">Unified</option><option value="legacy">Legacy</option></select></label>
             <label class="tools-wide">Extra arguments for this run<input data-tool-input="extra" maxlength="3072" spellcheck="false" placeholder="--internal-debug"></label>
@@ -99,7 +119,7 @@ function toolsMarkup(): string {
             <label>WS debugger port<input type="number" min="1" max="65535" data-option="ControlPort" value="7020"></label>
             <label class="tools-check"><input type="checkbox" data-option="LanControl"> Listen on local network</label>
           </div>
-          <details>
+          <details data-launch-presets>
             <summary>Presets for older receivers</summary>
             <p class="source-note">For current receivers, save capacity, protocols, and other preferences under Receiver settings.</p>
             <div class="tools-form">
@@ -121,7 +141,7 @@ function toolsMarkup(): string {
               <label class="tools-check"><input type="checkbox" data-option="PresentationSplitOnDoubleClick"> Double-click cycle includes Grid</label>
             </div>
           </details>
-          <div class="tools-actions">${button("planLaunch", "Preview arguments")}${button("saveOptions", "Save launch options")}</div>
+          <div class="tools-actions">${button("planLaunch", "Preview arguments")}${button("saveOptions", "Save tool options")}</div>
         </details>
       </section>`;
   return `
@@ -204,7 +224,8 @@ export class ToolsWorkspace {
   private readonly desktop = isTauri();
   private busy = false;
   private initialized = false;
-  private receiverOwnsControlEndpoint = false;
+  private optionsLoaded = false;
+  private local: Data = {};
   private pending?: { request: Request; view: View; trigger: HTMLButtonElement };
   private readonly panels: Record<View, ToolPanel>;
   private readonly catalog: ReleaseCatalog;
@@ -219,7 +240,7 @@ export class ToolsWorkspace {
       this.input("target", view).addEventListener("input", event => {
         this.setPath("target", (event.currentTarget as HTMLInputElement).value);
         tools.querySelector("[data-tools-installed]")!.textContent = "Refresh to check";
-        this.receiverOwnsControlEndpoint = false;
+        this.local = {};
         this.input("overrideControlEndpoint").checked = false;
         this.updateLaunchEndpoint();
         this.catalog.clearInstalled();
@@ -235,7 +256,7 @@ export class ToolsWorkspace {
   activate(view: string): void {
     if (this.pending && view !== this.pending.view) this.clearConfirmation();
     if (view !== "tools" && view !== "diagnostics") return;
-    if (this.desktop && !this.initialized) {
+    if (this.desktop && !this.busy && (view === "tools" || !this.initialized)) {
       this.initialized = true;
       this.start("inspect", view);
     }
@@ -271,6 +292,7 @@ export class ToolsWorkspace {
 
   private updateFields(): void {
     for (const panel of Object.values(this.panels)) panel.fields.disabled = !this.desktop || this.busy || !!this.pending;
+    this.input("target").disabled = !this.desktop || this.busy || !!this.pending;
     for (const action of [...msiActions, "downloadTools"] as const) {
       const button = this.panels.tools.root.querySelector<HTMLButtonElement>(`[data-tool-action="${action}"]`)!;
       const kind = action === "downloadTools" ? "zip" : "msi";
@@ -287,10 +309,42 @@ export class ToolsWorkspace {
   private updateLaunchEndpoint(): void {
     const root = this.panels.tools.root;
     const unified = root.querySelector<HTMLSelectElement>('[data-option="Profile"]')!.value === "unified";
-    const usesSavedEndpoint = unified && this.receiverOwnsControlEndpoint;
+    const managed = unified && this.local.receiverOwnsSettings === true;
+    const usesSavedEndpoint = managed && this.local.receiverOwnsControlEndpoint === true;
     root.querySelector<HTMLElement>("[data-launch-saved-endpoint]")!.hidden = !usesSavedEndpoint;
     root.querySelector<HTMLElement>("[data-launch-endpoint-fields]")!.hidden =
       usesSavedEndpoint && !this.input("overrideControlEndpoint").checked;
+    root.querySelector<HTMLElement>("[data-launch-presets]")!.hidden = managed;
+    const saved = root.querySelector<HTMLElement>("[data-launch-configuration]")!;
+    saved.hidden = !managed;
+    if (!managed) return;
+
+    const launch = record(this.local.launchConfiguration);
+    const available = typeof launch.controlPort === "number";
+    const storage = text(launch.storageState);
+    const status = saved.querySelector<HTMLElement>("[data-launch-configuration-status]")!;
+    status.textContent = available
+      ? startupStorageMessages[storage] ?? ""
+      : text(this.local.launchConfigurationError) || "Connect to read this receiver's settings.";
+    status.hidden = !status.textContent;
+    saved.querySelector<HTMLElement>("[data-launch-configuration-values]")!.hidden = !available;
+    const file = saved.querySelector<HTMLElement>("[data-launch-settings-file]")!;
+    file.textContent = text(launch.settingsFile);
+    file.hidden = !file.textContent;
+    const protocols = Array.isArray(launch.enabledProtocols)
+      ? launch.enabledProtocols.map(protocol => receiverProtocolNames[text(protocol)] ?? text(protocol)) : [];
+    const values: Record<string, string> = {
+      capacity: typeof launch.capacity === "number" ? String(launch.capacity) : "",
+      protocols: protocols.join(", ") || "None",
+      endpoint: available ? `TCP ${launch.controlPort} · ${launch.controlBindAddress === "0.0.0.0" ? "Local network" : "Local only"}` : "",
+      window: startupWindowNames[text(launch.startupWindowMode)] ?? "",
+      airplayName: text(launch.airplayName) || "Automatic",
+      airplayAuth: launch.airplayAuthentication === "randomPerConnection" ? "Random password" :
+        launch.airplayAuthentication === "none" ? "Off" : "",
+    };
+    saved.querySelectorAll<HTMLElement>("[data-saved-startup]").forEach(item => {
+      item.textContent = values[item.dataset.savedStartup!] || "Unavailable";
+    });
   }
 
   private clearConfirmation(): typeof this.pending {
@@ -401,7 +455,7 @@ export class ToolsWorkspace {
 
   private applyLocal(local: Data): void {
     const root = this.panels.tools.root;
-    this.receiverOwnsControlEndpoint = local.receiverOwnsControlEndpoint === true;
+    this.local = local;
     root.querySelector("[data-tools-installed]")!.textContent = text(local.version) || "Receiver not found";
     const running = Array.isArray(local.running) ? local.running.map(item => {
       const entry = record(item);
@@ -410,11 +464,14 @@ export class ToolsWorkspace {
     root.querySelector("[data-tools-running]")!.textContent = running.join("\n") || "Stopped";
     this.catalog.updateReceiver(local);
     const options = record(local.options);
-    root.querySelectorAll<HTMLInputElement>("[data-option]").forEach(input => {
-      const value = options[input.dataset.option!];
-      if (typeof value === "boolean" && input.type === "checkbox") input.checked = value;
-      else if (typeof value === "string" || typeof value === "number") input.value = String(value);
-    });
+    if (!this.optionsLoaded && Object.keys(options).length) {
+      this.optionsLoaded = true;
+      root.querySelectorAll<HTMLInputElement>("[data-option]").forEach(input => {
+        const value = options[input.dataset.option!];
+        if (typeof value === "boolean" && input.type === "checkbox") input.checked = value;
+        else if (typeof value === "string" || typeof value === "number") input.value = String(value);
+      });
+    }
     this.updateLaunchEndpoint();
   }
 }

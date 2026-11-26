@@ -44,7 +44,31 @@ try {
     foreach ($name in 'Run-NearCast.bat','Run-NearCast.ps1','Run-nearcast-Diagnostics.ps1','nearcast-launch-contract.json','STARTUP_CONTRACT.md') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $install
     }
+    $sourcePath = Join-Path $temp 'LaunchProbe.cs'
+    [IO.File]::WriteAllText($sourcePath, @'
+using System;
+public static class LaunchProbe {
+    public static int Main(string[] args) {
+        if (args.Length != 1 || args[0] != "--launch-check") return 2;
+        Console.WriteLine(@"{""schemaVersion"":1,""valid"":true,""runtimeInitialized"":false,""profile"":""unified"",""settingsPersistence"":true,""settingsStorageState"":""loaded"",""controlPort"":18724,""controlBindAddress"":""0.0.0.0"",""startup"":{""capacity"":4,""enabledProtocols"":[""webcast""],""startupWindowMode"":""windowed""}}");
+        return 0;
+    }
+}
+'@)
+    $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    $executable = Join-Path $install 'nearcast.exe'
+    & $compiler /nologo /nowarn:1668 /target:exe "/out:$executable" $sourcePath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not compile the read-only receiver fixture.' }
     & (Join-Path $PSScriptRoot 'Write-NearCastLaunchPackage.ps1') -PackageRoot $install -Version '1.2.3.4'
+    $settingsHash = (Get-FileHash -LiteralPath $env:NEARCAST_RX_SETTINGS_FILE).Hash
+    $managedState = Invoke-ToolTest @{action='inspect';target=$install}
+    $startup = $managedState.data.local.launchConfiguration
+    if (!$managedState.ok -or $startup.capacity -ne 4 -or $startup.controlPort -ne 18724 -or
+        $startup.controlBindAddress -cne '0.0.0.0' -or ($startup.enabledProtocols -join ',') -cne 'webcast' -or
+        $startup.settingsFile -ine $env:NEARCAST_RX_SETTINGS_FILE -or
+        $settingsHash -cne (Get-FileHash -LiteralPath $env:NEARCAST_RX_SETTINGS_FILE).Hash) {
+        throw 'Inspect must show the receiver-resolved startup values without writing its settings.'
+    }
     $managed = Invoke-ToolTest @{action='planLaunch';target=$install;options=$options;extra='--internal-debug'}
     if (!$managed.ok -or $managed.output -match '--capacity|--control-' -or $managed.output -notmatch '--internal-debug') {
         throw 'Receiver-owned settings were overridden by a launcher preset.'

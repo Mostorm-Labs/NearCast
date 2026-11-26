@@ -4,7 +4,8 @@ import type { JsonValue } from "./unified-control";
 type Target = { address: string; port: number };
 type RestartPlan = {
   processId: number; startTicks: string; executable: string; port: number;
-  binding: string; receiptHash: string; commandLine: string; localOnly?: boolean;
+  binding: string; nextPort: number; nextBinding: string;
+  receiptHash: string; commandLine: string; localOnly?: boolean;
 };
 type RestartResult = { commandLine: string; address: string; port: number };
 type Context = {
@@ -12,6 +13,7 @@ type Context = {
   runtime: string;
   storeRevision: JsonValue | undefined;
   enabled: boolean;
+  connectionError?: string;
   canEditLocally: boolean;
   reconnect: (current: string, next: string) => void;
 };
@@ -79,10 +81,14 @@ export class ReceiverRestartControls {
       this.plan = undefined;
       this.commandLine = "";
     }
-    if (this.reconnecting?.endpoint === context.endpoint && context.enabled && context.runtime &&
-        this.reconnecting.runtime !== context.runtime) {
-      this.reconnecting = undefined;
-      this.message = `Receiver restarted and connected at ${context.endpoint}`;
+    if (this.reconnecting?.endpoint === context.endpoint) {
+      if (context.enabled && context.runtime && this.reconnecting.runtime !== context.runtime) {
+        this.reconnecting = undefined;
+        this.message = `Receiver restarted and connected at ${context.endpoint}`;
+      } else if (context.connectionError) {
+        this.reconnecting = undefined;
+        this.message = `Receiver restarted. ${context.connectionError}`;
+      }
     }
     this.context = context;
     this.render();
@@ -97,12 +103,15 @@ export class ReceiverRestartControls {
     this.prepareLocal.disabled = this.prepare.disabled;
     this.confirm.disabled = !this.context?.enabled || !local || this.pending || !this.plan;
     this.confirmation.hidden = !this.plan;
-    this.notice.textContent = this.plan?.localOnly
-      ? "Active casts will end. The receiver will listen only on this computer for this run."
-      : "Active casts will end. Saved settings take effect on restart.";
+    if (this.plan) {
+      const binding = this.plan.nextBinding.includes(":") ? `[${this.plan.nextBinding}]` : this.plan.nextBinding;
+      this.notice.textContent = `Active casts will end. Next WS listener ${binding}:${this.plan.nextPort}.` +
+        (this.plan.localOnly ? " This run will only accept local connections." : "");
+    }
     this.command.textContent = this.commandLine;
     this.command.hidden = !this.commandLine;
-    this.status.textContent = this.message || (endpoint && !local ? "Restart requires a local Windows receiver." : "");
+    this.status.textContent = this.message || (endpoint && !local ? "Restart requires a local Windows receiver." :
+      !this.context?.enabled ? "Connect to the local receiver to restart it." : "");
     this.status.hidden = !this.status.textContent;
   }
 

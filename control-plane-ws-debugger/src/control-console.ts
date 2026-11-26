@@ -17,6 +17,7 @@ type ConsoleState = { unified: UnifiedDebugState; backend: WebCastBackendDebugSt
   codes: CastCodes; refreshCodes: () => void;
   syncMessage?: string;
   endpoint?: string;
+  connectionError?: string;
   reconnectAfterRestart: (endpoint: string, nextEndpoint: string) => void;
   send: (method: string, params: JsonObject) => number | undefined; refresh: () => void; error: (message: string, error: unknown) => void };
 
@@ -528,7 +529,7 @@ export class ControlConsole {
     const configuredControl = object(receiverSettings?.configured);
     const activeControl = object(receiverSettings?.applied);
     this.receiverRestart.update({endpoint: state.endpoint?.trim() ?? "", runtime: String(caps?.runtimeInstanceId ?? ""),
-      storeRevision: storeVersion, enabled: managed && !locked,
+      storeRevision: storeVersion, enabled: managed && !locked, connectionError: state.connectionError,
       canEditLocally: hasControlSettings && activeControl?.controlListenOnLan===true, reconnect: state.reconnectAfterRestart});
     const endpointStatus=this.root.querySelector<HTMLElement>("[data-control-endpoint-status]")!;
     endpointStatus.textContent=!connected ? "Connect to a receiver to read its WS endpoint settings." :

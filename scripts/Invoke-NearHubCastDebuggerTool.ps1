@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$RequestPath)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+. (Join-Path $PSScriptRoot 'Read-NearCastLaunchConfiguration.ps1')
 
 function Write-ToolProgress([string]$Message) {
     [Console]::Error.WriteLine('__NEARCAST_PROGRESS__'+(@{type='status';message=$Message} | ConvertTo-Json -Compress))
@@ -112,6 +113,10 @@ function Get-LocalToolFacts($Target, [switch]$IncludeOptions) {
     if ($IncludeOptions) {
         $options = [NearCast.Tools.LaunchOptions]::Load()
         $facts.options = $options | Select-Object -Property * -ExcludeProperty SettingsFile,PreferencePath
+    }
+    if ($facts.receiverOwnsControlEndpoint) {
+        try { $facts.launchConfiguration = Read-NearCastLaunchConfiguration $Target.exe }
+        catch { $facts.launchConfigurationError = $_.Exception.Message }
     }
     $facts
 }
@@ -242,7 +247,7 @@ function Invoke-DebuggerTool {
             Initialize-LaunchContracts
             $options = [NearCast.Tools.LaunchOptions]::FromJson(($script:Request.options | ConvertTo-Json -Compress))
             $options.Save()
-            return @{ok=$true;data=@{message='Launch options saved.'}}
+            return @{ok=$true;data=@{message='Tool options saved.'}}
         }
         'planLaunch' {
             $facts = Get-LocalToolFacts $target

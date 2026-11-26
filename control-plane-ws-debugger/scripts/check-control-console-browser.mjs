@@ -18,12 +18,22 @@ try {
   const target={session:{id:'fixture-webcast',generation:'18446744073709551614'},slotId:0,bindingGeneration:'9007199254740993',lifecycleGeneration:'12'};
   const values={layoutMode:'grid',contentAdaptation:'auto-fit',audioControlMode:'manual',audioMixMode:'exclusive',capacity:2,enabledProtocols:['hid','airplay','webcast'],profileHint:'unified',presentationAutoEnter:true,presentationMode:'manual',presentationSidebar:'right',presentationAudioFollow:true,presentationFocusOnDoubleClick:true,presentationGridOnDoubleClick:false,canvasMode:'adaptive',baseWidth:1280,baseHeight:720,maxWidth:1920,maxHeight:1080};
   const restartCalls=[];
+  let localInspections = 0;
+  const launchConfiguration = { capacity: 4, enabledProtocols: ['airplay', 'webcast'],
+    controlPort: 18724, controlBindAddress: '0.0.0.0', startupWindowMode: 'windowed', storageState: 'loaded',
+    settingsFile: 'C:\\ProgramData\\NearCast\\Settings\\receiver-settings.json' };
   const commandLine='"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -File "C:\\Receiver Build\\Run-NearCast.ps1" -r -path "C:\\Receiver Build\\nearcast.exe"';
-  const plan={processId:42,startTicks:'639307614096777003',executable:'C:\\Receiver Build\\nearcast.exe',port:18720,binding:'127.0.0.1',receiptHash:'abc',commandLine};
+  const plan={processId:42,startTicks:'639307614096777003',executable:'C:\\Receiver Build\\nearcast.exe',port:18720,binding:'127.0.0.1',nextPort:18724,nextBinding:'0.0.0.0',receiptHash:'abc',commandLine};
   await page.exposeFunction('testRestartInvoke', (method, args) => {
+    if (method === 'run_debugger_tool') {
+      assert.equal(args.request.action, 'inspect');
+      localInspections++;
+      return {ok:true,data:{local:{version:'1.0.12.236',receiverOwnsSettings:true,
+        receiverOwnsControlEndpoint:true,launchConfiguration,options:{ControlPort:7020,Capacity:1}}}};
+    }
     restartCalls.push({method,args});
     if(method==='receiver_restart_plan')return args.localOnly ?
-      {...plan,port:args.port,localOnly:true,commandLine:commandLine+' --control-bind 127.0.0.1'} : plan;
+      {...plan,port:args.port,nextBinding:'127.0.0.1',localOnly:true,commandLine:commandLine+' --control-bind 127.0.0.1'} : plan;
     assert.equal(method,'restart_receiver');
     const newRuntime='00000000-0000-4000-8000-000000000002';
     caps.runtimeInstanceId=snapshot.controlSync.runtimeInstanceId=prefs.runtimeInstanceId=newRuntime;
@@ -36,7 +46,7 @@ try {
   });
   await page.addInitScript(()=>{
     window.isTauri=true;
-    window.__TAURI_INTERNALS__={invoke:(method,args)=>window.testRestartInvoke(method,args)};
+    window.__TAURI_INTERNALS__={invoke:(method,args)=>window.testRestartInvoke(method,args),transformCallback:()=>1,unregisterCallback:()=>{}};
   });
   const caps={runtimeInstanceId:epoch,supportedControlVersions:[1],methods:['cast.setPresentationSettings','cast.stopPresentation','cast.setSessionAudioEnabled','cast.setPresentationFocus','cast.getControlOperation','cast.setMuted','cast.stopSession','cast.setWindowState','cast.setAirPlayName','cast.getTouchbackState','cast.setTouchbackEnabled','cast.setTouchbackResolutionPreference','cast.getInputMode','cast.setInputMode','cast.getTouchbackMaster','cast.setTouchbackMaster'],events:["cast.presentationChanged","cast.presentationSettingsChanged","cast.audioPolicyChanged","cast.controlOperationChanged","cast.touchbackChanged"],audioPolicy:{supportsPerSessionEnable:true,supportsMasterMute:true},presentationSettings:{fields:Object.keys(values),supportsPersistence:true,canvasMaxWidth:1920,canvasMaxHeight:1080},meetingPresentation:{supportsFocusView:true},touchback:{protocols:['webcast'],inputTypes:['touch'],formats:['input-sample-v1'],supportsPerTarget:true,supportsControlPlane:true},airplayControl:{supportsLiveRename:true}};
   const snapshot={controlSync:{controlVersion:1,runtimeInstanceId:epoch,revision:'9007199254740993',eventSequence:'10'},receivers:[{receiverId:'webcast',protocol:'webcast',state:'ready'}],sessions:[{receiverId:'webcast',protocol:'webcast',session:target.session}],presentation:{layoutMode:'grid',contentAdaptation:'auto-fit',lifecycleGeneration:'12',slots:[{occupied:true,slotId:0,bindingGeneration:target.bindingGeneration,target}],meeting:{revision:'23',autoEnter:true,autoEnterSuppressed:false,mode:'manual',sidebar:'right',audioFollow:true,focusOnDoubleClick:true,gridOnDoubleClick:false,sidebarPage:0,sidebarPageCount:2}},touchback:[{target:{sessionId:target.session.id,sessionGeneration:target.session.generation,slotId:'0',bindingGeneration:target.bindingGeneration,lifecycleGeneration:target.lifecycleGeneration},receiverOptIn:true,controllerRequested:false,effectiveEnabled:false,acceptedInputTypes:[],lifecycleState:'inactive',format:'input-sample-v1',canvasRevision:'12',geometryRevision:'9',revision:'0',diagnosticReason:'DISABLED',resolutionPreference:'inherit'}],airplay:{enabled:true,displayName:'NearCast browser fixture',publishState:'published',randomPasswordEnabled:true,attempts:[{attemptId:'18446744073709551614',state:'waitingForPassword'}]},audioPolicy:{masterMuted:false,enabledSessions:[],effectiveAudioSessions:[]},window:{},presentationSettings:{settingsRevision:'9007199254740993',settingsEventSequence:'20',lockedFields:[],configured:{...values},applied:{...values},activeStartup:{...values},persistedValues:{...values},pendingRestart:[],unsavedFields:[],unappliedFields:[],storageState:'ready',storeRevision:'5',appliedControlRevision:'9007199254740993'}};
@@ -530,6 +540,7 @@ try {
   await page.locator('[data-plan-restart]').click();
   await page.locator('[data-confirm-restart]').waitFor();
   assert.equal(await page.locator('[data-restart-command]').textContent(),commandLine);
+  assert.match(await page.locator('[data-restart-notice]').textContent(), /0\.0\.0\.0:18724/);
   const targetEndpoint={address:'127.0.0.1',port:18720};
   assert.deepEqual(restartCalls,[{method:'receiver_restart_plan',args:targetEndpoint}]);
   await page.locator('[data-cancel-restart]').click();
@@ -548,6 +559,23 @@ try {
   await page.locator('[data-cancel-restart]').click();
   await page.locator('#disconnectButton').click();
   await page.waitForFunction(()=>document.querySelector('#credentialQueryResult').hidden&&document.querySelector('#credentialQueryJson').textContent==='');
+  await page.getByRole('tab', {name:'Tools',exact:true}).click();
+  await page.getByText('Launch options', {exact:true}).click();
+  const savedStartup = page.getByRole('region', {name:'Saved startup preferences'});
+  await savedStartup.waitFor();
+  assert.equal(await savedStartup.locator('[data-saved-startup="capacity"]').textContent(),'4');
+  assert.match(await savedStartup.locator('[data-saved-startup="endpoint"]').textContent(), /18724 · Local network/);
+  assert.equal(await savedStartup.locator('[data-launch-settings-file]').textContent(),launchConfiguration.settingsFile);
+  assert.equal(await page.getByText('Presets for older receivers', {exact:true}).isVisible(),false);
+  await page.getByLabel('Override WS settings for this launch').check();
+  const toolsPort = page.getByRole('tabpanel', {name:'Tools',exact:true}).getByLabel('WS debugger port', {exact:true});
+  await toolsPort.fill('18729');
+  await page.getByRole('tab', {name:'Receiver',exact:true}).click();
+  launchConfiguration.capacity=9;
+  await page.getByRole('tab', {name:'Tools',exact:true}).click();
+  await page.waitForFunction(() => document.querySelector('[data-saved-startup="capacity"]').textContent === '9');
+  assert.equal(localInspections,2,'returning to Tools reads the current receiver preferences');
+  assert.equal(await toolsPort.inputValue(),'18729','refresh leaves a one-time override draft intact');
   assert.deepEqual(errors,[]);
   console.log('PASS: console DOM/AXTP, presentation settings, startup saves and restart, AirPlay policy, backup/default restore, read-only and historical receiver compatibility.');
 } finally {await browser?.close();await server.close();}

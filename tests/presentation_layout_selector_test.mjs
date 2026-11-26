@@ -67,7 +67,7 @@ try {
     window:{visible:true,bounds:{x:0,y:0,width:1280,height:56}},
     meeting:{supported:true,enabled:true,autoEnter:true,view:'split',mode:'automatic',layoutMode:'grid',contentAdaptation:'auto-fit',
       revision:'9007199254740993',settingsRevision:'9007199254740994',menuOpen:false,layoutMenuOpen:false,
-      layoutMenuBounds:{x:8,y:60,width:260,height:248},presentationTarget:target,page:0,pageCount:1},
+      layoutMenuBounds:{x:8,y:60,width:260,height:328},presentationTarget:target,page:0,pageCount:1},
     touchback:{available:true,masterEnabled:true,targets:[]}};
   const send=()=>js(`__rxReceive({data:${JSON.stringify(frame)}})`);
   const messages=()=>js('__rxMessages.splice(0)');
@@ -124,11 +124,39 @@ try {
   await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:retry.requestId,accepted:false})}})`);
   assert.equal(await js(`${autoEnter}.getAttribute("aria-checked")`),'false','a rejected change leaves the switch unchanged');
   assert.equal(await js(`${autoEnter}.disabled`),false,'a rejected change remains retryable');
+  const autoPrimary='document.getElementById("layout-auto-primary")';
+  assert.equal(await js(`${autoPrimary}?.getAttribute("role")`),'switch','the public layout menu exposes primary selection');
+  assert.equal(await js(`${autoPrimary}.disabled`),false,'primary selection can be set before anyone shares');
+  assert.equal(await js(`${autoPrimary}.getAttribute("aria-checked")`),'true');
+  await js(`${autoPrimary}.click();${autoPrimary}.click()`);
+  const primaryCommands=(await messages()).filter(m=>m.type==='meeting-setting');
+  assert.equal(primaryCommands.length,1);
+  assert.equal(primaryCommands[0].field,'presentationMode');
+  assert.equal(primaryCommands[0].value,'manual');
+  assert.equal(primaryCommands[0].expectedSettingsRevision,frame.meeting.settingsRevision);
+  assert.equal(await js(`${autoPrimary}.getAttribute("aria-checked")`),'true','the switch waits for the confirmed mode');
+  await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:primaryCommands[0].requestId,accepted:false})}})`);
+  assert.equal(await js(`${autoPrimary}.getAttribute("aria-checked")`),'true','rejecting a change preserves the received mode');
+  assert.equal(await js(`${autoPrimary}.disabled`),false);
+  await js(`${autoPrimary}.click()`);
+  const retryPrimary=(await messages()).find(m=>m.type==='meeting-setting');
+  frame.meeting.mode='manual';await send();
+  await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:retryPrimary.requestId,accepted:true})}})`);
+  assert.equal(await js(`${autoPrimary}.getAttribute("aria-checked")`),'false');
+  assert.equal(await js(`${autoEnter}.getAttribute("aria-checked")`),'false','primary selection leaves auto-entry alone');
+  assert.equal(await js('document.getElementById("layout-menu").hidden'),false,'saving primary selection keeps the menu open');
+  await js(`${autoPrimary}.click()`);
+  const enablePrimary=(await messages()).find(m=>m.type==='meeting-setting');
+  assert.equal(enablePrimary.value,'automatic','turning the switch back on selects Automatic');
+  frame.meeting.mode='automatic';await send();
+  await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:enablePrimary.requestId,accepted:true})}})`);
+  frame.meeting.mode='manual';await send();
+  assert.equal(await js(`${autoPrimary}.getAttribute("aria-checked")`),'false','changes from another settings entry update the same switch');
   frame.meeting.presentationTarget=target;await send();
   assert.equal(await js('document.getElementById("layout-menu").hidden'),false);
   assert.equal(await js('document.getElementById("layout-grid").getAttribute("aria-checked")'),'true');
   assert.deepEqual(await js('["layout-grid-label","layout-presentation-label"].map(id=>document.getElementById(id).textContent)'),['Grid Mode','Presentation Mode']);
-  assert.deepEqual(await js('(()=>{const r=document.getElementById("layout-menu").getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()'),[8,60,260,248]);
+  assert.deepEqual(await js('(()=>{const r=document.getElementById("layout-menu").getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()'),[8,60,260,328]);
   const icon=await js('(async()=>{const image=document.querySelector("#layout-toggle img");await image.decode();const r=image.getBoundingClientRect();return {w:image.naturalWidth,h:image.naturalHeight,rendered:r.width,local:image.src.startsWith("data:image/svg+xml,")}})()');
   assert.equal(icon.local,true,'layout glyph has no temporary Figma dependency');assert.equal(icon.w,48);assert.equal(icon.h,48);
   assert(Math.abs(icon.rendered-16)<.05,'complete SVG is scaled with the entire 48px icon slot');
@@ -193,23 +221,30 @@ try {
   await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:120,y:182,deltaX:0,deltaY:96});
   for(let i=0;i<30&&!(await js('document.getElementById("layout-menu").scrollTop>0'));++i)await sleep(20);
   assert.equal(await js('document.getElementById("layout-menu").scrollTop>0'),true,'a short layout menu still scrolls with the wheel');
+  assert.equal(await js(`(()=>{const button=${autoPrimary},menu=document.getElementById('layout-menu');button.scrollIntoView({block:'nearest'});return button.getBoundingClientRect().bottom<=menu.getBoundingClientRect().bottom;})()`),true,
+    'primary selection can be reached in a short window');
+  await js('document.getElementById("layout-menu").scrollTop=0');
   await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
-  frame.window.bounds.width=1280;frame.meeting.layoutMenuBounds.height=248;await send();
+  frame.window.bounds.width=1280;frame.meeting.layoutMenuBounds.height=328;await send();
   const screenshot=await cdp('Page.captureScreenshot',{format:'png'});
   await writeFile(path.join(outputDirectory,'layout-selector-headless.png'),Buffer.from(screenshot.data,'base64'));
+  const catalog=JSON.parse(await readFile(new URL('../resources/ui/receiver-text.json',import.meta.url),'utf8'));
   for(const [language,wanted] of [
-    ['zh-CN',['网格模式','演示模式','自动进入演示模式']],
-    ['zh-TW',['網格模式','簡報模式','自動進入簡報模式']],
-    ['ja-JP',['グリッドモード','プレゼンテーションモード','プレゼンテーションに自動切替']],
-    ['de-DE',['Rastermodus','Präsentationsmodus','Automatisch zur Präsentation']],
-    ['fr-FR',['Grid Mode','Presentation Mode','Auto-enter Presentation']]
+    ['zh-CN',['网格模式','演示模式','自动进入演示模式','自动切换主分享']],
+    ['zh-TW',['網格模式','簡報模式','自動進入簡報模式','自動切換主分享']],
+    ['ja-JP',['グリッドモード','プレゼンテーションモード','プレゼンテーションに自動切替','メイン共有を自動切替']],
+    ['de-DE',['Rastermodus','Präsentationsmodus','Automatisch zur Präsentation','Hauptfreigabe automatisch wechseln']],
+    ['fr-FR',['Grid Mode','Presentation Mode','Auto-enter Presentation','Auto-switch primary share']]
   ]){
     await cdp('Network.setUserAgentOverride',{userAgent,acceptLanguage:language});
     await navigate();
     for(let i=0;i<100&&!(await js('typeof __rxReceive===\"function\"&&!!document.getElementById("layout-toggle")'));++i)await sleep(30);
     await send();
-    assert.deepEqual(await js('["layout-grid-label","layout-presentation-label","layout-auto-enter-label"].map(id=>document.getElementById(id).textContent)'),wanted,'layout controls follow the user language and English fallback');
-    assert.equal(await js('document.getElementById("layout-menu").scrollHeight<=document.getElementById("layout-menu").clientHeight'),true,'mode choices and the localized switch fit the regular menu');
+    assert.deepEqual(await js('["layout-grid-label","layout-presentation-label","layout-auto-enter-label","layout-auto-primary-label"].map(id=>document.getElementById(id).textContent)'),wanted,'layout controls follow the user language and English fallback');
+    const locale=await js('document.documentElement.lang');
+    assert.equal(await js('document.getElementById("layout-auto-primary-help").textContent'),catalog[locale].autoPrimarySelectionHelp,
+      'primary selection help follows the same locale as its label');
+    assert.equal(await js('document.getElementById("layout-menu").scrollHeight<=document.getElementById("layout-menu").clientHeight'),true,'both localized switches fit the regular menu');
   }
   console.log('Headless layout selector: default/debug gates, fenced commands, confirmed selection, rejection, Escape, geometry, Figma glyph, hover and translations passed.');
   await cdp('Browser.close').catch(()=>{});

@@ -156,6 +156,8 @@ try {
   await page.locator('#endpointInput').fill('ws://127.0.0.1:18720/');
   await page.locator('#connectButton').click();
   await page.waitForFunction(count=>document.querySelectorAll('[data-apply]:enabled').length===count,Object.keys(values).length);
+  assert.equal(await page.locator('.receiver-sidebar').getByRole('button',{name:'Refresh state'}).count(),1,
+    'receiver refresh is available in the sidebar across modules');
   await openModule('Pairing codes');
   await page.waitForFunction(()=>document.querySelector('[data-code="webcast-cloud"]').textContent==='TEST');
   assert.equal(await page.locator('[data-code="webcast-local"]').textContent(),'LAN1');
@@ -291,6 +293,21 @@ try {
   assert.equal(writes.length,0);
   await openModule('Receiver settings');
   await page.locator('[data-group="Canvas"]').click();
+  const settingsPanel=page.getByRole('tabpanel',{name:'Receiver settings'});
+  const settingsBody=settingsPanel.locator('.receiver-module-content');
+  const settingsTabs=settingsPanel.getByRole('navigation',{name:'Settings groups'});
+  const viewport=page.viewportSize();
+  await page.setViewportSize({width:960,height:600});
+  const tabsBefore=await settingsTabs.boundingBox();
+  assert.ok(await settingsBody.evaluate(body=>{
+    body.scrollTop=body.scrollHeight;
+    return body.scrollTop>0;
+  }),'the settings body actually scrolls at a shorter window height');
+  assert.deepEqual(await settingsTabs.boundingBox(),tabsBefore,'settings categories sit outside the scrolling settings body');
+  assert.ok(tabsBefore.y+tabsBefore.height<=(await settingsBody.boundingBox()).y,
+    'tabs reserve their own space above the settings scrollport');
+  await settingsBody.evaluate(body=>body.scrollTop=0);
+  await page.setViewportSize(viewport);
   assert.equal(await page.locator('[data-field="baseWidth"] input').getAttribute('max'),'1920');
   assert.equal(await page.locator('[data-field="maxHeight"] input').getAttribute('max'),'1080');
   assert.equal(await page.locator('[data-field="canvasMode"]').isVisible(),true);
@@ -553,13 +570,17 @@ try {
     await page.screenshot({path:path.join(out,'control-console.png')});
   }
   await openModule('Receiver settings');
+  const restartDialog=page.getByRole('dialog',{name:'Restart receiver'});
+  assert.equal(await restartDialog.isVisible(),false,'restart preview does not occupy space while idle');
+  assert.equal(await settingsPanel.locator('header').getByRole('button',{name:'Restart receiver…',exact:true}).count(),1);
   await page.locator('[data-plan-restart]').click();
-  await page.locator('[data-confirm-restart]').waitFor();
+  await restartDialog.locator('[data-confirm-restart]').waitFor();
   assert.equal(await page.locator('[data-restart-command]').textContent(),commandLine);
   assert.match(await page.locator('[data-restart-notice]').textContent(), /0\.0\.0\.0:18724/);
   const targetEndpoint={address:'127.0.0.1',port:18720};
   assert.deepEqual(restartCalls,[{method:'receiver_restart_plan',args:targetEndpoint}]);
   await page.locator('[data-cancel-restart]').click();
+  assert.equal(await restartDialog.isVisible(),false);
   assert.equal(await page.locator('[data-restart-command]').isVisible(),false);
   assert.equal(restartCalls.length,1,'canceling a restart only discards its preview');
   await page.locator('[data-plan-restart]').click();
@@ -568,6 +589,7 @@ try {
   assert.deepEqual(restartCalls.at(-1),{method:'restart_receiver',args:{...targetEndpoint,expected:plan}});
   assert.equal(await page.locator('#endpointInput').inputValue(),'ws://127.0.0.1:18724/','reconnect uses the verified replacement port');
   assert.equal(await page.locator('[data-restart-command]').textContent(),commandLine);
+  await restartDialog.getByRole('button',{name:'Close',exact:true}).click();
   await page.locator('[data-plan-local-restart]').click();
   await page.locator('[data-confirm-restart]').waitFor();
   assert.deepEqual(restartCalls.at(-1),{method:'receiver_restart_plan',args:{...targetEndpoint,port:18724,localOnly:true}});

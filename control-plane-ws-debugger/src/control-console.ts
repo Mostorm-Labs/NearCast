@@ -62,29 +62,36 @@ export class ControlConsole {
   private receiverRestart: ReceiverRestartControls;
   private readonly persistEdits: HTMLInputElement;
   constructor(private readonly root: HTMLElement, icon: (name: ReceiverModuleIcon | "refresh") => string) {
-    const panel = (id: ReceiverModule, css: string, content: string, actions = "") => `
+    const panel = (id: ReceiverModule, css: string, content: string, actions = "", navigation = "") => `
       <section id="receiver-${id}-panel" class="receiver-module ${css}" data-console-module-panel="${id}"
           role="tabpanel" aria-labelledby="receiver-${id}-tab" tabindex="0" ${id === "overview" ? "" : "hidden"}>
         <header class="receiver-module-header">
           <h2>${receiverModules[id].label}</h2>
           ${actions}
         </header>
+        ${navigation}
         <div class="receiver-module-content">${content}</div>
       </section>`;
+    const settingTabs = `<nav class="setting-tabs" aria-label="Settings groups">
+      ${[...new Set(settingDefinitions.map(d => d.group))].map((group, i) =>
+        `<button data-group="${escape(group)}" aria-pressed="${i === 0}">${escape(group)}</button>`).join("")}
+    </nav>`;
 
     root.innerHTML = `
-      <nav class="receiver-module-nav" role="tablist" aria-label="Receiver modules" aria-orientation="vertical">
-        ${Object.entries(receiverModules).map(([id, module]) => `
-          <button type="button" id="receiver-${id}-tab" data-console-module="${id}" role="tab"
-              aria-controls="receiver-${id}-panel" aria-selected="${id === "overview"}" tabindex="${id === "overview" ? 0 : -1}">
-            ${icon(module.icon)}<span>${module.label}</span>
-          </button>`).join("")}
-      </nav>
-      <div class="receiver-main">
-        <div class="receiver-toolbar">
+      <div class="receiver-sidebar">
+        <nav class="receiver-module-nav" role="tablist" aria-label="Receiver modules" aria-orientation="vertical">
+          ${Object.entries(receiverModules).map(([id, module]) => `
+            <button type="button" id="receiver-${id}-tab" data-console-module="${id}" role="tab"
+                aria-controls="receiver-${id}-panel" aria-selected="${id === "overview"}" tabindex="${id === "overview" ? 0 : -1}">
+              ${icon(module.icon)}<span>${module.label}</span>
+            </button>`).join("")}
+        </nav>
+        <div class="receiver-status">
           <p class="console-health" role="status"></p>
-          <button class="secondary-action" data-refresh>${icon("refresh")}Refresh state</button>
+          <button type="button" class="secondary-action" data-refresh aria-label="Refresh state" title="Refresh state">${icon("refresh")}</button>
         </div>
+      </div>
+      <div class="receiver-main">
         <div class="console-columns">
           ${panel("overview", "overview-workspace", `
             <div class="receiver-overview"></div>
@@ -145,23 +152,6 @@ export class ControlConsole {
             '<button class="secondary-action" data-refresh-codes>Refresh codes</button>')}
           ${panel("settings", "settings-workspace", `
             <p class="settings-help"></p>
-            <section class="receiver-restart" hidden aria-label="Restart receiver">
-              <div class="restart-actions">
-                <button class="secondary-action" data-plan-restart>Restart receiver…</button>
-                <button class="secondary-action" data-plan-local-restart hidden>Restart with local control…</button>
-              </div>
-              <pre class="restart-command" data-restart-command tabindex="0" aria-label="Restart command" hidden></pre>
-              <div class="restart-confirmation" data-restart-confirmation hidden>
-                <span data-restart-notice></span>
-                <button class="secondary-action" data-confirm-restart>Confirm restart</button>
-                <button class="secondary-action" data-cancel-restart>Cancel</button>
-              </div>
-              <p class="source-note" data-restart-status role="status" hidden></p>
-            </section>
-            <nav class="setting-tabs" aria-label="Settings groups">
-              ${[...new Set(settingDefinitions.map(d => d.group))].map((group, i) =>
-                `<button data-group="${escape(group)}" aria-pressed="${i === 0}">${escape(group)}</button>`).join("")}
-            </nav>
             <div data-setting-group="Next startup" hidden>
               <section class="receiver-control-settings" aria-label="Control endpoint">
                 <h3>Control endpoint</h3>
@@ -212,7 +202,23 @@ export class ControlConsole {
                 <small>Restored settings take effect at the next launch.</small>
               </div>
             </section>`,
-            '<label class="persist-setting"><input type="checkbox" data-console-persist> Save each change</label>')}
+            `<div class="settings-header-actions">
+              <label class="persist-setting"><input type="checkbox" data-console-persist> Save each change</label>
+              <div class="receiver-restart" hidden>
+                <button type="button" class="secondary-action" data-plan-restart aria-haspopup="dialog">Restart receiver…</button>
+                <button type="button" class="secondary-action" data-plan-local-restart aria-haspopup="dialog" hidden>Restart with local control…</button>
+                <dialog class="restart-dialog" aria-labelledby="receiverRestartHeading">
+                  <h3 id="receiverRestartHeading">Restart receiver</h3>
+                  <p class="source-note" data-restart-notice hidden></p>
+                  <pre class="restart-command" data-restart-command tabindex="0" aria-label="Restart command" hidden></pre>
+                  <p class="source-note" data-restart-status role="status" hidden></p>
+                  <div class="restart-dialog-actions">
+                    <button type="button" class="secondary-action" data-cancel-restart autofocus>Cancel</button>
+                    <button type="button" class="secondary-action" data-confirm-restart hidden>Confirm restart</button>
+                  </div>
+                </dialog>
+              </div>
+            </div>`, settingTabs)}
         </div>
         <p class="console-error" role="alert" hidden></p>
         <div class="console-operation" role="status" aria-live="polite" hidden></div>

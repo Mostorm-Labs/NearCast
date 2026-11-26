@@ -44,7 +44,7 @@ export class ReceiverRestartControls {
   private readonly cancel: HTMLButtonElement;
   private readonly command: HTMLElement;
   private readonly status: HTMLElement;
-  private readonly confirmation: HTMLElement;
+  private readonly dialog: HTMLDialogElement;
   private readonly notice: HTMLElement;
 
   constructor(private readonly root: HTMLElement, private readonly changed: () => void) {
@@ -54,20 +54,29 @@ export class ReceiverRestartControls {
     this.cancel = root.querySelector<HTMLButtonElement>("[data-cancel-restart]")!;
     this.command = root.querySelector<HTMLElement>("[data-restart-command]")!;
     this.status = root.querySelector<HTMLElement>("[data-restart-status]")!;
-    this.confirmation = root.querySelector<HTMLElement>("[data-restart-confirmation]")!;
+    this.dialog = root.querySelector<HTMLDialogElement>("dialog")!;
     this.notice = root.querySelector<HTMLElement>("[data-restart-notice]")!;
     this.prepare.addEventListener("click", () => void this.run(false));
     this.prepareLocal.addEventListener("click", () => void this.run(false, true));
     this.confirm.addEventListener("click", () => void this.run(true));
-    this.cancel.addEventListener("click", () => {
-      this.plan = undefined;
-      this.commandLine = "";
-      this.render();
+    this.cancel.addEventListener("click", () => this.dismiss());
+    this.dialog.addEventListener("cancel", event => {
+      event.preventDefault();
+      this.dismiss();
     });
     this.render();
   }
 
   get busy(): boolean { return this.pending; }
+
+  private dismiss(): void {
+    if (this.pending) return;
+    this.plan = undefined;
+    this.commandLine = "";
+    this.message = "";
+    this.dialog.close();
+    this.render();
+  }
 
   update(context: Context): void {
     if (this.context?.endpoint !== context.endpoint) {
@@ -80,6 +89,7 @@ export class ReceiverRestartControls {
     } else if (this.plan && (this.context?.runtime !== context.runtime || this.context?.storeRevision !== context.storeRevision)) {
       this.plan = undefined;
       this.commandLine = "";
+      this.message = "Receiver settings changed. Review a new restart plan.";
     }
     if (this.reconnecting?.endpoint === context.endpoint) {
       if (context.enabled && context.runtime && this.reconnecting.runtime !== context.runtime) {
@@ -98,11 +108,16 @@ export class ReceiverRestartControls {
     const endpoint = this.context?.endpoint ?? "";
     const local = !!localRestartTarget(endpoint);
     this.root.hidden = !this.desktop;
+    this.root.title = endpoint && !local ? "Restart requires a local Windows receiver." :
+      !this.context?.enabled && !this.pending ? "Connect to the local receiver to restart it." : "";
     this.prepare.disabled = !this.context?.enabled || !local || this.pending || !!this.plan;
     this.prepareLocal.hidden = !local || !this.context?.canEditLocally;
     this.prepareLocal.disabled = this.prepare.disabled;
     this.confirm.disabled = !this.context?.enabled || !local || this.pending || !this.plan;
-    this.confirmation.hidden = !this.plan;
+    this.confirm.hidden = !this.plan;
+    this.cancel.disabled = this.pending;
+    this.cancel.textContent = this.plan ? "Cancel" : "Close";
+    this.notice.hidden = !this.plan;
     if (this.plan) {
       const binding = this.plan.nextBinding.includes(":") ? `[${this.plan.nextBinding}]` : this.plan.nextBinding;
       this.notice.textContent = `Active casts will end. Next WS listener ${binding}:${this.plan.nextPort}.` +
@@ -110,9 +125,8 @@ export class ReceiverRestartControls {
     }
     this.command.textContent = this.commandLine;
     this.command.hidden = !this.commandLine;
-    this.status.textContent = this.message || (endpoint && !local ? "Restart requires a local Windows receiver." :
-      !this.context?.enabled ? "Connect to the local receiver to restart it." : "");
-    this.status.hidden = !this.status.textContent;
+    this.status.textContent = this.message;
+    this.status.hidden = !this.message;
   }
 
   private async run(restart: boolean, localOnly = false): Promise<void> {
@@ -124,9 +138,10 @@ export class ReceiverRestartControls {
     this.plan = undefined;
     this.pending = true;
     this.message = restart ? "Restarting receiver…" : "Finding the local receiver…";
-    this.changed();
     const sameEndpoint = () => this.context?.endpoint === context.endpoint;
     try {
+      if (!this.dialog.open) this.dialog.showModal();
+      this.changed();
       if (restart) {
         const result = await invoke<RestartResult>("restart_receiver", { ...target, expected });
         if (sameEndpoint()) {
@@ -144,6 +159,8 @@ export class ReceiverRestartControls {
           this.plan = plan;
           this.commandLine = plan.commandLine;
           this.message = "";
+        } else if (sameEndpoint()) {
+          this.message = "Receiver settings changed. Review a new restart plan.";
         }
       }
     } catch (error) {
@@ -151,6 +168,7 @@ export class ReceiverRestartControls {
     } finally {
       this.pending = false;
       this.changed();
+      if (this.dialog.open) this.cancel.focus();
     }
   }
 }

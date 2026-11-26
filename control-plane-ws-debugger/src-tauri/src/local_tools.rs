@@ -11,14 +11,14 @@ pub(crate) fn lock_operation() -> Result<MutexGuard<'static, ()>, String> {
 }
 
 #[cfg(windows)]
-struct OperationDirectory {
-    path: std::path::PathBuf,
+pub(crate) struct OperationDirectory {
+    pub(crate) path: std::path::PathBuf,
     resolved_root: std::path::PathBuf,
 }
 
 #[cfg(windows)]
 impl OperationDirectory {
-    fn create() -> Result<Self, String> {
+    pub(crate) fn create() -> Result<Self, String> {
         let mut seed = [0_u8; 16];
         getrandom::fill(&mut seed).map_err(|error| error.to_string())?;
         let root = std::env::temp_dir();
@@ -61,6 +61,10 @@ fn execute(request: Value, progress: Channel<Value>) -> Result<Value, String> {
         (
             "Invoke-NearHubCastDebuggerTool.ps1",
             include_bytes!("../../../scripts/Invoke-NearHubCastDebuggerTool.ps1"),
+        ),
+        (
+            "Read-NearCastLaunchConfiguration.ps1",
+            include_bytes!("../../../scripts/Read-NearCastLaunchConfiguration.ps1"),
         ),
         (
             "Download-NearCastScriptTools.ps1",

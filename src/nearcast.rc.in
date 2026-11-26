@@ -18,7 +18,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "CompanyName", "MostormLabs\0"
+            VALUE "CompanyName", "Auditoryworks, Inc.\0"
             VALUE "FileDescription", "NearHub Cast Reciever\0"
             VALUE "FileVersion", "@NEARCAST_RC_FILE_VERSION_STRING@\0"
             VALUE "InternalName", "nearcast.exe\0"

@@ -92,6 +92,11 @@
 .local-receiver-actions button { min-width: 0; }
 .tools-launch { border-top: 1px solid var(--module-inner-border); padding-top: 12px; }
 .tools-launch > div, .tools-launch details, .tools-launch summary + p { margin-top: 10px; }
+.tools-saved-startup { margin-top: 12px; }
+.tools-saved-startup h3 { margin: 0 0 8px; font-size: 13px; }
+.tools-saved-startup .tools-receiver-facts { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+.tools-saved-startup .tools-receiver-facts > div { padding-top: 0; border-top: 0; }
+.tools-settings-path { margin-top: 6px; overflow-wrap: anywhere; }
 .tools-saved-endpoint { display: grid; gap: 8px; }
 
 .release-query {

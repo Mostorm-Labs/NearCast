@@ -4,7 +4,7 @@ param(
     [string]$OutputRoot = "dist",
     [string]$Version = "",
     [string]$ProductName = "NearHub Cast",
-    [string]$Manufacturer = "MostormLabs",
+    [string]$Manufacturer = "Auditoryworks, Inc.",
     [string]$UpgradeCode = "C3BE0F2B-5C45-41D3-B8F0-6A5F9E2D8F6A",
     [string]$IconPath = ""
 )

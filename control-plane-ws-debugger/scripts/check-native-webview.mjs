@@ -20,6 +20,8 @@ try{
  assert.equal(await page.title(),'NearHub Cast Debugger');
  assert.equal(await page.getByRole('tablist',{name:'Workspaces'}).getByRole('tab').count(),4);
  assert.equal(await page.locator('#statusText').innerText(),'Disconnected','owned debugger never auto-connects to a real receiver');
+ const version=process.argv[4];
+ await page.getByText(`Debugger ${version}`,{exact:true}).waitFor({state:'visible',timeout:10000});
  await page.locator('[data-workspace="tools"]').evaluate(e=>e.click());
  await page.waitForFunction(()=>document.querySelector('#toolsWorkspace [data-tools-status]')?.textContent==='Local receiver status refreshed.',{},{timeout:20000});
  assert.equal(await page.locator('[data-tool-action="queryVersions"]').isEnabled(),true,'actual Windows tool backend is available without a WS connection');
@@ -35,7 +37,7 @@ try{
  await page.locator('[data-editor="request"]').evaluate(e=>e.click());
  assert.equal(await page.locator('#rawInput').inputValue(),'{"op":99,"d":{"owned":true}}');
  assert.deepEqual(errors,[]);
- const result={result:'passed',actualNativeWebView:true,compiledWorkspaceLoaded:true,localToolsIpc:true,diagnosticsWorkspace:true,independentRawDraft:true,autoConnected:false,desktopCapture:false};
+ const result={result:'passed',actualNativeWebView:true,compiledWorkspaceLoaded:true,version,localToolsIpc:true,diagnosticsWorkspace:true,independentRawDraft:true,autoConnected:false,desktopCapture:false};
  writeFileSync(path.join(process.argv[3],'native-webview.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
  // End only this CDP client. Native Close is independently tested by its owner.
  process.exit(0);

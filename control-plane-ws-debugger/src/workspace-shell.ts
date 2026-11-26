@@ -15,7 +15,14 @@ export function workspaceMarkup(options: {
         <button id="toolsTab" data-workspace="tools" role="tab" aria-controls="toolsWorkspace" aria-selected="false" tabindex="-1">${icon('list')}<span>Tools</span></button>
         <button id="diagnosticsTab" data-workspace="diagnostics" role="tab" aria-controls="diagnosticsWorkspace" aria-selected="false" tabindex="-1">${icon('activity')}<span>Diagnostics</span></button>
       </nav>
-      <div class="connection-summary" role="status"><span class="status-dot" id="statusDot"></span><div><strong id="statusText">Disconnected</strong><span id="statusDetail">AXTP WebSocket JSON</span></div></div>
+      <div class="connection-summary" role="status">
+        <span class="status-dot" id="statusDot"></span>
+        <div>
+          <strong id="statusText">Disconnected</strong>
+          <span id="statusDetail">AXTP WebSocket JSON</span>
+          <span id="debuggerVersion" hidden></span>
+        </div>
+      </div>
     </header>
     <section class="connect-strip" aria-label="Connection controls">
       <label class="endpoint-field" for="endpointInput">Endpoint</label><input id="endpointInput" list="recentEndpoints" spellcheck="false" value="${endpoint}" placeholder="ws://receiver-ip:7020/" /><datalist id="recentEndpoints"></datalist>

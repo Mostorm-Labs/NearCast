@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <future>
@@ -8,6 +9,7 @@
 #include <thread>
 #include <vector>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 // Windows cancels an injected contact if its owner stops updating it. Keep the
@@ -24,6 +26,21 @@ private:
     bool requested_=false,stop_=false;
     std::exception_ptr failure_;
     std::thread thread_;
+
+    void InjectFrame(std::vector<POINTER_TOUCH_INFO>& frame) {
+        for (unsigned attempt=1;;++attempt) {
+            LARGE_INTEGER now{};
+            if (!QueryPerformanceCounter(&now)) throw std::runtime_error("native fixture performance clock failed");
+            for (auto& point:frame) point.pointerInfo.PerformanceCount=now.QuadPart;
+            if (inject_(UINT32(frame.size()),frame.data())) return;
+            const DWORD error=GetLastError();
+            if (error!=ERROR_NOT_READY || attempt==3)
+                throw std::runtime_error("native fixture touch injection failed: "+std::to_string(error));
+            // Windows can reject timestamps in the previous frame's 0.1 ms window.
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
     void Run(){
         std::map<UINT32,POINTER_TOUCH_INFO> held;
         for(;;){
@@ -31,9 +48,11 @@ private:
             wake_.wait_for(lock,std::chrono::milliseconds(20),[&]{return stop_||requested_;});
             if(stop_){
                 std::vector<POINTER_TOUCH_INFO> release;
-                LARGE_INTEGER now{};QueryPerformanceCounter(&now);
-                for(const auto& entry:held){auto point=entry.second;point.pointerInfo.pointerFlags=POINTER_FLAG_UP|POINTER_FLAG_CANCELED;point.pointerInfo.PerformanceCount=now.QuadPart;release.push_back(point);}
-                if(!release.empty())inject_(UINT32(release.size()),release.data());
+                for(const auto& entry:held){auto point=entry.second;point.pointerInfo.pointerFlags=POINTER_FLAG_UP|POINTER_FLAG_CANCELED;release.push_back(point);}
+                if(!release.empty()) {
+                    try { InjectFrame(release); }
+                    catch (...) { /* The desktop may already be unavailable during teardown. */ }
+                }
                 return;
             }
             const bool command=requested_;
@@ -43,10 +62,7 @@ private:
             try{
                 if(failure_)std::rethrow_exception(failure_);
                 if(!frame.empty()){
-                    LARGE_INTEGER now{};
-                    if(!QueryPerformanceCounter(&now))throw std::runtime_error("native fixture performance clock failed");
-                    for(auto& point:frame)point.pointerInfo.PerformanceCount=now.QuadPart;
-                    if(!inject_(UINT32(frame.size()),frame.data()))throw std::runtime_error("native fixture touch injection failed: "+std::to_string(GetLastError()));
+                    InjectFrame(frame);
                     for(const auto& point:frame){const auto& info=point.pointerInfo;if(info.pointerFlags&POINTER_FLAG_UP)held.erase(info.pointerId);else held[info.pointerId]=point;}
                 }
                 if(command)completion_.set_value();

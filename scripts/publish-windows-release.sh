@@ -133,4 +133,13 @@ done
 if [[ "$draft" == 'true' ]]; then
   gh release edit "$RELEASE_TAG" --draft=false --latest="$MAKE_LATEST"
 fi
-gh release view "$RELEASE_TAG" --json url --jq .url
+release=$(gh release view "$RELEASE_TAG" --json url,isDraft,isPrerelease,publishedAt \
+  --jq '[.url, .isDraft, .isPrerelease, .publishedAt] | @tsv')
+IFS=$'\t' read -r release_url is_draft is_prerelease published_at <<< "$release"
+printf '%s\n' "$release_url"
+
+# A resumed publication may find a release that has already become public.
+if [[ "$draft" == 'true' && "$SOURCE_BRANCH" == main && "$PRERELEASE" == 'false' &&
+      "$is_draft" == 'false' && "$is_prerelease" == 'false' && -n "$published_at" && -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'formal-release-url=%s\n' "$release_url" >> "$GITHUB_OUTPUT"
+fi

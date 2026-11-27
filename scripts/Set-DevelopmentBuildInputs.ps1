@@ -1,15 +1,23 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$SourceRoot)
+param(
+    [Parameter(Mandatory)][string]$SourceRoot,
+    [switch]$ArtifactOnly
+)
 $ErrorActionPreference = 'Stop'
 $SourceRoot = (Resolve-Path -LiteralPath $SourceRoot).Path
 $runtime = Join-Path $SourceRoot 'third_party/axent/third_party/axtp-cpp-runtime'
+$manifest = Get-Content (Join-Path $runtime 'generated/axtp_generated_manifest.json') -Raw | ConvertFrom-Json
+if ($ArtifactOnly -and $manifest.axtpSpec.sourceMode -ceq 'release' -and $manifest.axtpSpec.published -eq $true) {
+    & (Join-Path $SourceRoot 'scripts/Set-UnifiedBuildInputs.ps1')
+    return
+}
+
 $spec = Join-Path $SourceRoot 'third_party/axent/third_party/axtp'
 $env:AXTP_SPEC_SOURCE_MODE = 'local-development'
 $env:AXTP_SPEC_PATH = $spec
 $identityText = & node (Join-Path $runtime 'devtools/scripts/axtp-spec-input.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'Development protocol snapshot verification failed' }
 $identity = $identityText | ConvertFrom-Json
-$manifest = Get-Content (Join-Path $runtime 'generated/axtp_generated_manifest.json') -Raw | ConvertFrom-Json
 foreach ($field in @('repository','commit','tag','version','sourceMode','snapshotSha256','published')) {
     if ($null -eq $identity.$field -or $identity.$field -cne $manifest.axtpSpec.$field) { throw "Generated protocol identity mismatch: $field" }
 }

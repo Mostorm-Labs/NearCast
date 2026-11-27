@@ -3,6 +3,7 @@ param(
     [string]$Url = $env:NEARCAST_AIRPLAY_DEPS_URL,
     [string]$Sha256 = $env:NEARCAST_AIRPLAY_DEPS_SHA256,
     [string]$ArchivePath = "",
+    [string]$ArchiveCacheRoot = "",
     [string]$DestinationRoot = "",
     [switch]$Force,
     [switch]$RequireSha256,
@@ -215,6 +216,71 @@ function Resolve-GitHubReleaseAssetApiUrl {
     return $matches[0].url
 }
 
+function Invoke-AirPlayArchiveDownload {
+    param([string]$Url, [string]$GitHubToken, [string]$OutputPath)
+
+    if ([string]::IsNullOrWhiteSpace($Url)) {
+        throw "AirPlay dependency archive was not provided. Set NEARCAST_AIRPLAY_DEPS_URL or pass -Url/-ArchivePath."
+    }
+    Write-Host "Downloading AirPlay dependencies from $Url"
+    $downloadUrl = $Url
+    $headers = @{}
+    if (-not [string]::IsNullOrWhiteSpace($GitHubToken)) {
+        $headers["Authorization"] = "Bearer $GitHubToken"
+        $headers["Accept"] = "application/octet-stream"
+        $headers["User-Agent"] = "NearCast-AirPlay-Dependency-Restore"
+        $githubAssetApiUrl = Resolve-GitHubReleaseAssetApiUrl -DownloadUrl $Url -Token $GitHubToken
+        if (-not [string]::IsNullOrWhiteSpace($githubAssetApiUrl)) {
+            $downloadUrl = $githubAssetApiUrl
+            Write-Host "Downloading GitHub release asset through API."
+        }
+    }
+    Invoke-WebRequest -Uri $downloadUrl -OutFile $OutputPath -Headers $headers
+}
+
+function Assert-AirPlayArchiveSha256 {
+    param([string]$Archive, [string]$Sha256)
+
+    if (-not (Test-Path -LiteralPath $Archive -PathType Leaf)) {
+        throw "Dependency archive was not found: $Archive"
+    }
+    $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash.ToLowerInvariant()
+    if ($actualHash -ne $Sha256) {
+        throw "Dependency archive SHA256 mismatch. Expected=$Sha256 Actual=$actualHash Path=$Archive"
+    }
+    Write-Host "Dependency archive SHA256 verified: $actualHash"
+}
+
+function Get-CachedAirPlayArchive {
+    param([string]$CacheRoot, [string]$Sha256, [scriptblock]$DownloadArchive)
+
+    if ($Sha256 -notmatch '^[a-f0-9]{64}$') { throw 'The AirPlay archive cache requires a SHA256 digest.' }
+    $Sha256 = $Sha256.ToLowerInvariant()
+    $cacheDirectory = New-Item -ItemType Directory -Path $CacheRoot -Force
+    $archive = Join-Path $cacheDirectory.FullName "$Sha256.zip"
+    if (Test-Path -LiteralPath $archive -PathType Leaf) {
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -eq $Sha256) {
+            Write-Host "AirPlay archive cache hit, SHA256 verified: $Sha256"
+            return $archive
+        }
+        Write-Warning "AirPlay archive cache checksum mismatch, downloading the locked package: $Sha256"
+    } else {
+        Write-Host "AirPlay archive cache miss: $Sha256"
+    }
+
+    $pending = "$archive.$([guid]::NewGuid().ToString('N')).part"
+    try {
+        & $DownloadArchive $pending
+        Assert-AirPlayArchiveSha256 -Archive $pending -Sha256 $Sha256
+        [IO.File]::Move($pending, $archive, $true)
+        return $archive
+    } finally {
+        if (Test-Path -LiteralPath $pending -PathType Leaf) {
+            Remove-Item -LiteralPath $pending -Force
+        }
+    }
+}
+
 $repoRoot = Resolve-FullPath (Join-Path $PSScriptRoot "..")
 if ([string]::IsNullOrWhiteSpace($DestinationRoot)) {
     $DestinationRoot = Join-Path $repoRoot "third_party\prebuilt\airplay"
@@ -222,7 +288,8 @@ if ([string]::IsNullOrWhiteSpace($DestinationRoot)) {
 $DestinationRoot = Resolve-FullPath $DestinationRoot
 Assert-ChildPath -Parent $repoRoot -Child $DestinationRoot
 
-if (-not $Force -and (Test-AirPlayDepsReady -Root $DestinationRoot)) {
+if ($ArchiveCacheRoot -and $ArchivePath) { throw 'Specify either ArchivePath or ArchiveCacheRoot.' }
+if (-not $ArchiveCacheRoot -and -not $Force -and (Test-AirPlayDepsReady -Root $DestinationRoot)) {
     Assert-UnifiedAudioDependency -GStreamerRoot (Join-Path $DestinationRoot "gstreamer/1.0/msvc_x86_64")
     Assert-UnifiedDependencyFactories -GStreamerRoot (Join-Path $DestinationRoot "gstreamer/1.0/msvc_x86_64")
     Write-Host "AirPlay dependency root is already populated: $DestinationRoot"
@@ -237,44 +304,26 @@ $workRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("nearcast-airplay-deps-
 New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
 
 try {
-    $archive = $ArchivePath
-    if ([string]::IsNullOrWhiteSpace($archive)) {
-        if ([string]::IsNullOrWhiteSpace($Url)) {
-            throw "AirPlay dependency archive was not provided. Set NEARCAST_AIRPLAY_DEPS_URL or pass -Url/-ArchivePath."
+    if ($ArchiveCacheRoot) {
+        $archive = Get-CachedAirPlayArchive -CacheRoot $ArchiveCacheRoot -Sha256 $Sha256 -DownloadArchive {
+            param($outputPath)
+            $source = [uri]$Url
+            $token = if ($source.Scheme -eq 'https' -and $source.Host -eq 'github.com') { $GitHubToken } else { '' }
+            Invoke-AirPlayArchiveDownload -Url $Url -GitHubToken $token -OutputPath $outputPath
         }
-
-        $archive = Join-Path $workRoot "nearcast-airplay-deps-windows-x64.zip"
-        Write-Host "Downloading AirPlay dependencies from $Url"
-        $downloadUrl = $Url
-        $headers = @{}
-        if (-not [string]::IsNullOrWhiteSpace($GitHubToken)) {
-            $headers["Authorization"] = "Bearer $GitHubToken"
-            $headers["Accept"] = "application/octet-stream"
-            $headers["User-Agent"] = "NearCast-AirPlay-Dependency-Restore"
-            $githubAssetApiUrl = Resolve-GitHubReleaseAssetApiUrl -DownloadUrl $Url -Token $GitHubToken
-            if (-not [string]::IsNullOrWhiteSpace($githubAssetApiUrl)) {
-                $downloadUrl = $githubAssetApiUrl
-                Write-Host "Downloading GitHub release asset through API."
-            }
-        }
-        Invoke-WebRequest -Uri $downloadUrl -OutFile $archive -Headers $headers
     } else {
-        $archive = Resolve-FullPath $archive
-    }
-
-    if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
-        throw "Dependency archive was not found: $archive"
-    }
-
-    if (-not [string]::IsNullOrWhiteSpace($Sha256)) {
-        $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
-        $expectedHash = $Sha256.Trim().ToLowerInvariant()
-        if ($actualHash -ne $expectedHash) {
-            throw "Dependency archive SHA256 mismatch. Expected=$expectedHash Actual=$actualHash Path=$archive"
+        if ($ArchivePath) {
+            $archive = Resolve-FullPath $ArchivePath
+        } else {
+            $archive = Join-Path $workRoot "nearcast-airplay-deps-windows-x64.zip"
+            Invoke-AirPlayArchiveDownload -Url $Url -GitHubToken $GitHubToken -OutputPath $archive
         }
-        Write-Host "Dependency archive SHA256 verified: $actualHash"
-    } else {
-        Write-Warning "Dependency archive SHA256 was not supplied. This is acceptable for local experiments only."
+        if (-not [string]::IsNullOrWhiteSpace($Sha256)) {
+            Assert-AirPlayArchiveSha256 -Archive $archive -Sha256 $Sha256.Trim()
+        } else {
+            if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw "Dependency archive was not found: $archive" }
+            Write-Warning "Dependency archive SHA256 was not supplied. This is acceptable for local experiments only."
+        }
     }
 
     $extractRoot = Join-Path $workRoot "extract"

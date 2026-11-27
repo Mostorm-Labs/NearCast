@@ -73,6 +73,13 @@ foreach ($dir in @('CMake/bin', 'Ninja')) {
 }
 $cargoRoot = Join-Path $toolRoot 'cargo'
 $rustupRoot = Join-Path $toolRoot 'rustup'
-@("CARGO_HOME=$cargoRoot", "RUSTUP_HOME=$rustupRoot", 'CARGO_INCREMENTAL=0', 'CMAKE_BUILD_PARALLEL_LEVEL=4') |
+$npmCache = Join-Path $env:LOCALAPPDATA 'npm-cache'
+$pnpmStore = Join-Path $toolRoot 'pnpm-store'
+@(
+    "CARGO_HOME=$cargoRoot", "RUSTUP_HOME=$rustupRoot", 'CARGO_INCREMENTAL=0', 'CMAKE_BUILD_PARALLEL_LEVEL=4',
+    "NPM_CONFIG_CACHE=$npmCache", "NEARCAST_PNPM_STORE_DIR=$pnpmStore"
+) |
     Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 (Join-Path $cargoRoot 'bin') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+Write-Host "Runner npm package cache: $npmCache"
+Write-Host "Runner pnpm store: $pnpmStore"

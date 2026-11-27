@@ -5,6 +5,7 @@
 #include <gst/gst.h>
 #include <gst/webrtc/webrtc.h>
 #include <gst/sdp/sdp.h>
+#include <algorithm>
 #include <chrono>
 #include <deque>
 #include <iostream>
@@ -230,10 +231,170 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     auto stale=wire->message;host.Stop();stale(R"({"type":"joined","roomId":"r","userId":"late"})");host.Poll();
     check(host.PrivatePairCode().empty()&&host.Snapshot().nativePeers==0&&host.WaitingForSharePeers().empty(),"shutdown rejects late callback and clears private code and waiting peers");runtime->Stop();
 }
+
+enum class ManualKickConnection { Online, SocketOffline, DataChannelClosed };
+
+static void manualKickBrowser(ManualKickConnection connection)
+{
+    using namespace nearcast::media::gstreamer::presentation;
+    using namespace nearcast::presentation;
+    auto runtime = std::make_shared<HidConcurrentPresentationRuntime>();
+    HidUnifiedPresentationOptions output;
+    output.outputMode = PresentationOutputMode::SyntheticTest;
+    check(runtime->Start(output), "manual-kick presentation runtime starts");
+
+    auto wire = std::make_shared<Wire>();
+    bool inputHandshakeFailed = false;
+    bool receiverSawChannelClose = false;
+    WebCastUnifiedHost host(runtime, [wire] { return std::make_unique<FakeTransport>(wire); });
+    WebCastHostOptions options;
+    options.localFallback = options.localDiscovery = false;
+    options.stunServer.clear();
+    options.diagnostic = [&](const std::string& reason) {
+        if (reason == "input_session_fault") inputHandshakeFailed = true;
+        if (reason == "control_closed") receiverSawChannelClose = true;
+    };
+    check(host.Start(options), "manual-kick WebCast receiver starts");
+    wire->opened();
+    host.Poll();
+    wire->message(R"({"type":"reconnection_token","token":"fixture-token"})");
+    wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");
+    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");
+    host.Poll();
+
+    Sender sender;
+    const Json kickedMessage = {{"action", "leave"}, {"data", {{"reason", "kicked_by_host"}}}};
+    bool receivedLeave = false;
+    bool receivedDataChannelAnswer = false;
+    bool receivedInputFrames = false;
+    std::vector<std::string> serverKicks;
+    const auto forwardSignal = [&](const std::string& kind, const Json& payload) {
+        wire->message(Json{{"type", kind}, {"roomId", "r"}, {"userId", "s"},
+            {"hostUserId", "h"}, {"targetId", "h"},
+            {kind == "offer" ? "offer" : "candidate", payload}}.dump());
+    };
+    const auto pump = [&] {
+        std::deque<Json> candidates;
+        std::deque<std::string> data;
+        {
+            std::lock_guard<std::mutex> lock(sender.mutex);
+            candidates.swap(sender.candidates);
+            data.swap(sender.data);
+            // A browser that only uses text signaling never answers typed input.
+            receivedInputFrames = receivedInputFrames || !sender.binary.empty();
+            sender.binary.clear();
+        }
+        for (const auto& candidate : candidates) forwardSignal("ice-candidate", candidate);
+        for (const auto& text : data) {
+            const auto message = Json::parse(text);
+            if (message == kickedMessage) receivedLeave = true;
+            if (message["action"] == "webrtc-signal") {
+                const auto& signal = message.at("data");
+                sender.Apply(signal.at("type"), signal.at("payload"));
+                if (signal.at("type") == "answer") receivedDataChannelAnswer = true;
+            }
+        }
+        host.Poll();
+        while (!wire->sent.empty()) {
+            const auto message = std::move(wire->sent.front());
+            wire->sent.pop_front();
+            if (message["type"] == "answer") sender.Apply("answer", message.at("answer"));
+            if (message["type"] == "ice-candidate") sender.Apply("ice-candidate", message.at("candidate"));
+            if (message["type"] == "kick_member") serverKicks.push_back(message.at("targetId"));
+        }
+        runtime->PollPresentation();
+    };
+    const auto waitFor = [&](auto predicate, auto timeout) {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        do {
+            pump();
+            if (predicate()) return true;
+            std::this_thread::sleep_for(5ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    forwardSignal("offer", sender.Offer());
+    check(waitFor([&] { return sender.Open() && !host.WaitingForSharePeers().empty(); }, 12s),
+        "text-only browser control channel opens");
+    const auto channelOpenedAt = std::chrono::steady_clock::now();
+    sender.AddMedia();
+    sender.Send({{"action", "webrtc-signal"}, {"data", {{"type", "offer"}, {"payload", sender.Offer()}}}});
+    check(waitFor([&] { return receivedDataChannelAnswer && runtime->Snapshot().presentedSessions.size() == 1; }, 12s),
+        "browser presentation is admitted via DataChannel renegotiation");
+
+    if (connection == ManualKickConnection::Online) {
+        // Keep the peer active beyond the optional input handshake deadline.
+        check(waitFor([&] { return std::chrono::steady_clock::now() >= channelOpenedAt + 5500ms; }, 6s),
+            "browser presentation remains live through the handshake deadline");
+    } else if (connection == ManualKickConnection::SocketOffline) {
+        wire->closed(123);
+        host.Poll();
+        check(!host.Snapshot().cloudReady && sender.Open(), "resumable WS loss keeps the media control channel");
+    } else {
+        gst_webrtc_data_channel_close(sender.channel);
+        check(waitFor([&] { return receiverSawChannelClose && !sender.Open(); }, 3s),
+            "receiver observes a closed DataChannel before manual kick");
+    }
+
+    const bool channelWasOpen = sender.Open();
+    const auto before = runtime->Snapshot();
+    check(before.presentedSessions.size() == 1, "browser still occupies the same presentation before manual kick");
+    const auto slot = std::find_if(before.slots.begin(), before.slots.end(), [&](const auto& value) {
+        return value.occupant == before.presentedSessions.front();
+    });
+    check(slot != before.slots.end(), "manual kick has an exact visible slot");
+    const PresentationControlTarget target{before.presentedSessions.front(), slot->slotId,
+        slot->bindingGeneration, before.lifecycleGeneration};
+    check(runtime->ApplyPresentationControl(target, PresentationControlAction::StopCasting),
+        "manual stop command retires the bound presentation");
+    host.Poll();
+    const auto requests = runtime->TakeRetentionRequests();
+    check(requests.size() == 1 && requests.front().session == target.session &&
+        requests.front().action == RetentionAction::Disconnect, "manual stop queues the exact disconnect");
+    check(host.ApplyRetention(requests.front()) && host.Snapshot().nativePeers == 0,
+        "receiver fences the exact browser immediately");
+
+    if (connection != ManualKickConnection::DataChannelClosed) {
+        const bool delivered = waitFor([&] { return receivedLeave; }, 3s);
+        if (!delivered) {
+            std::cerr << "manual kick with DataChannel open=" << channelWasOpen
+                      << " receiver observed close=" << receiverSawChannelClose
+                      << " input handshake failed=" << inputHandshakeFailed
+                      << " binary input received=" << receivedInputFrames
+                      << " WS kicks=" << serverKicks.size() << '\n';
+        }
+        check(delivered, "browser receives the exact kicked_by_host leave from manual stop");
+        check(channelWasOpen && !inputHandshakeFailed && !receivedInputFrames,
+            "text-only browser keeps casting control without starting typed input");
+    } else {
+        pump();
+        check(!receivedLeave, "closed DataChannel does not report delivery");
+    }
+    if (connection == ManualKickConnection::SocketOffline) {
+        check(serverKicks.empty(), "local stop and leave do not wait for WS recovery");
+        check(waitFor([&] { return wire->starts == 2; }, 5s), "receiver reconnects after local kick");
+        wire->opened();
+        host.Poll();
+        wire->message(R"({"type":"restored","roomId":"r","userId":"h","hostUserId":"h"})");
+    }
+    check(waitFor([&] { return !serverKicks.empty(); }, 3s) &&
+        serverKicks == std::vector<std::string>{"s"}, "WS synchronizes the exact kicked member once");
+    check(runtime->Snapshot().sessionCount == 0, "late media cannot recreate a retired browser presentation");
+    host.Stop();
+    runtime->Stop();
+}
+
 int main(int argc,char** argv){try{
     const std::string root=NEARCAST_UNIFIED_GST_ROOT;nearcast::media::gstreamer::RuntimeConfig config;
     config.runtimeBinDirectory=root+"/bin";config.pluginPath=root+"/lib/gstreamer-1.0";config.pluginSystemPath=config.pluginPath;config.pluginScanner=root+"/libexec/gstreamer-1.0/gst-plugin-scanner.exe";
     check(nearcast::media::gstreamer::ConfigureGStreamerRuntime(config),"configure Gst for native WebRTC tests");
+    if (argc == 2 && std::string(argv[1]) == "--manual-kick-only") {
+        manualKickBrowser(ManualKickConnection::Online);
+        manualKickBrowser(ManualKickConnection::SocketOffline);
+        manualKickBrowser(ManualKickConnection::DataChannelClosed);
+        std::cout << "WebCast manual kick passed with both channels, WS offline, and DataChannel closed\n";
+        return 0;
+    }
     if(argc==2&&std::string(argv[1])=="--hardware-stop-stress"){
         for(int pass=0;pass<10;++pass){
             const int width=pass%2?3840:1920,height=pass%2?2160:1080;

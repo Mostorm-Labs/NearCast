@@ -307,9 +307,11 @@ jobs:
           & $checkout -Shallow:($env:NEARCAST_NEW_WINDOWS_HOST -eq 'true')
 
       - name: Verify protocol build inputs
+        env:
+          ARTIFACT_ONLY: ${{ !inputs.publish }}
         run: |
           if ($env:DEVELOPMENT_RELEASE -eq 'true') {
-            & ./.release-tooling/scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD
+            & ./.release-tooling/scripts/Set-DevelopmentBuildInputs.ps1 -SourceRoot $PWD -ArtifactOnly:($env:ARTIFACT_ONLY -eq 'true')
           } else {
             .\scripts\Set-UnifiedBuildInputs.ps1
           }
@@ -636,7 +638,7 @@ jobs:
           $packageOptions = @{}
           if ($env:DEVELOPMENT_RELEASE -eq 'true') {
             $packager = './.release-tooling/scripts/Package-NearCast-Windows.ps1'
-            $packageOptions = @{ SourceRoot = "$PWD"; DevelopmentSnapshot = $true }
+            $packageOptions = @{ SourceRoot = "$PWD"; DevelopmentSnapshot = ($env:AXTP_SPEC_SOURCE_MODE -ne 'release') }
           }
           & $packager @packageOptions `
             -BuildRoot build `
@@ -739,8 +741,19 @@ jobs:
         env:
           NOTES_PATH: ${{ steps.release_identity.outputs.notes-path }}
           TEST_FIXTURE_COMMIT: ${{ inputs.receiver_test_fixture_commit }}
+          ARTIFACT_ONLY: ${{ !inputs.publish }}
+          VERIFIED_SOURCE_COMMIT: ${{ steps.release_identity.outputs.source-commit }}
         run: |
-          Copy-Item -LiteralPath $env:NOTES_PATH -Destination dist/release-notes.md
+          if ($env:ARTIFACT_ONLY -eq 'true') {
+            @(
+              "NearCast $env:NEARCAST_RELEASE_VERSION Windows verification build"
+              ""
+              "Built from $env:VERIFIED_SOURCE_COMMIT with the $env:AXTP_SPEC_SOURCE_MODE AXTP input."
+              "Signed packages are retained as GitHub Actions artifacts."
+            ) | Set-Content -LiteralPath dist/release-notes.md
+          } else {
+            Copy-Item -LiteralPath $env:NOTES_PATH -Destination dist/release-notes.md
+          }
           if ($env:TEST_FIXTURE_COMMIT) {
             Add-Content -LiteralPath dist/release-notes.md -Value "`nWindows CTest receiver fixture commit $env:TEST_FIXTURE_COMMIT. Rebuilding the fixtures preserved the product EXE SHA-256."
           }

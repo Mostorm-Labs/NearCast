@@ -143,6 +143,16 @@ try {
     $identity.axtpSpec.commit = 'b' * 40
     $identity | ConvertTo-Json -Depth 6 | Set-Content $manifestPath -Encoding utf8
     Expect-Failure { & (Join-Path $scripts 'Set-DevelopmentBuildInputs.ps1') -SourceRoot $source } 'Mismatched generated identity must fail'
+
+    $identity.axtpSpec.sourceMode = 'release'
+    $identity.axtpSpec.published = $true
+    $identity | ConvertTo-Json -Depth 6 | Set-Content $manifestPath -Encoding utf8
+    New-Item -ItemType Directory -Force (Join-Path $source 'scripts') | Out-Null
+    '$env:AXTP_SPEC_SOURCE_MODE = "release"' | Set-Content (Join-Path $source 'scripts/Set-UnifiedBuildInputs.ps1')
+    & (Join-Path $scripts 'Set-DevelopmentBuildInputs.ps1') -SourceRoot $source -ArtifactOnly
+    Assert ($env:AXTP_SPEC_SOURCE_MODE -eq 'release') 'Artifact-only build should verify the published protocol binding'
+    Expect-Failure { & (Join-Path $scripts 'Set-DevelopmentBuildInputs.ps1') -SourceRoot $source } 'The published fixture must not satisfy the development publication guard'
+
     $packager = Get-Content (Join-Path $scripts 'Package-NearCast-Windows.ps1') -Raw
     Assert ($packager.Contains("elseif (`$protocolManifest.axtpSpec.sourceMode -ne 'release' -or !`$protocolManifest.axtpSpec.published) { throw 'Package requires a released AXTP spec binding' }")) 'Default formal packaging guard missing'
     Write-Host 'Development release source, immutable tag, rerun, snapshot tamper and generated identity checks passed.'

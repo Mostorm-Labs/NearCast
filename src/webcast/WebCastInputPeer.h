@@ -11,6 +11,7 @@ public:
     using Fault=std::function<void()>;
     WebCastInputPeer(PeerKey,std::string runtime,SendBinary,SendText,Control,Fault);
     bool Start(std::uint64_t nowMs,std::uint32_t randomSeed);
+    bool Started() const { return started_; }
     bool Present(const nearcast::presentation::PresentationControlTarget&);
     bool Source(const Json& descriptor);
     bool SourceInfo(const Json&);

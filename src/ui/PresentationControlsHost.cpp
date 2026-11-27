@@ -108,6 +108,7 @@ struct PresentationControlsHost::Impl {
     std::vector<std::pair<std::string,bool>> acknowledgements;
     std::string lastFrame;
     std::atomic<bool> fullscreen{false};
+    bool fullscreenDragRestoredWindow=false;
     bool restoredMaximized=false,chromeHeld=false,authPending=false;
     std::atomic<bool> chromeShown{false};
     std::uint64_t chromeUntil=0,authDisplayUntil=0,inputResumedAt=0;
@@ -376,8 +377,10 @@ struct PresentationControlsHost::Impl {
         HRGN region=CreateRectRgn(0,0,0,0);const double d=std::max(1U,dpi)/96.0;
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
         const bool showLayout=ShowLayoutSelector(topBar,latest);
+        const bool isFullscreen=fullscreen.load(),maximized=IsZoomed(window)!=FALSE;
+        const bool showMaximize=topBar.showMaximize||(fullscreenDragRestoredWindow&&!isFullscreen&&!maximized);
         const unsigned leftButtons=unsigned(showLayout)+unsigned(topBar.showDebug);
-        const unsigned rightButtons=unsigned(topBar.showMinimize)+unsigned(topBar.showMaximize);
+        const unsigned rightButtons=unsigned(topBar.showMinimize)+unsigned(showMaximize);
         if(captionLeftButtons!=leftButtons||captionRightButtons!=rightButtons){
             captionLeftButtons=leftButtons;captionRightButtons=rightButtons;
             ResizeCaptionSurfaces(client.right,dpi);
@@ -419,9 +422,9 @@ struct PresentationControlsHost::Impl {
         if(latest.primary)for(const auto& row:rows)if(row.region.target.session==*latest.primary)message["meeting"]["primaryTarget"]=targetJson(row.region.target);
         if(latest.preferredPrimary)for(const auto& row:latest.regions)if(row.target.session==*latest.preferredPrimary)message["meeting"]["presentationTarget"]=targetJson(row.target);
         const auto sideShortcuts=PresentationSidebarShortcuts(latest,client.right,client.bottom,dpi);
-        message["window"]={{"visible",chromeVisible},{"maximized",IsZoomed(window)!=FALSE},{"fullscreen",fullscreen.load()},
+        message["window"]={{"visible",chromeVisible},{"maximized",maximized},{"fullscreen",isFullscreen},
             {"showBackground",topBar.showBackground},{"showLayout",showLayout},
-            {"showMinimize",topBar.showMinimize},{"showMaximize",topBar.showMaximize},
+            {"showMinimize",topBar.showMinimize},{"showMaximize",showMaximize},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
         message["touchback"]={{"available",touchbackAvailable},{"enabled",touchbackEnabled},{"masterEnabled",latest.touchbackMasterEnabled},
             {"capability",{{"inputTypes",{"touch","mouse"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast","hid"}},{"inputModes",{"native","touch-to-mouse"}}}},
@@ -468,8 +471,8 @@ struct PresentationControlsHost::Impl {
             else{
                 if(showLayout)addChromeRect({8*d,8*d,40*d,40*d});
                 if(topBar.showDebug)addChromeRect({(showLayout?60:8)*d,6*d,44*d,44*d});
-                if(topBar.showMaximize)addChromeRect({client.right-54*d,5*d,48*d,46*d});
-                if(topBar.showMinimize)addChromeRect({client.right-(topBar.showMaximize?106:54)*d,5*d,48*d,46*d});
+                if(showMaximize)addChromeRect({client.right-54*d,5*d,48*d,46*d});
+                if(topBar.showMinimize)addChromeRect({client.right-(showMaximize?106:54)*d,5*d,48*d,46*d});
             }
         }
         for(const auto& row:rows){
@@ -682,7 +685,10 @@ struct PresentationControlsHost::Impl {
             const auto width=std::max(1L,before.right-before.left);
             const double anchor=std::clamp((point.x-before.left)/static_cast<double>(width),0.0,1.0);
             const LONG offset=std::clamp(point.y-before.top,0L,static_cast<LONG>(PairingStripHeightDip*GetDpiForWindow(window)/96));
-            if(fullscreen)Fullscreen(false);
+            if(fullscreen){
+                fullscreenDragRestoredWindow=true;
+                Fullscreen(false);
+            }
             if(IsZoomed(window))ShowWindow(window,SW_RESTORE);
             RECT normal{};GetWindowRect(window,&normal);
             SetWindowPos(window,nullptr,point.x-static_cast<int>((normal.right-normal.left)*anchor),point.y-offset,
@@ -705,6 +711,8 @@ struct PresentationControlsHost::Impl {
                 SWP_FRAMECHANGED|(visible?0:SWP_NOACTIVATE))){
                 fullscreen=false;
                 SetWindowLongPtrW(hwnd,GWL_STYLE,restoredStyle);
+            }else{
+                fullscreenDragRestoredWindow=false;
             }
         }else{
             fullscreen=false;

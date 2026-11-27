@@ -96,9 +96,9 @@ struct WebCastUnifiedHost::Impl {
             ++counters.faults;retryAt=nowMs()+retryDelay;retryDelay=std::min(30000U,retryDelay*2);
         }
     }
-    void openInput(const PeerKey& key){
-        // A new dedicated DC is a new authenticated input session, while RTP
-        // and the media peer remain owned by the existing provider.
+    void prepareInput(const PeerKey& key){
+        // Prepare a new input owner for this channel generation. Start its
+        // handshake after the sender advertises compatible input capability.
         inputPeers.erase(mapKey(key));
         auto input=std::make_unique<WebCastInputPeer>(key,options.runtimeInstanceId,
             [this,key](const auto& bytes){const auto p=peers.find(mapKey(key));return p!=peers.end()&&p->second->SendData(bytes);},
@@ -108,7 +108,8 @@ struct WebCastUnifiedHost::Impl {
             },
             [this,key](const Json& message){if(options.controlMessage)try{options.controlMessage(key,message);}catch(...){fault("input_owner_rejected");}},
             [this,key]{fault("input_session_fault");const auto p=peers.find(mapKey(key));if(p!=peers.end())p->second->CloseControlChannel();});
-        auto* client=input.get();inputPeers.emplace(mapKey(key),std::move(input));client->SourceInfo(signaling.SourceInfo(key));client->Start(nowMs(),newInputSeed());
+        input->SourceInfo(signaling.SourceInfo(key));
+        inputPeers.emplace(mapKey(key),std::move(input));
     }
     void apply(Effects effects){
         std::deque<Effect> pending;for(auto& e:effects)pending.push_back(std::move(e));unsigned count=0;
@@ -121,8 +122,11 @@ struct WebCastUnifiedHost::Impl {
                 if(i==peers.end()||!i->second->SendData(effect.payload.dump()))append(signaling.DataSendFailed(effect));break;
             case EffectKind::ControlMessage:{
                 const auto input=inputPeers.find(mapKey(effect.peer));
-                if(input!=inputPeers.end()&&effect.payload.value("action",std::string{})=="nearcast-input-source")
-                    input->second->Source(effect.payload.at("data"));
+                if(input!=inputPeers.end()&&effect.payload.value("action",std::string{})=="nearcast-input-source") {
+                    auto& peer = *input->second;
+                    if (!peer.Started() && !peer.Start(nowMs(), newInputSeed())) break;
+                    peer.Source(effect.payload.at("data"));
+                }
                 break;}
             case EffectKind::SourceInfo:{
                 const auto input=inputPeers.find(mapKey(effect.peer));
@@ -187,7 +191,7 @@ void WebCastUnifiedHost::Poll(){
         auto events=i->second->Poll();for(auto& e:events){if(!s.peers.count(mapKey(key)))break;
             switch(e.kind){
             case RtcEventKind::Signal:s.apply(s.signaling.SendSignal(key,e.type,e.payload));break;
-            case RtcEventKind::ChannelOpened:s.diagnostic("control_opened");s.signaling.ChannelState(key,true);if(!s.presented.count(mapKey(key)))s.waitingForShare.insert(mapKey(key));s.openInput(key);break;
+            case RtcEventKind::ChannelOpened:s.diagnostic("control_opened");s.signaling.ChannelState(key,true);if(!s.presented.count(mapKey(key)))s.waitingForShare.insert(mapKey(key));s.prepareInput(key);break;
             case RtcEventKind::ChannelClosed:s.diagnostic("control_closed");s.signaling.ChannelState(key,false);s.inputPeers.erase(mapKey(key));break;
             case RtcEventKind::Data:s.apply(s.signaling.ReceiveData(key,e.type));break;
             case RtcEventKind::BinaryData:{

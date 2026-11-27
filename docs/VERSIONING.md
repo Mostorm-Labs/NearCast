@@ -14,7 +14,7 @@ CMake 先生成当前版本供测试／配置读取，应用目标通过 `nearca
 
 同一批构建的 EXE 版本、包文件名、版本声明、GitHub tag/release 和 Mosapi 版本一致，tag 为 `vX.Y.Z.Build`。发布流程先完成测试和打包，再将 tag 指向验证的 main 提交，发布 GitHub 正式 Release，上传 Mosapi alpha；Mosapi 的 beta/release 提升由人工处理。旧三段版本保留历史兼容。本规则修改本身不执行发布或创建远端计数分支。
 
-`main` 的 GitHub Release 首次公开后，CI 使用 `WECOM_ROBOTS_KEY` 发送包含版本和下载页的企微通知。企微返回 `errcode=0` 时记录发送成功，其他响应由通知步骤记录失败。续传仅在本次将草稿转为正式 Release 时触发通知。Mosapi 的 Release 渠道另有自己的通知。
+`main` 的 GitHub Release 首次公开后，CI 使用 `WECOM_ROBOTS_KEY` 发送版本、Windows 安装包、便携包及 Debugger 工具包的下载地址。更新说明比较 GitHub 上上一正式 RX Release 和本次标签的提交。提交可用 `Release-Note: <面向用户的摘要>` 表达实际改动，CI 也会从普通提交标题提取说明并清理 PR 引用。企微返回 `errcode=0` 时记录发送成功，其他响应由通知步骤记录失败。续传仅在本次将草稿转为正式 Release 时触发通知。Mosapi 的 Release 渠道另有自己的通知。
 
 `Windows Release` 默认在自托管 Windows 签名机编译、测试、签名和发布。显式设置 `self_hosted=false` 时，托管构建的 ZIP 和校验文件通过保留一天的 Actions artifact 交给签名机。`windows-sign-release.yml` 使用 `windows-build-signing` Runner group，签名和 MSI 工具来自 workflow 固定的 main 提交。它对主程序及工具 EXE 签名，再用已签名的程序生成并签名 MSI。签名必须匹配主机的 `cer.cer` 且具有有效时间戳。发布阶段拆分签名工具，独立发布 `NearCast-Tools-vX.Y.Z.Build-windows-x64.zip`，Launcher 继续使用原名的 script-tools ZIP。GitHub 发布核对四份 ZIP、MSI 及其五份 SHA-256 文件。Mosapi 继续使用 MSI 与 script-tools 的四个资产并核对下载字节。
 

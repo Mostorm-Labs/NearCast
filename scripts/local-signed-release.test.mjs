@@ -35,7 +35,7 @@ test('signed archives preserve exact packages and reject replacement or tamperin
   await assert.rejects(restoreSignedRelease(archive, join(root, 'tampered', 'dist')), /digest/i);
 });
 
-test('retrying a partial draft preserves its tag and skips already verified uploads', async t => {
+async function verifyDraftRetry(t, sourceBranch) {
   const root = await mkdtemp(join(tmpdir(), 'nearcast-publisher-test-'));
   t.after(() => rm(root, {recursive:true, force:true}));
   const work = join(root, 'work');
@@ -44,17 +44,19 @@ test('retrying a partial draft preserves its tag and skips already verified uplo
   const dist = join(work, 'dist');
   const statePath = join(root, 'github.json');
   const stubPath = join(root, 'gh-stub.mjs');
+  const outputPath = join(root, 'step-output');
+  const prerelease = sourceBranch === 'codex-develop';
   await mkdir(dist, {recursive:true});
   await mkdir(bin);
   const bash = process.env.NEARCAST_RELEASE_TEST_BASH ?? 'bash';
   const git = (...args) => execFileSync('git', args, {cwd:work, encoding:'utf8', stdio:['ignore','pipe','pipe']}).trim();
   git('init', '--bare', remote);
-  git('init', '-b', 'codex-develop');
+  git('init', '-b', sourceBranch);
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.invalid');
   git('commit', '--allow-empty', '-m', 'validated source');
   git('remote', 'add', 'origin', remote);
-  git('push', 'origin', 'codex-develop');
+  git('push', 'origin', sourceBranch);
   const commit = git('rev-parse', 'HEAD');
   const tag = 'v1.0.12.225';
   for (const name of signedPackageNames(tag)) {
@@ -64,6 +66,7 @@ test('retrying a partial draft preserves its tag and skips already verified uplo
   }
   await writeFile(join(dist, 'release-notes.md'), 'fixture');
   await writeFile(statePath, JSON.stringify({draft:null, uploads:[], assets:{}}));
+  await writeFile(outputPath, '');
   await writeFile(join(bin, 'gh'), '#!/usr/bin/env bash\nexec node "$NEARCAST_RELEASE_GH_STUB" "$@"\n', {mode:0o755});
   await writeFile(stubPath, `
 import {readFileSync, writeFileSync} from 'node:fs';
@@ -77,10 +80,16 @@ if (group === 'api') {
   for (const [name, digest] of Object.entries(state.assets)) console.log([name, 'uploaded', digest].join('\\t'));
 } else if (group === 'release' && command === 'view') {
   if (state.draft === null) { console.error('release not found'); process.exit(1); }
-  const field = args[args.indexOf('--json') + 1];
-  console.log({isDraft:state.draft, databaseId:42, url:'https://example.invalid/release'}[field]);
+  const fields = args[args.indexOf('--json') + 1].split(',');
+  const metadata = {
+    isDraft: state.draft, isPrerelease: state.prerelease, databaseId: 42,
+    url: 'https://github.com/Mostorm-Labs/NearCast/releases/tag/' + args[0],
+    publishedAt: state.draft ? '' : '2026-11-27T00:00:00Z',
+  };
+  console.log(fields.map(field => metadata[field]).join('\\t'));
 } else if (group === 'release' && command === 'create') {
   state.draft = true;
+  state.prerelease = args.includes('--prerelease');
   save();
 } else if (group === 'release' && command === 'upload') {
   const files = args.slice(1, -1);
@@ -102,8 +111,9 @@ if (group === 'api') {
   const env = {
     ...process.env, PATH:bin + delimiter + process.env.PATH,
     NEARCAST_RELEASE_GH_STATE:statePath, NEARCAST_RELEASE_GH_STUB:stubPath,
-    RELEASE_TAG:tag, SOURCE_BRANCH:'codex-develop', SOURCE_COMMIT:commit, LOCAL_SIGNED_BUILD_RUN_ID:'100',
-    GITHUB_RUN_ID:'100', GITHUB_SHA:commit, GITHUB_REPOSITORY:'Mostorm-Labs/NearCast', MAKE_LATEST:'false', PRERELEASE:'true',
+    RELEASE_TAG:tag, SOURCE_BRANCH:sourceBranch, SOURCE_COMMIT:commit, LOCAL_SIGNED_BUILD_RUN_ID:'100',
+    GITHUB_RUN_ID:'100', GITHUB_SHA:commit, GITHUB_REPOSITORY:'Mostorm-Labs/NearCast', GITHUB_OUTPUT:outputPath,
+    MAKE_LATEST:String(!prerelease), PRERELEASE:String(prerelease),
   };
   const invoke = overrides => spawnSync(bash, [publisher], {cwd:work, env:{...env, ...overrides}, encoding:'utf8'});
   const first = invoke({});
@@ -111,9 +121,12 @@ if (group === 'api') {
   const draft = JSON.parse(await readFile(statePath));
   assert.equal(draft.draft, true);
   assert.equal(Object.keys(draft.assets).length, 1, first.stderr);
+  assert.equal(await readFile(outputPath, 'utf8'), '');
   const originalTag = git('rev-parse', tag);
-  git('commit', '--allow-empty', '-m', 'advance development while uploading');
-  git('push', 'origin', 'codex-develop');
+  if (prerelease) {
+    git('commit', '--allow-empty', '-m', 'advance development while uploading');
+    git('push', 'origin', sourceBranch);
+  }
   const resumed = invoke({GITHUB_RUN_ID:'101', GITHUB_SHA:git('rev-parse', 'HEAD')});
   assert.equal(resumed.status, 0, resumed.stderr || resumed.error?.message);
   const published = JSON.parse(await readFile(statePath));
@@ -122,6 +135,17 @@ if (group === 'api') {
   assert.ok(!published.uploads[1].includes(Object.keys(draft.assets)[0]));
   assert.equal(git('rev-parse', tag), originalTag);
   assert.equal(git('rev-parse', tag + '^{commit}'), commit);
+  const output = await readFile(outputPath, 'utf8');
+  const notification = 'formal-release-url=https://github.com/Mostorm-Labs/NearCast/releases/tag/' + tag + '\n';
+  assert.equal(output, prerelease ? '' : notification);
+  await writeFile(outputPath, '');
   assert.equal(invoke({GITHUB_RUN_ID:'102'}).status, 0);
   assert.equal(JSON.parse(await readFile(statePath)).uploads.length, 2);
-});
+  assert.equal(await readFile(outputPath, 'utf8'), '');
+}
+
+test('retrying a partial development draft preserves its tag and skips verified uploads',
+  t => verifyDraftRetry(t, 'codex-develop'));
+
+test('a main draft signals a formal release only when it first becomes public',
+  t => verifyDraftRetry(t, 'main'));

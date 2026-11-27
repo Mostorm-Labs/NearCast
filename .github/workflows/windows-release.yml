@@ -288,6 +288,7 @@ jobs:
           node --test scripts/local-signed-release.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Local release tooling tests failed.' }
           & (Join-Path $env:RELEASE_TOOLING 'scripts/Test-AirPlayArchiveCache.ps1')
+          ./scripts/Test-NearCastGitHubReleaseNotification.ps1
 
       - name: Validate prerelease source before restoring dependencies
         if: env.DEVELOPMENT_RELEASE == 'true'
@@ -841,6 +842,7 @@ jobs:
         run: node scripts/local-signed-release.mjs save $env:RELEASE_TAG
 
       - name: Publish local signed GitHub Release
+        id: publish_github
         if: env.LOCAL_WINDOWS_RELEASE == 'true' && inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -857,6 +859,14 @@ jobs:
             if ($LASTEXITCODE -eq 0) { return }
           }
           throw 'GitHub Release publication failed for this signed batch.'
+
+      - name: Notify WeCom of the new GitHub release
+        if: steps.publish_github.outputs.formal-release-url != ''
+        continue-on-error: true
+        env:
+          WECOM_ROBOTS_KEY: ${{ secrets.WECOM_ROBOTS_KEY }}
+          NEARCAST_GITHUB_RELEASE_URL: ${{ steps.publish_github.outputs.formal-release-url }}
+        run: ./scripts/Send-NearCastGitHubReleaseNotification.ps1
 
       - name: Publish the same local assets to Mosapi
         if: env.LOCAL_WINDOWS_RELEASE == 'true' && inputs.publish
@@ -971,11 +981,20 @@ jobs:
         run: node scripts/local-signed-release.mjs restore $env:RESUME_TAG
 
       - name: Publish local signed GitHub Release
+        id: publish_github
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           bash scripts/publish-windows-release.sh
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }
+
+      - name: Notify WeCom of the new GitHub release
+        if: steps.publish_github.outputs.formal-release-url != ''
+        continue-on-error: true
+        env:
+          WECOM_ROBOTS_KEY: ${{ secrets.WECOM_ROBOTS_KEY }}
+          NEARCAST_GITHUB_RELEASE_URL: ${{ steps.publish_github.outputs.formal-release-url }}
+        run: ./scripts/Send-NearCastGitHubReleaseNotification.ps1
 
       - name: Publish the same local assets to Mosapi
         uses: ./.github/actions/publish-mosapi
@@ -1024,6 +1043,7 @@ jobs:
         run: ./scripts/Update-NearCastToolsSigningArchive.ps1 -Tag $env:RELEASE_TAG -ArtifactRoot dist -Stage Publish
 
       - name: Verify checksums and publish exact signed assets
+        id: publish_github
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release.outputs.tag }}
@@ -1034,6 +1054,14 @@ jobs:
         run: |
           bash scripts/publish-windows-release.sh
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }
+
+      - name: Notify WeCom of the new GitHub release
+        if: steps.publish_github.outputs.formal-release-url != ''
+        continue-on-error: true
+        env:
+          WECOM_ROBOTS_KEY: ${{ secrets.WECOM_ROBOTS_KEY }}
+          NEARCAST_GITHUB_RELEASE_URL: ${{ steps.publish_github.outputs.formal-release-url }}
+        run: ./scripts/Send-NearCastGitHubReleaseNotification.ps1
 
   upload_windows_artifacts_to_mosapi:
     name: Upload Windows Artifacts To Mosapi CMS

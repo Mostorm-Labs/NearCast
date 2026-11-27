@@ -864,6 +864,7 @@ jobs:
         if: steps.publish_github.outputs.formal-release-url != ''
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
           WECOM_ROBOTS_KEY: ${{ secrets.WECOM_ROBOTS_KEY }}
           NEARCAST_GITHUB_RELEASE_URL: ${{ steps.publish_github.outputs.formal-release-url }}
         run: ./scripts/Send-NearCastGitHubReleaseNotification.ps1
@@ -992,6 +993,7 @@ jobs:
         if: steps.publish_github.outputs.formal-release-url != ''
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
           WECOM_ROBOTS_KEY: ${{ secrets.WECOM_ROBOTS_KEY }}
           NEARCAST_GITHUB_RELEASE_URL: ${{ steps.publish_github.outputs.formal-release-url }}
         run: ./scripts/Send-NearCastGitHubReleaseNotification.ps1
@@ -1059,6 +1061,7 @@ jobs:
         if: steps.publish_github.outputs.formal-release-url != ''
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
           WECOM_ROBOTS_KEY: ${{ secrets.WECOM_ROBOTS_KEY }}
           NEARCAST_GITHUB_RELEASE_URL: ${{ steps.publish_github.outputs.formal-release-url }}
         run: ./scripts/Send-NearCastGitHubReleaseNotification.ps1

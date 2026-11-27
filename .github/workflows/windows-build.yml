@@ -196,7 +196,7 @@ jobs:
           }
 
       - name: Verify EXE startup contract without starting receiver
-        run: ./scripts/Test-NearCastLaunchProfiles.ps1 -Executable build/Release/nearcast.exe
+        run: ./scripts/Test-NearCastLaunchProfiles.ps1 -Executable build/Release/nearcast.exe -ExecutableOnly
 
       - name: Build release helpers
         run: |

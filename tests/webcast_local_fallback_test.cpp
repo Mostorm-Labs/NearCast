@@ -201,7 +201,16 @@ static void unavailable(const std::filesystem::path& data){
 int main(int argc,char** argv){try{
     const auto data=std::filesystem::temp_directory_path()/("nearcast-local-test-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));std::filesystem::create_directories(data);
     const std::filesystem::path sdk(NEARCAST_UNIFIED_GST_ROOT);nearcast::media::gstreamer::RuntimeConfig config;config.runtimeBinDirectory=(sdk/"bin").u8string();config.pluginPath=(sdk/"lib/gstreamer-1.0").u8string();config.pluginSystemPath=config.pluginPath;config.pluginScanner=(sdk/"libexec/gstreamer-1.0/gst-plugin-scanner.exe").u8string();config.registryPath=(data/"registry.bin").u8string();
-    if(argc>1&&std::string(argv[1])=="--discovery-only"){service(data/"service");std::cout<<"Local HTTPS discovery endpoint tests passed\n";return 0;}
-    check(nearcast::media::gstreamer::ConfigureGStreamerRuntime(config),"isolated GStreamer bootstrap");service(data/"service");fallback(data/"fallback");unavailable(data/"unavailable");
-    std::cout<<"Local TLS backend, scoped trust, port conflict, cloud/LAN P2P continuity and exact retirement passed; physical browser AV pending\n";return 0;
+    const std::string mode = argc > 1 ? argv[1] : "";
+    if (mode == "--discovery-only") {
+        service(data / "service");
+        std::cout << "Local HTTPS discovery endpoint tests passed\n";
+        return 0;
+    }
+    check(nearcast::media::gstreamer::ConfigureGStreamerRuntime(config), "isolated GStreamer bootstrap");
+    if (mode != "--fallback-only") service(data / "service");
+    fallback(data / "fallback");
+    unavailable(data / "unavailable");
+    std::cout << "WebCast fallback and exact retirement tests passed\n";
+    return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL: "<<e.what()<<'\n';return 1;}}

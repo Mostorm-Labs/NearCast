@@ -97,14 +97,21 @@ Hosted formal builds use Windows 2022. Hosted builds transfer packages through
 Actions artifacts.
 The runner account needs x64 MSVC 14.50 or newer, a Windows SDK, CMake, Ninja,
 Git for Windows, GitHub CLI, PowerShell 7, Bonjour, and an interactive session for UI tests.
-The workflow installs Node. Put the x64 MSVC Rust toolchain and Cargo under
+The workflow uses a fixed Node 22 patch release. Put the x64 MSVC Rust toolchain and Cargo under
 the host's `NearCastReleaseCI\rustup` and `NearCastReleaseCI\cargo`
 directories when the ControlPlane debugger needs rebuilding. If the installed
 Visual Studio provides an older compiler, the runner can use an x64 MSVC toolset under
 `%LOCALAPPDATA%\NearCastReleaseCI\MSVC` with the installed Windows SDK.
-A local dependency archive named `<locked-sha256>.zip` under
-`%LOCALAPPDATA%\NearCastReleaseCI\dependencies` is optional. The release
-checks the archive against the locked SHA-256.
+
+The self-hosted job keeps caches in the release service account's private
+local application data directory. Keep write access limited to that account
+and Windows administrators. The job reuses the local npm cache and pnpm store
+through locked installs and stores the Debugger's Cargo intermediates by
+toolchain and build configuration. The packaged Debugger is built for the
+current RX release version. AirPlay uses the SHA-256 in the source
+checkout's dependency lock to verify the local ZIP on each build. A missing
+or corrupt ZIP is downloaded, verified, and saved under that digest. Git
+reuses submodule objects and prepares clean worktrees at the recorded commits.
 
 When the runner's working directory contains spaces, set the repository
 variable `WINDOWS_RELEASE_WORKSPACE` to a space-free junction to the same

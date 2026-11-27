@@ -67,6 +67,7 @@ permissions:
   contents: read
 
 env:
+  NEARCAST_NODE_VERSION: "22.23.5"
   NEARCAST_AIRPLAY_DEPS_URL: ${{ vars.NEARCAST_AIRPLAY_DEPS_URL }}
   NEARCAST_AIRPLAY_DEPS_SHA256: ${{ vars.NEARCAST_AIRPLAY_DEPS_SHA256 }}
   NEARCAST_AIRPLAY_DEPS_TOKEN: ${{ secrets.NEARCAST_AIRPLAY_DEPS_TOKEN }}
@@ -98,6 +99,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          path: .runner-selection
           persist-credentials: false
           sparse-checkout: scripts
       - name: Locate GitHub CLI for release evidence
@@ -106,8 +108,9 @@ jobs:
         run: Join-Path $env:ProgramFiles 'GitHub CLI' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: ${{ env.NEARCAST_NODE_VERSION }}
       - id: select
+        working-directory: .runner-selection
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_INPUTS: ${{ toJSON(inputs) }}
@@ -275,11 +278,16 @@ jobs:
       - name: Setup build counter runtime
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: ${{ env.NEARCAST_NODE_VERSION }}
 
       - name: Test local release tooling
         if: env.LOCAL_WINDOWS_RELEASE == 'true'
-        run: node --test scripts/local-signed-release.test.mjs
+        env:
+          RELEASE_TOOLING: ${{ env.DEVELOPMENT_RELEASE == 'true' && '.release-tooling' || '.' }}
+        run: |
+          node --test scripts/local-signed-release.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Local release tooling tests failed.' }
+          & (Join-Path $env:RELEASE_TOOLING 'scripts/Test-AirPlayArchiveCache.ps1')
 
       - name: Validate prerelease source before restoring dependencies
         if: env.DEVELOPMENT_RELEASE == 'true'
@@ -293,51 +301,10 @@ jobs:
       - name: Checkout build submodules
         env:
           NEARCAST_NEW_WINDOWS_HOST: ${{ needs.choose_runner.outputs.new-host }}
+          RELEASE_TOOLING: ${{ env.DEVELOPMENT_RELEASE == 'true' && '.release-tooling' || '.' }}
         run: |
-          $ErrorActionPreference = "Stop"
-          git submodule sync -- third_party/uxplay
-          if ($LASTEXITCODE -ne 0) { throw 'Could not sync the configured UxPlay URL' }
-          # Older development source commits can still specify the Gitee URL.
-          $legacyUxPlayRedirect = 'url.https://github.com/Mostorm-Labs/NearCast-UxPlay.git.insteadOf=https://gitee.com/auditoryworks_hamedal/UxPlay.git'
-          $gitOptions = @('-c', 'core.longpaths=true')
-          $checkoutOptions = @('--init', '--recursive')
-          if ($env:NEARCAST_NEW_WINDOWS_HOST -eq 'true') {
-            $gitOptions += @('-c', $legacyUxPlayRedirect)
-            $checkoutOptions += @('--depth', '1')
-          }
-          $previousErrorActionPreference = $ErrorActionPreference
-          $ErrorActionPreference = "Continue"
-          git @gitOptions submodule update @checkoutOptions third_party/axent third_party/uxplay
-          $exitCode = $LASTEXITCODE
-          $ErrorActionPreference = $previousErrorActionPreference
-          if ($exitCode -ne 0) {
-            Write-Warning "Submodule checkout failed. Retrying with GitHub routing for legacy UxPlay URLs."
-            git -c core.longpaths=true -c $legacyUxPlayRedirect submodule update @checkoutOptions --force third_party/axent third_party/uxplay
-            $exitCode = $LASTEXITCODE
-          }
-          if ($exitCode -ne 0) {
-            exit $exitCode
-          }
-          foreach ($requiredPath in @(
-            "third_party/axent/CMakeLists.txt",
-            "third_party/axent/third_party/axtp-cpp-runtime/CMakeLists.txt",
-            "third_party/axent/third_party/hidapi/CMakeLists.txt",
-            "third_party/axent/third_party/IXWebSocket/CMakeLists.txt",
-            "third_party/uxplay/uxplay.cpp"
-          )) {
-            if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
-              throw "Submodule checkout is incomplete: $requiredPath"
-            }
-          }
-          # Git may resolve the physical path when it checks nested worktrees.
-          git submodule foreach --recursive 'git config --local core.longpaths true'
-          if ($LASTEXITCODE -ne 0) { throw 'Could not enable long paths in the recursive dependency checkout.' }
-          $dependencyChanges = @(git status --porcelain --untracked-files=no -- third_party/axent third_party/uxplay)
-          if ($LASTEXITCODE -ne 0) { throw 'Could not check the recursive dependency checkout.' }
-          if ($dependencyChanges.Count) {
-            $dependencyChanges | Write-Host
-            throw 'The build dependencies differ from the pinned checkout.'
-          }
+          $checkout = Join-Path $env:RELEASE_TOOLING 'scripts/Checkout-NearCastReleaseSubmodules.ps1'
+          & $checkout -Shallow:($env:NEARCAST_NEW_WINDOWS_HOST -eq 'true')
 
       - name: Verify protocol build inputs
         run: |
@@ -415,21 +382,21 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          cache: npm
+          node-version: ${{ env.NEARCAST_NODE_VERSION }}
+          cache: ${{ !inputs.self_hosted && 'npm' || '' }}
           cache-dependency-path: control-plane-ws-debugger/package-lock.json
 
       - name: Setup Rust
         if: ${{ !inputs.self_hosted }}
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Check the installed Windows Rust toolchain
+      - name: Locate the local Debugger Cargo target
         if: inputs.self_hosted
+        env:
+          RELEASE_TOOLING: ${{ env.DEVELOPMENT_RELEASE == 'true' && '.release-tooling' || '.' }}
         run: |
-          rustc --version
-          if ($LASTEXITCODE -ne 0) { throw 'Install the x64 MSVC Rust toolchain for the Windows release runner.' }
-          cargo --version
-          if ($LASTEXITCODE -ne 0) { throw 'Cargo is unavailable on the Windows release runner.' }
+          $target = & (Join-Path $env:RELEASE_TOOLING 'scripts/Get-NearCastDebuggerCargoTarget.ps1')
+          "NEARCAST_DEBUGGER_CARGO_TARGET=$target" >> $env:GITHUB_ENV
 
       - name: Cache NearHub Cast Debugger build
         if: ${{ !inputs.self_hosted }}
@@ -450,9 +417,11 @@ jobs:
       - name: Verify generated protocol artifacts
         run: |
           $generator = 'third_party/axent/third_party/axtp-cpp-runtime/devtools/generators'
-          npx --yes pnpm@11.3.0 --dir $generator install --frozen-lockfile --ignore-scripts
+          $store = @()
+          if ($env:NEARCAST_PNPM_STORE_DIR) { $store = @('--store-dir', $env:NEARCAST_PNPM_STORE_DIR) }
+          npx --yes --prefer-offline pnpm@11.3.0 --dir $generator install --frozen-lockfile --ignore-scripts --prefer-offline --verify-store-integrity @store
           if ($LASTEXITCODE -ne 0) { throw "Generator dependency restore failed" }
-          npx --yes pnpm@11.3.0 --dir $generator run build
+          npx --yes --prefer-offline pnpm@11.3.0 --dir $generator run build
           if ($LASTEXITCODE -ne 0) { throw "Generator build failed" }
           node third_party/axent/third_party/axtp-cpp-runtime/devtools/scripts/check-generated-runtime.mjs
           if ($LASTEXITCODE -ne 0) { throw "Generated artifact drift" }
@@ -465,7 +434,17 @@ jobs:
           .\scripts\Test-AxtpDependencyBoundary.ps1
 
 
+      - name: Locate the local AirPlay archive cache
+        id: airplay_cache
+        if: inputs.self_hosted
+        run: |
+          $restore = Get-Command ./scripts/Restore-AirPlayDependencies.ps1
+          if ($restore.Parameters.ContainsKey('ArchiveCacheRoot')) {
+            "root=$(Join-Path $env:LOCALAPPDATA 'NearCastReleaseCI/dependencies')" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Cache AirPlay dependencies
+        if: steps.airplay_cache.outputs.root == ''
         uses: actions/cache@v4
         with:
           # Cache dependency payload only. The root also contains tracked
@@ -483,10 +462,18 @@ jobs:
           key: nearcast-airplay-payload-v2-${{ runner.os }}-${{ hashFiles('resources/dependencies/windows-unified.lock.json') }}
 
       - name: Restore AirPlay dependencies
+        env:
+          ARCHIVE_CACHE_ROOT: ${{ steps.airplay_cache.outputs.root }}
         run: |
           $ErrorActionPreference = "Stop"
           $options = @{}
-          if ('${{ inputs.self_hosted }}' -eq 'true' -and $env:NEARCAST_AIRPLAY_DEPS_SHA256 -match '^[a-f0-9]{64}$') {
+          if ($env:ARCHIVE_CACHE_ROOT) {
+            $lock = Get-Content -LiteralPath 'resources/dependencies/windows-unified.lock.json' -Raw | ConvertFrom-Json
+            if ($lock.schemaVersion -ne 1 -or $lock.sha256 -notmatch '^[a-f0-9]{64}$' -or ([uri]$lock.url).Scheme -ne 'https') {
+              throw 'Invalid locked Windows dependency archive.'
+            }
+            $options = @{ ArchiveCacheRoot = $env:ARCHIVE_CACHE_ROOT; Sha256 = $lock.sha256; Url = $lock.url }
+          } elseif ('${{ inputs.self_hosted }}' -eq 'true' -and $env:NEARCAST_AIRPLAY_DEPS_SHA256 -match '^[a-f0-9]{64}$') {
             $hash = $env:NEARCAST_AIRPLAY_DEPS_SHA256.ToLowerInvariant()
             $cachedArchive = Join-Path $env:LOCALAPPDATA "NearCastReleaseCI/dependencies/$hash.zip"
             if (Test-Path -LiteralPath $cachedArchive -PathType Leaf) {
@@ -566,7 +553,10 @@ jobs:
             $opensslBin = (Resolve-Path third_party/prebuilt/airplay/vcpkg/installed/x64-windows/bin).Path
             $env:PATH = "$opensslBin;$env:PATH"
           }
-          ./scripts/Test-NearCastLaunchProfiles.ps1 -Executable build/Release/nearcast.exe
+          $launchProfiles = Get-Command ./scripts/Test-NearCastLaunchProfiles.ps1
+          $options = @{ Executable = 'build/Release/nearcast.exe' }
+          if ($launchProfiles.Parameters.ContainsKey('ExecutableOnly')) { $options.ExecutableOnly = $true }
+          & $launchProfiles @options
           if ($env:TEST_FIXTURE_COMMIT) {
             & ./.release-tooling/scripts/Invoke-NearCastReleaseCTest.ps1 -FixtureCommit $env:TEST_FIXTURE_COMMIT `
               -SourceCommit $env:NEARCAST_DEVELOPMENT_SOURCE_COMMIT -ToolingCommit $env:GITHUB_SHA
@@ -604,7 +594,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           Push-Location control-plane-ws-debugger
-          npm ci
+          npm ci --prefer-offline --loglevel=http
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
           npm run test
           if ($LASTEXITCODE -ne 0) { throw "Debugger unit checks failed" }
@@ -618,17 +608,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Debugger native App integration failed" }
           npm audit --audit-level=high
           if ($LASTEXITCODE -ne 0) { throw "Debugger dependency audit failed" }
-          if ('${{ inputs.self_hosted }}' -eq 'true') {
+          $target = 'src-tauri/target'
+          if ($env:NEARCAST_DEBUGGER_CARGO_TARGET) {
             # Bound peak memory commitment on the Windows signing host.
             $env:CARGO_BUILD_JOBS = '1'
+            $target = $env:NEARCAST_DEBUGGER_CARGO_TARGET
+            $env:CARGO_TARGET_DIR = $target
           }
           npm run tauri:build -- --no-bundle -- --locked
           if ($LASTEXITCODE -ne 0) { throw "Tauri build failed" }
-          $debugger = Get-Item -LiteralPath 'src-tauri/target/release/nearhub-cast-debugger.exe'
+          $debugger = Get-Item -LiteralPath (Join-Path $target 'release/nearhub-cast-debugger.exe')
           $fileVersion = $debugger.VersionInfo
           $debuggerVersion = "$($fileVersion.FileMajorPart).$($fileVersion.FileMinorPart).$($fileVersion.FileBuildPart).$($fileVersion.FilePrivatePart)"
           if ($debuggerVersion -ne $env:NEARCAST_RELEASE_VERSION) {
             throw "Debugger build $debuggerVersion does not match RX release $env:NEARCAST_RELEASE_VERSION"
+          }
+          if ($env:NEARCAST_DEBUGGER_CARGO_TARGET) {
+            $output = New-Item -ItemType Directory -Force -Path 'src-tauri/target/release'
+            Copy-Item -LiteralPath $debugger.FullName -Destination $output.FullName
           }
           Pop-Location
 

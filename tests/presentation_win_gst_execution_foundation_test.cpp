@@ -559,10 +559,33 @@ void verifyRuntimeAudioPolicies() {
     require(a&&b,"independent protocol-neutral policy sessions open");
     std::uint32_t sequence=0;
     const auto feed=[&](const SessionKey& key) {
-        nearcast::media::EncodedMediaChunk pcm;pcm.key={key.id,2,1};pcm.seqId=++sequence;
-        pcm.recoveredTimestampValid=true;pcm.recoveredTimestampNs=1'000'000'000'000'000'000ULL+std::uint64_t(sequence)*10'000'000;
-        pcm.data.resize(480*2*2);
-        require(runtime.Submit(key,fence,nearcast::media::EncodedMediaKind::Audio,pcm)==HidUnifiedRouteStatus::Routed,"real PCM routes through session policy runtime");
+        // The coordinator uses videoBufferCapacity for its priming queue,
+        // including when audio drives admission in this fixture.
+        require(waitUntil([&] {
+            const auto session = runtime.SessionSnapshot(key);
+            require(session && session->audioBranch, "policy PCM branch must exist before feeding");
+            return session->semantic.queuedBuffers < options.videoBufferCapacity &&
+                   session->audioBranch->queuedBuffers < options.audioBufferCapacity;
+        }), "policy PCM ingress must have room before feeding");
+        nearcast::media::EncodedMediaChunk pcm;
+        pcm.key = {key.id, 2, 1};
+        pcm.seqId = ++sequence;
+        pcm.recoveredTimestampValid = true;
+        pcm.recoveredTimestampNs = 1'000'000'000'000'000'000ULL + std::uint64_t(sequence) * 10'000'000;
+        pcm.data.resize(480 * 2 * 2);
+        HidUnifiedSubmissionTiming timing;
+        const auto status = runtime.Submit(key, fence, nearcast::media::EncodedMediaKind::Audio,
+                                           pcm, 0, 0, &timing);
+        if (status != HidUnifiedRouteStatus::Routed) {
+            const auto session = runtime.SessionSnapshot(key);
+            std::cerr << "PCM " << key.id << " #" << pcm.seqId << " route="
+                      << static_cast<int>(status) << " detail=" << timing.ingressDetail
+                      << " semantic-queued=" << (session ? session->semantic.queuedBuffers : 0)
+                      << " audio-queued=" << (timing.branch ? timing.branch->queuedBuffers : 0)
+                      << " audio-state=" << (timing.branch ? static_cast<int>(timing.branch->state) : -1)
+                      << '\n';
+        }
+        require(status == HidUnifiedRouteStatus::Routed, "real PCM routes through session policy runtime");
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     };
     const auto open=[&](const SessionKey& key) {

@@ -830,11 +830,40 @@ void captionDragHost(){
         check(!host.WindowState().fullscreen&&!host.WindowState().maximized&&
             (before.left!=after.left||before.top!=after.top),label);
     };
+    const auto fullscreenButtonPoint=[&]{
+        RECT client{};
+        GetClientRect(parent,&client);
+        const int inset=MulDiv(28,GetDpiForWindow(parent),96);
+        return POINT{client.right-inset,inset};
+    };
+    const auto fullscreenButtonVisible=[&]{
+        const auto point=fullscreenButtonPoint();
+        const auto region=CreateRectRgn(0,0,0,0);
+        const bool visible=host.ControlsVisible()&&GetWindowRgn(overlay,region)!=ERROR&&PtInRegion(region,point.x,point.y);
+        DeleteObject(region);
+        return visible;
+    };
+    const auto returnToFullscreen=[&]{
+        check(fullscreenButtonVisible(),"drag from fullscreen exposes the configured-off fullscreen button");
+        auto point=fullscreenButtonPoint();
+        ClientToScreen(parent,&point);
+        wait([&]{return nearcast::test::InvokePresentationButton(parent,point);},
+            "the temporary fullscreen button is clickable",2500);
+        wait([&]{return host.WindowState().fullscreen&&!fullscreenButtonVisible();},
+            "the button returns to fullscreen and honors the hidden setting again");
+        SendMessageW(video,WM_KEYDOWN,VK_ESCAPE,0);
+        check(!host.WindowState().fullscreen&&!fullscreenButtonVisible(),"a non-drag restore respects the hidden fullscreen button setting");
+    };
     drag("normal WebView immediate press-and-drag moves the actual native window");
+    check(host.SetTopBarOptions({TopBarTrigger::CanvasClick,false})&&!fullscreenButtonVisible(),
+        "ordinary window starts with the fullscreen button hidden");
     SendMessageW(video,WM_KEYDOWN,VK_F11,0);check(host.WindowState().fullscreen,"fullscreen drag starting state");
+    check(!fullscreenButtonVisible(),"fullscreen respects the hidden button setting before dragging");
     drag("fullscreen immediate press-and-drag restores and moves the actual native window");
+    returnToFullscreen();
     SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);check(host.WindowState().maximized,"maximized drag starting state");
     drag("maximized immediate press-and-drag restores and moves the actual native window");
+    check(!fullscreenButtonVisible(),"a drag from native maximized bounds respects the hidden fullscreen button setting");
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"isolated native touch injection available");
     const auto touchDrag=[&](const char* label,bool faded=false,bool delayed=false){
         POINT point{MulDiv(180,GetDpiForWindow(parent),96),MulDiv(24,GetDpiForWindow(parent),96)};ClientToScreen(parent,&point);
@@ -875,6 +904,7 @@ void captionDragHost(){
     touchDrag("normal touch immediate press-and-drag moves the actual native window");
     SendMessageW(video,WM_KEYDOWN,VK_F11,0);
     touchDrag("fullscreen touch immediate press-and-drag restores and moves the actual native window");
+    returnToFullscreen();
     SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
     touchDrag("maximized touch immediate press-and-drag restores and moves the actual native window");
     touchDrag("queued touch input is inspected only after native completion",false,true);

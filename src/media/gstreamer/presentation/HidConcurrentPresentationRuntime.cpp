@@ -633,7 +633,12 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             const auto targetNs = options.enableVideo
                 ? state.lastVideoTargetNs
                 : state.lastAudioTargetNs;
-            if (branch && branch->state == BranchLifecycleState::Ready && targetNs != 0) {
+            // Audio policy can activate a ready branch between admission polls.
+            // A priming audio-only session can still claim its slot in that case.
+            const bool ready = branch &&
+                (branch->state == BranchLifecycleState::Ready ||
+                 (!options.enableVideo && branch->state == BranchLifecycleState::Active));
+            if (ready && targetNs != 0) {
                 if (coordinator.QueueMediaReady(
                         state.session, state.receiverFence, handle->trackGeneration,
                         handle->pipelineEpoch, targetNs)) {

@@ -1,12 +1,14 @@
 #pragma once
-// Hidden product host + actual WebRTC + independent framed input endpoint.
-// No injected desktop input, interactive window or public signaling service.
-void CheckTouchbackMasterPeer(bool presentationOnly=false){
+// Actual WebRTC and an independent framed input endpoint. Fullscreen opens
+// only the fixture-owned window. All modes use private in-process signaling.
+enum class TouchbackPeerCase { Master, Presentation, FrameRate };
+void CheckTouchbackMasterPeer(TouchbackPeerCase test=TouchbackPeerCase::Master){
     const auto dir=std::filesystem::temp_directory_path()/("nearcast-master-peer-"+control::NewControlUuid());
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
     options.syntheticOutput=true;options.visible=false;options.controlPort=0;options.installationEndpoint="master-peer-fixture";
     options.startupOverrides={{"enabledProtocols",Json::array({"webcast"})}};
-    if(presentationOnly){
+    if(test==TouchbackPeerCase::FrameRate)options.startupOverrides["startupWindowMode"]="windowed";
+    if(test==TouchbackPeerCase::Presentation){
         options.startupOverrides={{"enabledProtocols",Json::array({"webcast","hid"})},{"capacity",4},
             {"layoutMode","grid"},{"contentAdaptation","fixed"},{"presentationAutoEnter",true},{"presentationMode","automatic"}};
         auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
@@ -41,7 +43,55 @@ void CheckTouchbackMasterPeer(bool presentationOnly=false){
     require(state().at("acceptedInputTypes")==Json::array({"mouse"})&&endpoint.openedTypes.front()==Json::array({"mouse"}),"sender-initiated control uses the RX gesture default too");
     require(!host.Controls()->ControlsVisible(),"successful control cannot expose native top bar while hidden");
     const auto target=state().at("target");
-    if(presentationOnly){
+    if(test==TouchbackPeerCase::FrameRate){
+        auto& controls = *host.Controls();
+        const auto parent = GetParent(reinterpret_cast<HWND>(controls.VideoWindowHandle()));
+        const auto output = [&]{ return host.Runtime()->Snapshot().videoPipeline; };
+        require(parent && controls.RaiseWindow(), "show the owned frame-rate fixture");
+        if (GetForegroundWindow() != parent) {
+            require(SetWindowPos(parent, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE), "make the fixture reachable");
+            POINT restore{}, body{180, 140};
+            GetCursorPos(&restore);
+            ClientToScreen(parent, &body);
+            require(GetAncestor(WindowFromPoint(body), GA_ROOT) == parent,
+                    "the frame-rate fixture owns its activation point");
+            require(SetCursorPos(body.x, body.y), "position the cursor on the fixture");
+            POINT cursor{};
+            INPUT click[2]{};
+            click[0].type = click[1].type = INPUT_MOUSE;
+            click[0].mi.dwFlags = MOUSEEVENTF_MIDDLEDOWN;
+            click[1].mi.dwFlags = MOUSEEVENTF_MIDDLEUP;
+            const bool activated = GetCursorPos(&cursor) && cursor.x == body.x && cursor.y == body.y &&
+                GetAncestor(WindowFromPoint(cursor), GA_ROOT) == parent &&
+                SendInput(2, click, sizeof(INPUT)) == 2;
+            SetCursorPos(restore.x, restore.y);
+            require(activated, "activate the fixture with owned input");
+        }
+        wait([&]{ return state().at("effectiveEnabled").get<bool>(); }, "foreground touchback becomes effective");
+        const auto activeStream = endpoint.activeStream;
+        require(!controls.WindowState().fullscreen && output().videoFrameRateLimit == 0,
+                "windowed touchback uses normal video cadence");
+        SendMessageW(parent, WM_KEYDOWN, VK_F11, 0);
+        wait([&]{ return controls.WindowState().fullscreen && output().videoFrameRateLimit == 30; },
+             "active fullscreen touchback applies the 30 FPS video limit");
+        const auto capped = output();
+        wait([&]{ return output().outputProgress >= capped.outputProgress + 3; },
+             "video keeps presenting with the fullscreen touchback limit");
+        SendMessageW(parent, WM_KEYDOWN, VK_F11, 0);
+        wait([&]{ return !controls.WindowState().fullscreen && output().videoFrameRateLimit == 0; },
+             "leaving fullscreen restores normal video cadence");
+        require(endpoint.activeStream == activeStream, "the frame rate limit preserves the input stream");
+        SendMessageW(parent, WM_KEYDOWN, VK_F11, 0);
+        wait([&]{ return output().videoFrameRateLimit == 30; }, "re-entering fullscreen applies the limit again");
+        rpc.Success("cast.setTouchbackEnabled", {{"target", target}, {"enabled", false}, {"commandId", "fps-stop"}});
+        wait([&]{ return endpoint.activeStream == 0 && output().videoFrameRateLimit == 0; },
+             "turning off touchback removes the limit while still fullscreen");
+        require(controls.WindowState().fullscreen, "stopping touchback preserves fullscreen");
+        host.Stop();
+        return;
+    }
+    if(test==TouchbackPeerCase::Presentation){
         const auto initial=host.Runtime()->Snapshot();
         const auto controlled=initial.presentedSessions.front();
         const auto slot=std::find_if(initial.slots.begin(),initial.slots.end(),[&](const auto& s){return s.occupant==controlled;});

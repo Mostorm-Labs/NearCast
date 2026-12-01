@@ -620,6 +620,22 @@ struct ProductPresentationPipeline::Impl
         return primingResult;
     }
 
+    void ApplyVideoOutputCapsLocked()
+    {
+        // Keep layout coordinates and D3D11 memory while changing the
+        // compositor cadence. The range lets slower sources keep their rate.
+        auto fields = ",width=" + std::to_string(canvasWidth) +
+            ",height=" + std::to_string(canvasHeight) + ",pixel-aspect-ratio=1/1";
+        if (snapshot.videoFrameRateLimit != 0) {
+            fields += ",framerate=(fraction)[0/1," +
+                std::to_string(snapshot.videoFrameRateLimit) + "/1]";
+        }
+        GstCaps* caps = gst_caps_from_string(
+            ("video/x-raw(memory:D3D11Memory)" + fields + ";video/x-raw" + fields).c_str());
+        g_object_set(videoCapsFilter, "caps", caps, nullptr);
+        gst_caps_unref(caps);
+    }
+
     bool BuildPipelineLocked()
     {
         pipeline = gst_pipeline_new(kind == nearcast::presentation::MediaKind::Video
@@ -696,16 +712,9 @@ struct ProductPresentationPipeline::Impl
                 DestroyPipelineLocked();
                 return false;
             }
-            // Freeze the same pixel coordinate system used by GridLayoutEngine
-            // before the first source negotiates (and across graph rebuilds).
-            // Preserve the selected D3D11 memory path; never insert a download.
-            const auto dimensions = ",width=" + std::to_string(canvasWidth) +
-                ",height=" + std::to_string(canvasHeight) + ",pixel-aspect-ratio=1/1";
-            GstCaps* canvasCaps = gst_caps_from_string(
-                ("video/x-raw(memory:D3D11Memory)" + dimensions +
-                 ";video/x-raw" + dimensions).c_str());
-            g_object_set(videoCapsFilter, "caps", canvasCaps, nullptr);
-            gst_caps_unref(canvasCaps);
+            // Let an in-flight frame finish on the old caps during renegotiation.
+            gst_util_set_object_arg(G_OBJECT(videoCapsFilter), "caps-change-mode", "delayed");
+            ApplyVideoOutputCapsLocked();
             gst_bin_add_many(GST_BIN(pipeline), videoCapsFilter, sink, nullptr);
         }
         const bool linked = kind == nearcast::presentation::MediaKind::Audio
@@ -1142,6 +1151,7 @@ struct ProductPresentationPipeline::Impl
             canvasWidth = canvasWidthValue;
             canvasHeight = canvasHeightValue;
             snapshot.videoWindowHandle = kind == nearcast::presentation::MediaKind::Video ? videoWindowHandle : 0;
+            snapshot.videoFrameRateLimit = 0;
             bufferCapacity = std::max<std::size_t>(1, buffers);
             byteCapacity = std::max<std::size_t>(1, bytes);
             snapshot.pipelineEpoch = 1;
@@ -1431,6 +1441,24 @@ bool ProductPresentationPipeline::Start(PresentationClockDomainWinGst& clock,
 }
 
 void ProductPresentationPipeline::Stop() { impl_->Stop(); }
+
+std::future<bool> ProductPresentationPipeline::SetVideoFrameRateLimit(std::uint32_t maxFps)
+{
+    return impl_->graph.Invoke([this, maxFps]() {
+#if NEARCAST_ENABLE_GSTREAMER_RUNTIME
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (!impl_->started || !impl_->videoCapsFilter || maxFps > G_MAXINT) return false;
+        if (impl_->snapshot.videoFrameRateLimit != maxFps) {
+            impl_->snapshot.videoFrameRateLimit = maxFps;
+            impl_->ApplyVideoOutputCapsLocked();
+        }
+        return true;
+#else
+        (void)maxFps;
+        return false;
+#endif
+    });
+}
 
 std::future<BranchCommandResult> ProductPresentationPipeline::PrepareSyntheticBranch(
     const nearcast::presentation::SessionKey& session, std::uint64_t trackGeneration,

@@ -22,6 +22,7 @@ namespace {
 using Json=control::ControlJson;
 using Status=axent::control::ControlStatus;
 namespace gst=media::gstreamer::presentation;
+constexpr std::uint32_t kFullscreenTouchbackMaxFps = 30;
 ui::PresentationTopBarOptions TopBarOptions(const Json& settings){
     const auto& trigger=settings.at("topBarTrigger");
     auto timing=ui::TopBarTrigger::CanvasClick;
@@ -1086,6 +1087,15 @@ struct UnifiedCastHost::Impl {
             frame.localWebCastCode=web->PrivateLocalPairCode();frame.cloudWebCastCode=web->PrivateCloudPairCode();
             for(const auto& peer:web->WaitingForSharePeers())
                 frame.waitingShares.push_back(Json::array({peer.id,std::to_string(peer.generation)}).dump());
+        }
+        const bool touchbackActive = frame.touchbackMasterEnabled &&
+            std::any_of(frame.regions.begin(), frame.regions.end(), [](const auto& region) {
+                return region.geometry.visible && region.touchbackEffective;
+            });
+        const auto maxFps = touchbackActive && ui->WindowState().fullscreen
+            ? kFullscreenTouchbackMaxFps : 0;
+        if (state.videoPipeline.videoFrameRateLimit != maxFps) {
+            runtime->SetVideoFrameRateLimit(maxFps);
         }
         ui->Update(std::move(frame));
     }

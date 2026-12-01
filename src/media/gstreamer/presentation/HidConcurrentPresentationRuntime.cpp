@@ -1504,6 +1504,12 @@ void HidConcurrentPresentationRuntime::SetTouchbackLayoutProtection(
     runtime_->RequestPresentationPoll();
 }
 
+bool HidConcurrentPresentationRuntime::SetVideoFrameRateLimit(std::uint32_t maxFps)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    return runtime_->started && runtime_->video && runtime_->video->SetFrameRateLimit(maxFps).get();
+}
+
 bool HidConcurrentPresentationRuntime::SetMasterMuted(bool muted)
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);

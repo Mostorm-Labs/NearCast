@@ -283,8 +283,7 @@ struct PresentationControlsHost::Impl {
                 if(self.refreshAgain){self.refreshAgain=false;if(!self.interactionClosed)PostMessageW(self.window,updateMessage,0,0);}
             }
         } scope{*this,operatorVisibilityRevision};
-        // A sink can reorder its borrowed native video parent during reset.
-        // Keep both product surfaces above it, without repeated z-order churn.
+        // The caption stays first in z-order, including while it is hidden.
         if(dragSurface&&GetWindow(window,GW_CHILD)!=dragSurface)
             SetWindowPos(dragSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         if(chromeDragSurface&&GetWindow(overlay,GW_CHILD)!=chromeDragSurface&&GetWindow(overlay,GW_CHILD)!=toastSurface)
@@ -298,11 +297,10 @@ struct PresentationControlsHost::Impl {
             UpdateTouchbackAvailability();
             touchbackAvailable=true;touchbackEnabled=touchbackInput.Enabled();}
         UpdateGestureHalo();
-        // A GStreamer sink may insert/reorder a child HWND during a track
-        // reset. While touchback is armed the native gesture surface must be
-        // restored above that borrowed video child on every refresh.
-        if(touchbackEnabled&&sourceSurface)
-            SetWindowPos(sourceSurface,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        // A sink reset can raise its video parent. Restore gesture input just
+        // behind the caption only when their sibling order changes.
+        if(touchbackEnabled && sourceSurface && dragSurface && GetWindow(dragSurface,GW_HWNDNEXT)!=sourceSurface)
+            SetWindowPos(sourceSurface,dragSurface,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         auto next=ActivityKeys(latest);
         std::set<std::string> auth(latest.incomingRequests.begin(),latest.incomingRequests.end());
         const bool newAuth=std::any_of(auth.begin(),auth.end(),[&](const auto& key){return !authActivity.count(key);});

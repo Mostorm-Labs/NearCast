@@ -1622,6 +1622,79 @@ void nativeTouchProbe(std::string_view variant) {
     std::cout << "Standalone Win32 multi-touch frame delivered\n";
 }
 
+void touchbackWindowOrderHost(){
+    PresentationControlsHost host;
+    check(host.Start(false), "touchback window-order fixture starts");
+    const auto video = reinterpret_cast<HWND>(host.VideoWindowHandle());
+    const auto parent = GetParent(video);
+    const auto source = FindWindowExW(parent, nullptr, L"NearCastPresentationGestureSurface", nullptr);
+    const auto caption = FindWindowExW(parent, nullptr, L"NearCastPresentationDragSurface", nullptr);
+    check(video && parent && source && caption, "fixture has native video, gesture and caption windows");
+
+    const nearcast::presentation::PresentationControlTarget target{{"touchback-order", 1}, 0, 1, 1};
+    ControlsFrame frame;
+    auto& row = frame.regions.emplace_back();
+    row.target = target;
+    row.geometry = {0, 0, 0, 1280, 720};
+    row.protocol = "webcast";
+    row.desktopSource = row.touchbackSupported = true;
+    host.Update(frame);
+    check(host.RaiseWindow(), "touchback window-order fixture becomes visible");
+    SendMessageW(parent, WM_KEYDOWN, VK_F11, 0);
+    check(host.WindowState().fullscreen, "fixture enters fullscreen");
+    activateOwnedFixture(parent, false, FixtureActivation::VideoBody);
+    check(host.SetTouchbackEnabled(target, true), "fullscreen fixture arms input");
+    row.touchbackState = "active";
+    row.touchbackOptIn = row.touchbackRequested = row.touchbackEffective = true;
+    host.Update(frame);
+    SendMessageW(parent, WM_TIMER, 1, 0);
+    check(host.TouchbackEnabled(target) && !IsWindowVisible(caption), "fullscreen touchback is active with caption input hidden");
+
+    struct PositionTrace {
+        HWND parent, source, caption;
+        HHOOK hook = nullptr;
+        std::atomic<unsigned> changes{0};
+        static LRESULT CALLBACK Observe(int code, WPARAM w, LPARAM l){
+            if(code == HC_ACTION){
+                const auto& message = *reinterpret_cast<const CWPSTRUCT*>(l);
+                if(message.message == WM_WINDOWPOSCHANGING){
+                    const auto& position = *reinterpret_cast<const WINDOWPOS*>(message.lParam);
+                    auto* trace = static_cast<PositionTrace*>(GetPropW(GetParent(message.hwnd), L"NearCastTestTouchbackWindowOrder"));
+                    if(trace && (message.hwnd == trace->source || message.hwnd == trace->caption) && !(position.flags & SWP_NOZORDER))
+                        ++trace->changes;
+                }
+            }
+            return CallNextHookEx(nullptr, code, w, l);
+        }
+        ~PositionTrace(){
+            if(hook) UnhookWindowsHookEx(hook);
+            RemovePropW(parent, L"NearCastTestTouchbackWindowOrder");
+            SendMessageW(parent, WM_NULL, 0, 0);
+        }
+    } trace{parent, source, caption};
+    check(SetPropW(parent, L"NearCastTestTouchbackWindowOrder", &trace), "attach fixture window-order observer");
+    trace.hook = SetWindowsHookExW(WH_CALLWNDPROC, PositionTrace::Observe, nullptr, GetWindowThreadProcessId(parent, nullptr));
+    check(trace.hook != nullptr, "observe native z-order updates on the fixture UI thread");
+
+    const auto verifySteadyOrder = [&]{
+        const auto before = trace.changes.load();
+        for(int refresh = 0; refresh < 8; ++refresh) SendMessageW(parent, WM_TIMER, 1, 0);
+        const auto changes = trace.changes.load() - before;
+        std::cout << "Fullscreen touchback z-order updates during steady refreshes: " << changes << '\n';
+        check(changes == 0, "steady fullscreen touchback refreshes keep native input windows in place");
+    };
+    verifySteadyOrder();
+    check(SetWindowPos(video, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE),
+        "simulate a sink changing the video window order");
+    SendMessageW(parent, WM_TIMER, 1, 0);
+    RECT client{};
+    GetClientRect(parent, &client);
+    POINT body{client.right / 2, client.bottom / 2};
+    ClientToScreen(parent, &body);
+    check(WindowFromPoint(body) == source, "after a video reorder the gesture window still receives picture input");
+    verifySteadyOrder();
+}
+
 void touchbackModeHost(){
     const auto previousDpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     PresentationControlsHost host;check(host.Start(false),"touchback native fixture starts");
@@ -2551,6 +2624,7 @@ int main(int argc,char** argv){try{
     if(mode=="--source-contrast-only"){nativeSourceControlsMaterial(true,false,true);return 0;}
     if(mode=="--source-pattern-only"){nativeSourceControlsMaterial(true,false,false,true);return 0;}
     if(mode=="--native-touch-probe"){nativeTouchProbe(argc>2?argv[2]:"baseline");return 0;}
+    if(mode=="--touchback-window-order-only"){touchbackWindowOrderHost();return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--window-preferences-only"){windowPreferencesHost();return 0;}

@@ -20,6 +20,10 @@ bool VideoPresentationPipeline::Start(PresentationClockDomainWinGst& clock,
                                  config.presentationHeight, false, config.windowHandle);
 }
 void VideoPresentationPipeline::Stop() { impl_->pipeline.Stop(); }
+std::future<bool> VideoPresentationPipeline::SetFrameRateLimit(std::uint32_t maxFps)
+{
+    return impl_->pipeline.SetVideoFrameRateLimit(maxFps);
+}
 std::future<BranchCommandResult>
 VideoPresentationPipeline::PrepareSyntheticBranch(const nearcast::presentation::SessionKey& s,
                                                   std::uint64_t t, std::uint64_t b)

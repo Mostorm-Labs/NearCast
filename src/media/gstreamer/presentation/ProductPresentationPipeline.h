@@ -21,6 +21,7 @@ class ProductPresentationPipeline
                std::uint32_t canvasHeight = 0, bool audioDiagnostics = false,
                std::uintptr_t videoWindowHandle = 0);
     void Stop();
+    std::future<bool> SetVideoFrameRateLimit(std::uint32_t maxFps);
     std::future<BranchCommandResult>
     PrepareSyntheticBranch(const nearcast::presentation::SessionKey& session,
                            std::uint64_t trackGeneration, std::uint64_t slotBindingGeneration);

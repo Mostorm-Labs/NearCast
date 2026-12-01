@@ -467,10 +467,45 @@ void verifyNativeWindowAdmission()
                   << frame.top << '-' << frame.right << ',' << frame.bottom << std::endl;
         require(correct, "new/rejoined sources must fill the current native viewport without a manual resize");
     };
-    admit("first", 30);
+    auto requireOutputRate = [&](int expected, const char* message) {
+        const auto before = video.Snapshot().outputProgress;
+        auto* pad = gst_element_get_static_pad(nativeWindowSink, "sink");
+        require(pad != nullptr, "native sink exposes its negotiated video caps");
+        int numerator = 0, denominator = 0;
+        const auto matches = waitUntil([&]() {
+            feed();
+            auto* caps = gst_pad_get_current_caps(pad);
+            const bool correct = caps && gst_structure_get_fraction(
+                gst_caps_get_structure(caps, 0), "framerate", &numerator, &denominator) &&
+                numerator == expected * denominator;
+            if (caps) gst_caps_unref(caps);
+            return correct && video.Snapshot().outputProgress >= before + 3;
+        });
+        gst_object_unref(pad);
+        std::cout << "Native video output rate " << numerator << '/' << denominator << std::endl;
+        require(matches, message);
+    };
+    admit("first", 24);
     checkLayout("maximized-first-admission", 1920, 1080);
+    require(video.SetFrameRateLimit(30).get(), "apply a live video frame rate limit");
+    requireOutputRate(24, "a 30 FPS limit preserves a 24 FPS source cadence");
+    require(video.SetFrameRateLimit(0).get(), "clear the live video frame rate limit");
     admit("second", 60);
     checkLayout("maximized-second-admission", 1920, 1080);
+    requireOutputRate(60, "native video follows the fastest input with no limit");
+    const auto outputBefore = video.Snapshot();
+    require(video.SetFrameRateLimit(30).get(), "limit the live 60 FPS scene");
+    requireOutputRate(30, "native video negotiates a 30 FPS ceiling and keeps rendering");
+    require(video.SetFrameRateLimit(0).get(), "restore the normal presentation rate");
+    requireOutputRate(60, "removing the ceiling restores native presentation cadence");
+    const auto outputAfter = video.Snapshot();
+    require(outputAfter.pipelineEpoch == outputBefore.pipelineEpoch &&
+                outputAfter.baseTimeNs == outputBefore.baseTimeNs &&
+                std::all_of(handles.begin(), handles.end(), [&](const auto& handle) {
+                    const auto branch = video.Branch(handle);
+                    return branch && branch->state == BranchLifecycleState::Active;
+                }),
+            "live frame rate changes preserve the pipeline clock and active branches");
     require(video.Detach(handles.back()).get(), "second source must withdraw");
     handles.pop_back();
     checkLayout("maximized-withdrawal", 1920, 1080);

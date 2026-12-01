@@ -830,11 +830,40 @@ void captionDragHost(){
         check(!host.WindowState().fullscreen&&!host.WindowState().maximized&&
             (before.left!=after.left||before.top!=after.top),label);
     };
+    const auto fullscreenButtonPoint=[&]{
+        RECT client{};
+        GetClientRect(parent,&client);
+        const int inset=MulDiv(28,GetDpiForWindow(parent),96);
+        return POINT{client.right-inset,inset};
+    };
+    const auto fullscreenButtonVisible=[&]{
+        const auto point=fullscreenButtonPoint();
+        const auto region=CreateRectRgn(0,0,0,0);
+        const bool visible=host.ControlsVisible()&&GetWindowRgn(overlay,region)!=ERROR&&PtInRegion(region,point.x,point.y);
+        DeleteObject(region);
+        return visible;
+    };
+    const auto returnToFullscreen=[&]{
+        check(fullscreenButtonVisible(),"drag from fullscreen exposes the configured-off fullscreen button");
+        auto point=fullscreenButtonPoint();
+        ClientToScreen(parent,&point);
+        wait([&]{return nearcast::test::InvokePresentationButton(parent,point);},
+            "the temporary fullscreen button is clickable",2500);
+        wait([&]{return host.WindowState().fullscreen&&!fullscreenButtonVisible();},
+            "the button returns to fullscreen and honors the hidden setting again");
+        SendMessageW(video,WM_KEYDOWN,VK_ESCAPE,0);
+        check(!host.WindowState().fullscreen&&!fullscreenButtonVisible(),"a non-drag restore respects the hidden fullscreen button setting");
+    };
     drag("normal WebView immediate press-and-drag moves the actual native window");
+    check(host.SetTopBarOptions({TopBarTrigger::CanvasClick,false})&&!fullscreenButtonVisible(),
+        "ordinary window starts with the fullscreen button hidden");
     SendMessageW(video,WM_KEYDOWN,VK_F11,0);check(host.WindowState().fullscreen,"fullscreen drag starting state");
+    check(!fullscreenButtonVisible(),"fullscreen respects the hidden button setting before dragging");
     drag("fullscreen immediate press-and-drag restores and moves the actual native window");
+    returnToFullscreen();
     SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);check(host.WindowState().maximized,"maximized drag starting state");
     drag("maximized immediate press-and-drag restores and moves the actual native window");
+    check(!fullscreenButtonVisible(),"a drag from native maximized bounds respects the hidden fullscreen button setting");
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"isolated native touch injection available");
     const auto touchDrag=[&](const char* label,bool faded=false,bool delayed=false){
         POINT point{MulDiv(180,GetDpiForWindow(parent),96),MulDiv(24,GetDpiForWindow(parent),96)};ClientToScreen(parent,&point);
@@ -875,6 +904,7 @@ void captionDragHost(){
     touchDrag("normal touch immediate press-and-drag moves the actual native window");
     SendMessageW(video,WM_KEYDOWN,VK_F11,0);
     touchDrag("fullscreen touch immediate press-and-drag restores and moves the actual native window");
+    returnToFullscreen();
     SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
     touchDrag("maximized touch immediate press-and-drag restores and moves the actual native window");
     touchDrag("queued touch input is inspected only after native completion",false,true);
@@ -1620,6 +1650,79 @@ void nativeTouchProbe(std::string_view variant) {
         throw;
     }
     std::cout << "Standalone Win32 multi-touch frame delivered\n";
+}
+
+void touchbackWindowOrderHost(){
+    PresentationControlsHost host;
+    check(host.Start(false), "touchback window-order fixture starts");
+    const auto video = reinterpret_cast<HWND>(host.VideoWindowHandle());
+    const auto parent = GetParent(video);
+    const auto source = FindWindowExW(parent, nullptr, L"NearCastPresentationGestureSurface", nullptr);
+    const auto caption = FindWindowExW(parent, nullptr, L"NearCastPresentationDragSurface", nullptr);
+    check(video && parent && source && caption, "fixture has native video, gesture and caption windows");
+
+    const nearcast::presentation::PresentationControlTarget target{{"touchback-order", 1}, 0, 1, 1};
+    ControlsFrame frame;
+    auto& row = frame.regions.emplace_back();
+    row.target = target;
+    row.geometry = {0, 0, 0, 1280, 720};
+    row.protocol = "webcast";
+    row.desktopSource = row.touchbackSupported = true;
+    host.Update(frame);
+    check(host.RaiseWindow(), "touchback window-order fixture becomes visible");
+    SendMessageW(parent, WM_KEYDOWN, VK_F11, 0);
+    check(host.WindowState().fullscreen, "fixture enters fullscreen");
+    activateOwnedFixture(parent, false, FixtureActivation::VideoBody);
+    check(host.SetTouchbackEnabled(target, true), "fullscreen fixture arms input");
+    row.touchbackState = "active";
+    row.touchbackOptIn = row.touchbackRequested = row.touchbackEffective = true;
+    host.Update(frame);
+    SendMessageW(parent, WM_TIMER, 1, 0);
+    check(host.TouchbackEnabled(target) && !IsWindowVisible(caption), "fullscreen touchback is active with caption input hidden");
+
+    struct PositionTrace {
+        HWND parent, source, caption;
+        HHOOK hook = nullptr;
+        std::atomic<unsigned> changes{0};
+        static LRESULT CALLBACK Observe(int code, WPARAM w, LPARAM l){
+            if(code == HC_ACTION){
+                const auto& message = *reinterpret_cast<const CWPSTRUCT*>(l);
+                if(message.message == WM_WINDOWPOSCHANGING){
+                    const auto& position = *reinterpret_cast<const WINDOWPOS*>(message.lParam);
+                    auto* trace = static_cast<PositionTrace*>(GetPropW(GetParent(message.hwnd), L"NearCastTestTouchbackWindowOrder"));
+                    if(trace && (message.hwnd == trace->source || message.hwnd == trace->caption) && !(position.flags & SWP_NOZORDER))
+                        ++trace->changes;
+                }
+            }
+            return CallNextHookEx(nullptr, code, w, l);
+        }
+        ~PositionTrace(){
+            if(hook) UnhookWindowsHookEx(hook);
+            RemovePropW(parent, L"NearCastTestTouchbackWindowOrder");
+            SendMessageW(parent, WM_NULL, 0, 0);
+        }
+    } trace{parent, source, caption};
+    check(SetPropW(parent, L"NearCastTestTouchbackWindowOrder", &trace), "attach fixture window-order observer");
+    trace.hook = SetWindowsHookExW(WH_CALLWNDPROC, PositionTrace::Observe, nullptr, GetWindowThreadProcessId(parent, nullptr));
+    check(trace.hook != nullptr, "observe native z-order updates on the fixture UI thread");
+
+    const auto verifySteadyOrder = [&]{
+        const auto before = trace.changes.load();
+        for(int refresh = 0; refresh < 8; ++refresh) SendMessageW(parent, WM_TIMER, 1, 0);
+        const auto changes = trace.changes.load() - before;
+        std::cout << "Fullscreen touchback z-order updates during steady refreshes: " << changes << '\n';
+        check(changes == 0, "steady fullscreen touchback refreshes keep native input windows in place");
+    };
+    verifySteadyOrder();
+    check(SetWindowPos(video, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE),
+        "simulate a sink changing the video window order");
+    SendMessageW(parent, WM_TIMER, 1, 0);
+    RECT client{};
+    GetClientRect(parent, &client);
+    POINT body{client.right / 2, client.bottom / 2};
+    ClientToScreen(parent, &body);
+    check(WindowFromPoint(body) == source, "after a video reorder the gesture window still receives picture input");
+    verifySteadyOrder();
 }
 
 void touchbackModeHost(){
@@ -2551,6 +2654,7 @@ int main(int argc,char** argv){try{
     if(mode=="--source-contrast-only"){nativeSourceControlsMaterial(true,false,true);return 0;}
     if(mode=="--source-pattern-only"){nativeSourceControlsMaterial(true,false,false,true);return 0;}
     if(mode=="--native-touch-probe"){nativeTouchProbe(argc>2?argv[2]:"baseline");return 0;}
+    if(mode=="--touchback-window-order-only"){touchbackWindowOrderHost();return 0;}
     if(mode=="--touchback-only"){touchbackModeHost();return 0;}
     if(mode=="--webcast-code-only"){webcastCodeDisplayHost();return 0;}
     if(mode=="--window-preferences-only"){windowPreferencesHost();return 0;}

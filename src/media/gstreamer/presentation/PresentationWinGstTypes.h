@@ -282,6 +282,7 @@ struct ProductPipelineSnapshot
     MediaStageProgress sinkInput;
     AudioOutputDiagnostics audioOutput;
     std::uintptr_t videoWindowHandle = 0;
+    std::uint32_t videoFrameRateLimit = 0;
 };
 
 struct PipelineRebuildResult

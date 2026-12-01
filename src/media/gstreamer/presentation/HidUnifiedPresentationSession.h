@@ -324,6 +324,7 @@ class HidConcurrentPresentationRuntime
     bool SetPresentationLayout(bool presentation);
     // Product input intent scoped to exact, currently presented slot bindings.
     void SetTouchbackLayoutProtection(std::vector<nearcast::presentation::PresentationControlTarget> targets);
+    bool SetVideoFrameRateLimit(std::uint32_t maxFps);
     bool SetMasterMuted(bool muted);
     bool SetMeetingSettings(const nearcast::presentation::MeetingSettings&);
     bool SetAudioFocus(const nearcast::presentation::SessionKey& session);

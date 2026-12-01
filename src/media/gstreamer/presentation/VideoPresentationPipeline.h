@@ -19,6 +19,8 @@ class VideoPresentationPipeline
 
     bool Start(PresentationClockDomainWinGst& clock, const VideoPipelineConfig& config);
     void Stop();
+    // Zero restores the compositor's normal source-driven frame rate.
+    std::future<bool> SetFrameRateLimit(std::uint32_t maxFps);
     std::future<BranchCommandResult>
     PrepareSyntheticBranch(const nearcast::presentation::SessionKey& session,
                            std::uint64_t trackGeneration, std::uint64_t slotBindingGeneration);

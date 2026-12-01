@@ -760,7 +760,8 @@ int main(int argc,char** argv){try{
     if(mode=="--receiver-settings-ws-only"){CheckReceiverSettingsWs();return 0;}
     if(mode=="--touchback-master-only"){CheckTouchbackMaster();return 0;}
     if(mode=="--touchback-master-peer-only"){CheckTouchbackMasterPeer();return 0;}
-    if(mode=="--touchback-presentation-only"){CheckTouchbackMasterPeer(true);return 0;}
+    if(mode=="--touchback-presentation-only"){CheckTouchbackMasterPeer(TouchbackPeerCase::Presentation);return 0;}
+    if(mode=="--touchback-frame-rate-only"){CheckTouchbackMasterPeer(TouchbackPeerCase::FrameRate);return 0;}
     if(mode=="--touchback-window-pause-only"){CheckTouchbackWindowPause();CheckTouchbackWindowPause(true);return 0;}
     if(mode=="--touchback-input-mode-only"){CheckTouchbackWindowPause(false,false,true);return 0;}
     if(mode=="--touchback-monitor-switch-only"){CheckTouchbackWindowPause(false,true);return 0;}

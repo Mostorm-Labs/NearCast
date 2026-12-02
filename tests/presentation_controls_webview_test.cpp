@@ -846,13 +846,23 @@ void captionDragHost(){
     const auto returnToFullscreen=[&]{
         check(fullscreenButtonVisible(),"drag from fullscreen exposes the configured-off fullscreen button");
         auto point=fullscreenButtonPoint();
-        ClientToScreen(parent,&point);
-        wait([&]{return nearcast::test::InvokePresentationButton(parent,point);},
-            "the temporary fullscreen button is clickable",2500);
-        wait([&]{return host.WindowState().fullscreen&&!fullscreenButtonVisible();},
-            "the button returns to fullscreen and honors the hidden setting again");
-        SendMessageW(video,WM_KEYDOWN,VK_ESCAPE,0);
-        check(!host.WindowState().fullscreen&&!fullscreenButtonVisible(),"a non-drag restore respects the hidden fullscreen button setting");
+        check(ClientToScreen(parent,&point),"map the fullscreen button to the desktop");
+        const auto overControls=[&]{return GetAncestor(WindowFromPoint(point),GA_ROOT)==overlay;};
+        wait(overControls,"the owned controls receive input at the fullscreen button",2500);
+        POINT cursor{};
+        check(SetCursorPos(point.x,point.y)&&GetCursorPos(&cursor)&&
+            cursor.x==point.x&&cursor.y==point.y&&overControls(),"place the cursor on the owned fullscreen button");
+        INPUT click[2]{};
+        click[0].type=click[1].type=INPUT_MOUSE;
+        click[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;
+        click[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+        check(SendInput(2,click,sizeof(INPUT))==2,"click the temporary fullscreen button once");
+        wait([&]{return host.WindowState().fullscreen;},"clicking the button returns to fullscreen");
+        wait([&]{return !fullscreenButtonVisible();},"fullscreen honors the hidden button setting again");
+        // Dispatch Escape after the WebView's fullscreen callback can finish resizing the window.
+        check(PostMessageW(video,WM_KEYDOWN,VK_ESCAPE,0),"queue Escape on the presentation thread");
+        wait([&]{return !host.WindowState().fullscreen&&!fullscreenButtonVisible();},
+            "a non-drag restore respects the hidden fullscreen button setting");
     };
     drag("normal WebView immediate press-and-drag moves the actual native window");
     check(host.SetTopBarOptions({TopBarTrigger::CanvasClick,false})&&!fullscreenButtonVisible(),

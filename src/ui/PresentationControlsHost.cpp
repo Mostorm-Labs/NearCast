@@ -808,6 +808,12 @@ struct PresentationControlsHost::Impl {
         const bool button=m==WM_LBUTTONDOWN||m==WM_LBUTTONUP||m==WM_LBUTTONDBLCLK||m==WM_RBUTTONDOWN||m==WM_RBUTTONUP||m==WM_RBUTTONDBLCLK||m==WM_MBUTTONDOWN||m==WM_MBUTTONUP||m==WM_MBUTTONDBLCLK||m==WM_XBUTTONDOWN||m==WM_XBUTTONUP||m==WM_XBUTTONDBLCLK;
         if(m!=WM_MOUSEMOVE&&m!=WM_MOUSEWHEEL&&m!=WM_MOUSEHWHEEL&&!button)return false;
         if((GetMessageExtraInfo()&0xFFFFFF00)==0xFF515700)return button; // Touch/pen promoted mouse copies.
+        if(m==WM_MOUSEMOVE){
+            // Window refreshes can synthesize a move at the stationary cursor.
+            // Keep those notifications local to the receiver UI.
+            INPUT_MESSAGE_SOURCE source{};
+            if(GetCurrentInputMessageSource(&source)&&source.originId==IMO_SYSTEM&&source.deviceType==IMDT_UNAVAILABLE)return false;
+        }
         POINT point{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
         if(m!=WM_MOUSEWHEEL&&m!=WM_MOUSEHWHEEL)ClientToScreen(hwnd,&point);
         ScreenToClient(window,&point);

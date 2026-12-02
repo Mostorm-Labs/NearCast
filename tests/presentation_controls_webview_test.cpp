@@ -1762,15 +1762,20 @@ void touchbackModeHost(){
         WNDPROC original;
         std::atomic<UINT32> down{0},up{0};
         std::atomic<unsigned> completedUps{0};
+        std::atomic<LPARAM> systemMove{0};
         static LRESULT CALLBACK Dispatch(HWND window,UINT message,WPARAM w,LPARAM l){
             auto& self=*static_cast<TouchReceipt*>(GetPropW(window,L"NearCastTouchReceipt"));
             const auto id=GET_POINTERID_WPARAM(w);
             POINTER_INPUT_TYPE type{};
             const bool touchDown=message==WM_POINTERDOWN&&GetPointerType(id,&type)&&type==PT_TOUCH;
             const bool touchUp=message==WM_POINTERUP&&id==self.down;
+            INPUT_MESSAGE_SOURCE input{};
+            const bool systemMotion=message==WM_MOUSEMOVE&&GetCurrentInputMessageSource(&input)&&
+                input.originId==IMO_SYSTEM&&input.deviceType==IMDT_UNAVAILABLE;
             const auto result=CallWindowProcW(self.original,window,message,w,l);
             if(touchDown)self.down=id;
             if(touchUp){self.up=id;++self.completedUps;}
+            if(systemMotion)self.systemMove=l;
             return result;
         }
         explicit TouchReceipt(HWND value):window(value),original(reinterpret_cast<WNDPROC>(GetWindowLongPtrW(value,GWLP_WNDPROC))){
@@ -2005,7 +2010,31 @@ void touchbackModeHost(){
     }
     check(std::abs((haloRect.left+haloRect.right)/2-picture.x)<=1&&std::abs((haloRect.top+haloRect.bottom)/2-picture.y)<=1,"halo is centered on physical touch coordinates");
     if(SelfCaptureGuardEnabled()){DWORD affinity=0;check(GetWindowDisplayAffinity(halo,&affinity)&&affinity==0x11,"same-machine guard also excludes the independent input feedback halo");}
-    inject(POINTER_FLAG_UP);wait([&]{return !IsWindowVisible(halo);},"lifting finger hides halo immediately");host.TakeTouchSamples();
+    const auto gestureUps=receipt.completedUps.load();
+    inject(POINTER_FLAG_UP);
+    wait([&]{return receipt.completedUps.load()>gestureUps&&!IsWindowVisible(halo);},"lifting finger releases the gesture and hides the halo");
+    const auto mouseMove=[&](const auto& sample){
+        return sample.target==target&&sample.inputType==axent::input::Type::Mouse&&
+            sample.mouse.kind==axent::input::MouseKind::Move&&sample.mouse.buttons==0;
+    };
+    POINT parked{460,340};
+    check(ClientToScreen(source,&parked)&&WindowFromPoint(parked)==source,"system mouse fixture point belongs to the input surface");
+    // SetCursorPos generates a system notification without a mouse device.
+    check(SetCursorPos(parked.x,parked.y),"generate a system mouse notification after lifting the finger");
+    wait([&]{return receipt.systemMove.load()==MAKELPARAM(460,340);}, "the gesture surface dispatches the system mouse notification");
+    samples=host.TakeTouchSamples();
+    check(std::none_of(samples.begin(),samples.end(),mouseMove),"system mouse notifications cannot reposition the remote mouse after a gesture");
+
+    POINT moved{parked.x+60,parked.y+40};
+    check(WindowFromPoint(moved)==source,"mouse device motion stays on the input surface");
+    INPUT movement{};
+    movement.type=INPUT_MOUSE;
+    movement.mi.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
+    movement.mi.dx=MulDiv(moved.x-GetSystemMetrics(SM_XVIRTUALSCREEN),65535,GetSystemMetrics(SM_CXVIRTUALSCREEN)-1);
+    movement.mi.dy=MulDiv(moved.y-GetSystemMetrics(SM_YVIRTUALSCREEN),65535,GetSystemMetrics(SM_CYVIRTUALSCREEN)-1);
+    check(SendInput(1,&movement,sizeof(INPUT))==1,"fixture submits a mouse move with a device type");
+    wait([&]{const auto batch=host.TakeTouchSamples();return std::any_of(batch.begin(),batch.end(),mouseMove);},
+        "mouse device movement still reaches the remote target in gesture mode");
     TouchMouseSettings noHalo;noHalo.feedback=false;check(host.SetGestureSettings(target,noHalo),"native host applies halo setting");Sleep(20);
     inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);Sleep(70);check(!IsWindowVisible(halo),"disabled feedback stays hidden during touch");inject(POINTER_FLAG_UP);host.TakeTouchSamples();
     noHalo.feedback=true;check(host.SetGestureSettings(target,noHalo),"restore halo setting");Sleep(20);inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);

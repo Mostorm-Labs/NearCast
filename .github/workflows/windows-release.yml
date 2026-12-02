@@ -98,6 +98,10 @@ jobs:
       resume-new-host: ${{ steps.select.outputs.resume-new-host }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: http.https://github.com/.version
+          GIT_CONFIG_VALUE_0: HTTP/1.1
         with:
           path: .runner-selection
           persist-credentials: false

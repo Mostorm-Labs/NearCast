@@ -51,16 +51,21 @@ test('CI reservations persist across fresh source checkouts independently of run
   assert.equal((await reserveRemoteVersion({root:source})).build,155);
   const fresh=join(root,'fresh');git(['clone','--branch','main',bare,fresh]);
   const attempts = new Map([['ls-remote', 0], ['fetch', 0]]);
+  const handshakeFailures = [
+    'fatal: OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443',
+    'fatal: unable to access \'https://github.com/Mostorm-Labs/NearCast/\': schannel: failed to receive handshake, SSL/TLS connection failed',
+  ];
   const execute = childProcess.execFileSync;
   t.mock.method(childProcess, 'execFileSync', (program, args, options) => {
     const operation = args[0];
     if (program === 'git' && options?.cwd === fresh && attempts.has(operation)) {
       const count = attempts.get(operation) + 1;
       attempts.set(operation, count);
-      if (count === 1) {
+      const stderr = handshakeFailures[count - 1];
+      if (stderr) {
         throw Object.assign(Error('Git remote connection interrupted'), {
           status: 128,
-          stderr: 'fatal: OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to github.com:443',
+          stderr,
         });
       }
     }
@@ -70,8 +75,8 @@ test('CI reservations persist across fresh source checkouts independently of run
   syncBuiltinESMExports();
   try {
     assert.equal((await reserveRemoteVersion({root:fresh})).build,156);
-    assert.deepEqual([...attempts.values()], [2, 2]);
-    assert.equal(sleep.mock.callCount(), 2);
+    assert.deepEqual([...attempts.values()], [3, 3]);
+    assert.equal(sleep.mock.callCount(), 4);
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();

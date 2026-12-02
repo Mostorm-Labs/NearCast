@@ -352,7 +352,8 @@ jobs:
             $parts = $logical.Split('.') | ForEach-Object { [uint64]$_ }
             if ($parts[0] -gt 255 -or $parts[1] -gt 255 -or $parts[2] -gt 65535) { throw 'Logical version exceeds Windows Installer ProductVersion limits' }
             $ErrorActionPreference = 'Stop'
-            git fetch origin main --tags
+            node scripts/release-git-read.mjs fetch origin main --tags
+            if ($LASTEXITCODE -ne 0) { throw 'Could not refresh the remote release source' }
             if ((git rev-parse HEAD) -ne (git rev-parse origin/main)) { throw 'Release source must be current origin/main' }
             $reserved = node scripts/build-version.mjs reserve $logical | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0 -or $reserved.logicalVersion -ne $logical -or !$reserved.build) {
@@ -360,7 +361,7 @@ jobs:
             }
             $build = $reserved.build
             $tag = "v$logical.$build"
-            $existing = @(git ls-remote --tags --refs origin 'refs/tags/v*')
+            $existing = @(node scripts/release-git-read.mjs ls-remote --tags --refs origin 'refs/tags/v*')
             if ($LASTEXITCODE -ne 0) { throw 'Could not verify remote release tags' }
             $versions = @($existing | ForEach-Object {
               $name = ($_ -split "`t")[-1] -replace '^refs/tags/', ''

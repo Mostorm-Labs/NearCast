@@ -4,6 +4,10 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
 const retryDelaysMs = [12_000, 24_000];
+const retryableTlsErrors = [
+  'SSL_ERROR_SYSCALL',
+  'schannel: failed to receive handshake, SSL/TLS connection failed',
+];
 
 export async function readRemoteGit(args, cwd = process.cwd()) {
   const operation = args[0];
@@ -16,7 +20,8 @@ export async function readRemoteGit(args, cwd = process.cwd()) {
       return execFileSync('git', args, {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
     } catch (error) {
       const delay = retryDelaysMs[attempt];
-      if (delay === undefined || !String(error.stderr).includes('SSL_ERROR_SYSCALL')) throw error;
+      const stderr = String(error.stderr);
+      if (delay === undefined || !retryableTlsErrors.some(message => stderr.includes(message))) throw error;
       console.warn(`Git ${operation} TLS connection failed. Retrying in ${delay / 1000}s.`);
       await sleep(delay);
     }

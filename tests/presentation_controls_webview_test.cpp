@@ -253,7 +253,7 @@ void pageBehavior(){
     nlohmann::json frame={{"type","frame"},{"locale","en"},{"internalDebug",true},{"rows",nlohmann::json::array({row})}};
     frame["window"]={{"visible",true},{"maximized",false},{"fullscreen",false},
         {"bounds",{{"x",0},{"y",0},{"width",1280},{"height",56}}}};
-    frame["touchback"]={{"capability",{{"inputTypes",{"touch"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast"}}}},{"available",true},{"enabled",false},{"targets",nlohmann::json::array({{{"target",target},{"receiverOptIn",false},{"controllerRequested",false},{"effectiveEnabled",false},{"lifecycleState","inactive"}}})}};
+    frame["touchback"]={{"capability",{{"inputTypes",{"touch"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast"}}}},{"available",true},{"enabled",false},{"masterEnabled",true},{"targets",nlohmann::json::array({{{"target",target},{"receiverOptIn",false},{"controllerRequested",false},{"effectiveEnabled",false},{"lifecycleState","inactive"}}})}};
     // Dummy secrets only. Codes share the reveal/fade lifecycle of the top bar.
     frame["pairing"]={
         {"bounds",{{"x",116},{"y",6},{"width",1048},{"height",44}}},

@@ -1,13 +1,12 @@
 #pragma once
 #include <string>
 namespace nearcast::ui {
-// Separate literals stay below MSVC's wide-string literal limit.
 inline std::wstring SourceControlAssetsScript(){
-    return std::wstring(LR"NCICON(const sourceTouchIcon='@NEARCAST_SOURCE_ICON_touchback@';)NCICON")
-        +LR"NCICON(const sourceFullscreenIcon='@NEARCAST_SOURCE_ICON_fullscreen@';)NCICON"
-        +LR"NCICON(const sourceFullscreenExitIcon='@NEARCAST_SOURCE_ICON_fullscreen_exit@';)NCICON"
-        +LR"NCICON(const sourceTouchOnIcon='@NEARCAST_SOURCE_ICON_touchback_on@';)NCICON"
-        +LR"NCICON(const sourceAudioOnIcon='@NEARCAST_SOURCE_ICON_audio_on@';)NCICON"
-        +LR"NCICON(const sourceAudioOffIcon='@NEARCAST_SOURCE_ICON_audio_off@';)NCICON";
+    return std::wstring(L"const sourceTouchIcon='" @NEARCAST_SOURCE_ICON_touchback@ L"';")
+        + L"const sourceFullscreenIcon='" @NEARCAST_SOURCE_ICON_fullscreen@ L"';"
+        + L"const sourceFullscreenExitIcon='" @NEARCAST_SOURCE_ICON_fullscreen_exit@ L"';"
+        + L"const sourceTouchOnIcon='" @NEARCAST_SOURCE_ICON_touchback_on@ L"';"
+        + L"const sourceAudioOnIcon='" @NEARCAST_SOURCE_ICON_audio_on@ L"';"
+        + L"const sourceAudioOffIcon='" @NEARCAST_SOURCE_ICON_audio_off@ L"';";
 }
 }

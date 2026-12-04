@@ -39,7 +39,10 @@ void CheckCurrentCodes(const std::filesystem::path& data) {
     while(!host.WebCast()->Snapshot().localReady&&std::chrono::steady_clock::now()<until){host.Poll();std::this_thread::sleep_for(5ms);}
     auto local=query("webcast");require(local["backend"]=="local"&&local["pinCode"]==host.WebCast()->PrivateLocalPairCode(),"local fallback query matches owned local service");
     wire->opened();host.Poll();wire->message(R"({"type":"restored","roomId":"r","userId":"h","hostUserId":"h","needsRenegotiation":false})");host.Poll();
-    require(query("webcast")["backend"]=="cloud"&&!query("webcast")["hasPinCode"],"restored cloud never substitutes stale cloud or unselected local code");
+    const auto awaitingCloudCode=query("webcast");
+    const auto& cloudCode=awaitingCloudCode["backends"]["cloud"];
+    require(awaitingCloudCode["backend"]=="local"&&awaitingCloudCode["pinCode"]==local["pinCode"]&&
+        cloudCode["hasPinCode"]==false&&!cloudCode.contains("pinCode"),"local code stays selected while restored cloud waits for a fresh code");
     wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"C003"})");host.Poll();
     require(query("webcast")["backend"]=="cloud"&&query("webcast")["pinCode"]=="C003","cloud recovery selects refreshed cloud code");
     const auto both=query("webcast");

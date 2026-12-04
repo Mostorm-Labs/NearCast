@@ -780,7 +780,12 @@ void captionDragHost(){
         RestoreInput(){GetCursorPos(&cursor);}
         ~RestoreInput(){INPUT up{};up.type=INPUT_MOUSE;up.mi.dwFlags=MOUSEEVENTF_LEFTUP;SendInput(1,&up,sizeof(up));SetCursorPos(cursor.x,cursor.y);if(IsWindow(foreground))SetForegroundWindow(foreground);}
     } restore;
-    SetWindowPos(parent,nullptr,100,100,1000,700,SWP_NOZORDER|SWP_NOACTIVATE);
+    const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
+    // Leave room for the drag to move the top-right control on small desktops.
+    constexpr LONG dragClearance=100;
+    check(SetWindowPos(parent,nullptr,bounds.left,bounds.top,
+        bounds.right-bounds.left-dragClearance,bounds.bottom-bounds.top-dragClearance,
+        SWP_NOZORDER|SWP_NOACTIVATE),"size the owned window with room for caption drag");
     ControlsFrame frame;frame.pairing={{"WebCast","TEST",""}};host.Update(frame);
     check(host.RaiseWindow(),"isolated drag fixture raised");
     SetWindowPos(video,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
@@ -847,6 +852,7 @@ void captionDragHost(){
         check(fullscreenButtonVisible(),"drag from fullscreen exposes the configured-off fullscreen button");
         auto point=fullscreenButtonPoint();
         check(ClientToScreen(parent,&point),"map the fullscreen button to the desktop");
+        check(MonitorFromPoint(point,MONITOR_DEFAULTTONULL)!=nullptr,"the fullscreen button is on a display after the drag");
         const auto overControls=[&]{return GetAncestor(WindowFromPoint(point),GA_ROOT)==overlay;};
         wait(overControls,"the owned controls receive input at the fullscreen button",2500);
         POINT cursor{};

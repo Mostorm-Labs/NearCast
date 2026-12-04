@@ -57,7 +57,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #layout-toggle .layout-symbol-art{display:block;position:absolute;left:0;top:0;width:48px;height:48px;transform:scale(calc(1 / 3));transform-origin:0 0}
 #layout-toggle .layout-symbol-art img{display:block;position:absolute;left:0;top:0}
 #meeting-toggle{position:absolute;left:60px;top:6px;width:44px!important;flex-basis:44px!important}
-#layout-menu{position:absolute;left:8px;top:60px;width:260px;height:328px;max-width:calc(100% - 16px);max-height:calc(100% - 68px);padding:calc(64px / 3);border:1px solid rgba(255,255,255,.2);border-radius:16px;background:var(--rx-matte-fill);color:#fff;z-index:6;overflow:auto;scrollbar-width:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+)html" LR"html(#layout-menu{position:absolute;left:8px;top:60px;width:260px;height:328px;max-width:calc(100% - 16px);max-height:calc(100% - 68px);padding:calc(64px / 3);border:1px solid rgba(255,255,255,.2);border-radius:16px;background:var(--rx-matte-fill);color:#fff;z-index:6;overflow:auto;scrollbar-width:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 #layout-menu[hidden],#layout-toggle[hidden]{display:none}
 #layout-choices{display:flex;align-items:flex-start;gap:16px}
 #layout-menu .layout-choice{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:calc(16px / 3);width:0;min-width:0;height:auto;flex:1 1 0;border:0;padding:0;border-radius:calc(16px / 3);background:none;backdrop-filter:none;-webkit-backdrop-filter:none;outline:0;box-shadow:none;color:#94a3b8;font-size:calc(32px / 3);font-weight:500;line-height:14px}
@@ -306,7 +306,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   }
   document.getElementById('settings-layout').addEventListener('click',()=>selectSection('layout'));
   document.getElementById('settings-input').addEventListener('click',()=>selectSection('input'));
-  function updateSettings(){
+)html" LR"html(  function updateSettings(){
     const hasInput=true,hasLayout=!!meeting?.supported;
     if(settingsSection==='input'&&!hasInput)settingsSection='layout';
     if(settingsSection==='layout'&&!hasLayout)settingsSection='input';

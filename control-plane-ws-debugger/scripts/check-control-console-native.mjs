@@ -68,7 +68,7 @@ try {
   await page.waitForFunction(count=>document.querySelectorAll('[data-apply]:enabled').length===count,settingDefinitions.length);
   await page.waitForFunction(()=>document.querySelector('[data-touchback-master]')?.disabled===false);
   await openModule('Remote control');
-  assert.match(await page.locator('[data-touchback-master]').innerText(),/On/,'actual AXTP master response reaches the console');
+  assert.equal(await page.locator('[data-touchback-master]').innerText(),'Receiver input: Off','actual AXTP master starts disabled in the console');
   assert.equal(await page.locator('[data-touchback-refresh]').isEnabled(),true);
   assert.equal(await page.locator('.source-card').count(),0);
   await openModule('Receiver settings');

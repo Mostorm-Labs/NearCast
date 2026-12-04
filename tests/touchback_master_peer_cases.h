@@ -17,7 +17,8 @@ void CheckTouchbackMasterPeer(TouchbackPeerCase test=TouchbackPeerCase::Master){
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     std::string error;require(host.Start(std::move(options),error),"hidden master peer product starts");
     wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"1234","maxMembers":32})");host.Poll();
-    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();
+    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");
+    wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"2345"})");host.Poll();
     webcast_fixture::Sender sender;typed_input_fixture::Server endpoint([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;endpoint.mouseSupported=true;
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     incoming("offer",sender.Offer());
@@ -29,7 +30,13 @@ void CheckTouchbackMasterPeer(TouchbackPeerCase test=TouchbackPeerCase::Master){
         for(const auto& text:data){const auto j=Json::parse(text);if(j.value("action","")=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);else endpoint.product(j);}
         if(sender.Open()&&!sourceSent){sender.Send(endpoint.sourceInfo());sender.Send(endpoint.source());sourceSent=true;}
         require(host.Poll(),"hidden master peer polls");
-        while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
+        while(!wire->sent.empty()){
+            auto j=std::move(wire->sent.front());wire->sent.pop_front();
+            if(j["type"]=="answer")sender.Apply("answer",j["answer"]);
+            else if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);
+            else if(j["type"]=="refresh_code")wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"3456"})");
+            else if(j["type"]=="ping")wire->message(Json{{"type","pong"},{"ts",j["ts"]}}.dump());
+        }
     };
     auto wait=[&](auto condition,const char* message){const auto until=GetTickCount64()+15000;while(GetTickCount64()<until){pump();if(condition())return;Sleep(5);}throw std::runtime_error(message);};
     wait([&]{return sender.Open();},"real WebRTC control channel opens");
@@ -37,6 +44,11 @@ void CheckTouchbackMasterPeer(TouchbackPeerCase test=TouchbackPeerCase::Master){
     wait([&]{return endpoint.ready&&!endpoint.target.is_null()&&!host.Runtime()->Snapshot().presentedSessions.empty();},"media and typed handshake bind exact target");
     Rpc rpc(host);const auto state=[&]{const auto s=rpc.Snapshot();require(s.at("touchback").size()==1,"one master peer route");return s.at("touchback").at(0);};
     require(!state().at("receiverOptIn").get<bool>(),"new sender starts without route consent");
+    endpoint.requestControl(true);
+    wait([&]{return !endpoint.productResponses.empty();},"sender receives the startup master-off response");
+    require(!endpoint.productResponses.back().at("status").at("ok").get<bool>()&&endpoint.activeStream==0&&
+        !state().at("receiverOptIn").get<bool>(),"a sender cannot open or authorize a route with the master off");
+    rpc.Success("cast.setTouchbackMaster",{{"enabled",true},{"commandId","enable-master-for-test"}});
     endpoint.requestControl(true);
     wait([&]{return endpoint.activeStream!=0&&state().at("lifecycleState")=="active";},"sender initiation grants exact route and RX opens the typed stream");
     require(state().at("receiverOptIn").get<bool>()&&state().at("controllerRequested").get<bool>(),"sender request updates RX switch intent without local dialog");

@@ -110,7 +110,7 @@ struct UnifiedCastHost::Impl {
     std::unique_ptr<control::UnifiedRuntimeControl> adapter;
     std::unique_ptr<control::UnifiedControlService> control;
     control::TouchbackControl touchback;
-    bool touchbackMasterEnabled=true;
+    bool touchbackMasterEnabled=false;
     std::uint64_t touchbackMasterRevision=0;
     struct ConsentRequest {std::string id;std::chrono::steady_clock::time_point started;};
     std::map<std::string,ConsentRequest> consentRequests;
@@ -1106,7 +1106,7 @@ UnifiedCastHost::~UnifiedCastHost(){Stop();}
 bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
     auto& s=*impl_;if(!s.stopped){error="host already started";return false;}
     s.options=std::move(options);s.stopped=false;s.receiverObservations.clear();s.uiOperations.clear();s.failedProviders.clear();error.clear();
-    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;s.touchbackRequests.clear();s.touchbackOptIn.clear();s.touchbackAttempted.clear();s.touchbackCleanupAttempted.clear();s.touchbackRebinding.clear();s.touchbackFailures.clear();s.inputModes.clear();s.gestureSettings.clear();s.inputModeSwitching.clear();s.inputModeFailed.clear();s.pendingTouchbackStreams.clear();s.consentRequests.clear();s.touchbackMasterEnabled=true;s.touchbackMasterRevision=0;s.touchback=control::TouchbackControl{};
+    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;s.touchbackRequests.clear();s.touchbackOptIn.clear();s.touchbackAttempted.clear();s.touchbackCleanupAttempted.clear();s.touchbackRebinding.clear();s.touchbackFailures.clear();s.inputModes.clear();s.gestureSettings.clear();s.inputModeSwitching.clear();s.inputModeFailed.clear();s.pendingTouchbackStreams.clear();s.consentRequests.clear();s.touchbackMasterEnabled=false;s.touchbackMasterRevision=0;s.touchback=control::TouchbackControl{};
     {std::lock_guard<std::mutex> lock(s.requestsMutex);s.requests.clear();s.requestsClosed=false;}
     try {
         auto config=control::DefaultUnifiedControlOptions();
@@ -1137,6 +1137,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         s.appliedWindowPreferences=Json::object();
         if(s.options.controls){
             s.ui=std::make_unique<ui::PresentationControlsHost>();
+            s.ui->SetTouchbackMasterEnabled(s.touchbackMasterEnabled);
             if(!s.ui->Start(s.options.visible,TopBarOptions(s.startup),s.startup.at("startupWindowMode")=="fullscreen"))
                 throw std::runtime_error(s.ui->Error());
             for(const auto* field:control::kTopBarVisibilityFields)

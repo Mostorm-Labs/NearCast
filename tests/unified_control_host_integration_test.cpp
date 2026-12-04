@@ -194,17 +194,23 @@ void CheckTouchbackMaster(){
     std::string error;require(host.Start(std::move(options),error),"master fixture starts without protocols or user windows");
     Rpc rpc(host);const auto cap=rpc.Success("cast.getControlCapabilities",Json::object());
     require(std::find(cap["methods"].begin(),cap["methods"].end(),"cast.setTouchbackMaster")!=cap["methods"].end(),"master methods are advertised on actual AXTP endpoint");
-    require(rpc.Success("cast.getTouchbackMaster",Json::object()).at("enabled").get<bool>(),"master initially enabled without granting a route");
-    const Json off={{"enabled",false},{"commandId","master-off"}};
-    require(!rpc.Success("cast.setTouchbackMaster",off).at("enabled").get<bool>(),"standard AXTP route disables master");
-    const auto disabled=rpc.Success("cast.setTouchbackMaster",off);
-    require(disabled.at("revision")=="1"&&!disabled.at("enabled").get<bool>(),"master replay is idempotent on product owner");
-    require(!rpc.Call("cast.setTouchbackMaster",{{"enabled",true},{"commandId","master-off"}}).at("status").at("ok").get<bool>(),"conflicting master command cannot enable input");
-    require(rpc.Success("cast.setTouchbackMaster",{{"enabled",true},{"commandId","master-on"}}).at("revision")=="2","new command restores master without route authorization");
+    const auto initial=rpc.Success("cast.getTouchbackMaster",Json::object());
+    require(!initial.at("enabled").get<bool>()&&initial.at("revision")=="0","master starts disabled");
+    const Json on={{"enabled",true},{"commandId","master-on"}};
+    const auto enabled=rpc.Success("cast.setTouchbackMaster",on);
+    require(enabled.at("enabled").get<bool>()&&enabled.at("revision")=="1","standard AXTP route enables master without a source");
+    require(rpc.Success("cast.setTouchbackMaster",on)==enabled,"master replay is idempotent on product owner");
+    require(!rpc.Call("cast.setTouchbackMaster",{{"enabled",false},{"commandId","master-on"}}).at("status").at("ok").get<bool>(),"conflicting master command cannot disable input");
+    const auto off=rpc.Success("cast.setTouchbackMaster",{{"enabled",false},{"commandId","master-off"}});
+    require(!off.at("enabled").get<bool>()&&off.at("revision")=="2","new command disables master");
+    const auto eventDeadline=std::chrono::steady_clock::now()+2s;
+    while(rpc.Events("cast.touchbackMasterChanged")<2&&std::chrono::steady_clock::now()<eventDeadline){
+        host.Poll();std::this_thread::sleep_for(5ms);
+    }
     require(rpc.Events("cast.touchbackMasterChanged")==2,"standard master event emitted once per actual change");
-    auto stale=Json{{"enabled",false},{"commandId","stale-master"},{"controlVersion",1},{"runtimeInstanceId",control::NewControlUuid()}};
-    require(!rpc.Call("cast.setTouchbackMaster",stale).at("status").at("ok").get<bool>(),"stale runtime cannot disable current master");
-    require(rpc.Success("cast.getTouchbackMaster",Json::object()).at("enabled").get<bool>(),"stale runtime leaves master unchanged");
+    auto stale=Json{{"enabled",true},{"commandId","stale-master"},{"controlVersion",1},{"runtimeInstanceId",control::NewControlUuid()}};
+    require(!rpc.Call("cast.setTouchbackMaster",stale).at("status").at("ok").get<bool>(),"stale runtime cannot enable current master");
+    require(!rpc.Success("cast.getTouchbackMaster",Json::object()).at("enabled").get<bool>(),"stale runtime leaves master disabled");
     host.Stop();std::cout<<"Actual AXTP receiver master query, mutation, replay and conflict passed\n";
 }
 void CheckStartupSelections(const std::filesystem::path& data) {
@@ -619,6 +625,7 @@ void Run() {
     require(rpc.Done(airStop)["state"]=="applied","AirPlay exact control reaches real protocol disconnect");
     wait([&]{return host.AirPlayService()->snapshots().empty();},"AirPlay protocol closed evidence");
     require(host.Hid()->Snapshot().provider.activeProjectionCount==1 && host.WebCast()->Snapshot().nativePeers==1,"AirPlay stop preserves HID and WebCast");
+    rpc.Success("cast.setTouchbackMaster",{{"enabled",true},{"commandId","enable-master-for-hid-capability-test"}});
     const auto before=rpc.Snapshot();const auto hidTarget=TargetFor(before,"hid"),webTarget=TargetFor(before,"webcast");
     const Json hidInputTarget={{"sessionId",hidTarget.at("session").at("id")},{"sessionGeneration",hidTarget.at("session").at("generation")},
         {"slotId",std::to_string(hidTarget.at("slotId").get<unsigned>())},{"bindingGeneration",hidTarget.at("bindingGeneration")},{"lifecycleGeneration",hidTarget.at("lifecycleGeneration")}};

@@ -32,8 +32,11 @@ int main(){try{
     limited.Open("owner",true,"",1);auto one=get(limited.Receive("owner",R"({"type":"create_room","maxMembers":1})",2),"created");
     limited.Open("first",false,"",3);auto first=limited.Receive("first",Json{{"type","join"},{"pairCode",one["pairCode"]}}.dump(),4);
     const auto next=get(first,"code_updated")["pairCode"];limited.Open("second",false,"",5);
+    limited.SetDisplayName("Renamed LAN receiver");
     check(get(limited.Receive("second",Json{{"type","join"},{"pairCode",next}}.dump(),6),"join_failed")["reason"]=="room_full","room ingress capacity is enforced without creating a phantom join");
     auto left=limited.Receive("first",R"({"type":"peer_leave"})",7);check(get(left,"member_left","owner")["userId"]==get(first,"joined","first")["userId"],"existing receiver peer_leave releases its exact member");
-    check(get(limited.Receive("second",Json{{"type","join"},{"pairCode",next}}.dump(),8),"joined","second")["roomId"]==one["roomId"],"leaving actually frees the room slot");
+    const auto afterRename=get(limited.Receive("second",Json{{"type","join"},{"pairCode",next}}.dump(),8),"joined","second");
+    check(afterRename["roomId"]==one["roomId"]&&afterRename["RoomName"]=="Renamed LAN receiver",
+        "new senders read the updated name in the same existing LAN room");
     std::cout<<"Local WebCast roles, pairing, relay, restore, TTL, bounds and shutdown passed\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

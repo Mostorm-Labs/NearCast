@@ -36,6 +36,7 @@ public:
     LocalWebCastBackend();
     ~LocalWebCastBackend();
     bool Start(const LocalWebCastOptions&);
+    void SetDisplayName(const std::string& name);
     void Poll();
     void UpdateAvailability(bool localReady,bool cloudReady);
     void Stop();

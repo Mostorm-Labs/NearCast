@@ -12,6 +12,7 @@ Json bounded(const std::string& text){
 }
 }
 LocalWebCastSignaling::LocalWebCastSignaling(std::function<std::string(unsigned)> random):random_(std::move(random)){}
+void LocalWebCastSignaling::SetDisplayName(std::string name){displayName_=std::move(name);}
 void LocalWebCastSignaling::Send(LocalSignalDeliveries& out,const std::string& id,Json message)const {
     auto i=clients_.find(id);if(i!=clients_.end()&&!i->second.connection.empty())out.push_back({i->second.connection,std::move(message)});
 }
@@ -63,7 +64,7 @@ LocalSignalDeliveries LocalWebCastSignaling::Receive(const std::string& connecti
         if(!c.receiver||(!host_.empty()&&host_!=c.id)){Error(out,c,"not_allowed");return out;}
         ClearRoom(out);host_=c.id;room_=random_(24);name_=value(j,"name");code_=random_(4);
         const auto max=j.value("maxMembers",Json(32));maxMembers_=max.is_number_integer()&&max>=1&&max<=32?max.get<unsigned>():32;
-        Send(out,c.id,{{"type","created"},{"roomId",room_},{"pairCode",code_},{"hostUserId",host_},{"userId",c.id},{"name",name_},{"maxMembers",maxMembers_}});return out;
+        Send(out,c.id,{{"type","created"},{"roomId",room_},{"pairCode",code_},{"hostUserId",host_},{"userId",c.id},{"name",RoomName()},{"maxMembers",maxMembers_}});return out;
     }
     if(type=="join"){
         if(c.receiver){Error(out,c,"not_allowed");return out;}
@@ -73,7 +74,7 @@ LocalSignalDeliveries LocalWebCastSignaling::Receive(const std::string& connecti
         const auto count=std::count_if(clients_.begin(),clients_.end(),[](const auto& p){return p.second.member;});
         if(!c.member&&count>=maxMembers_){Send(out,c.id,{{"type","join_failed"},{"reason","room_full"},{"userId",c.id}});return out;}
         c.member=true;c.name=value(j,"name");if(c.token.empty()){c.token=random_(48);Send(out,c.id,{{"type","reconnection_token"},{"token",c.token}});}
-        Json joined={{"type","joined"},{"roomId",room_},{"hostUserId",host_},{"userId",c.id},{"userName",c.name},{"RoomName",name_}};
+        Json joined={{"type","joined"},{"roomId",room_},{"hostUserId",host_},{"userId",c.id},{"userName",c.name},{"RoomName",RoomName()}};
         Send(out,host_,joined);Send(out,c.id,joined);Rotate(out);return out;
     }
     if(type=="leave"||type=="peer_leave"){Remove(out,c.id,"sender_left");Send(out,c.id,{{"type","left"},{"userId",c.id}});return out;}

@@ -94,7 +94,8 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     wire->message(R"({"type":"reconnection_token","token":"private-fixture-token"})");
     wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"4321","maxMembers":32})");host.Poll();
     check(host.PrivatePairCode()=="4321","pair code available through private owner API only");
-    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();
+    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");
+    wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"4322"})");host.Poll();
     check(host.Snapshot().nativePeers==1&&runtime->Snapshot().sessionCount==0,"data-only join must not occupy a visible slot");
     check(host.WaitingForSharePeers().empty(),"room membership alone cannot show a connected waiting guide");
     check(wire->refreshes==0,"data-only admission is not a successful-casting refresh trigger");
@@ -135,6 +136,7 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     // host.Poll. Let the serial host consume that presentation on its next tick.
     wait([&]{return host.WaitingForSharePeers().empty();},"first actual video removes pre-share guidance");
     wait([&]{return wire->refreshes==1;},"new source reaching actual presentation requests a fresh authoritative code");
+    wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"4323"})");host.Poll();
     const auto codeRefreshVideo=host.Snapshot().videoBuffers;
     wait([&]{return host.Snapshot().videoBuffers>codeRefreshVideo+5;},"continue media after fresh-code request");
     check(wire->refreshes==1,"subsequent frames do not rotate the pairing code repeatedly");

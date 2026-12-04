@@ -327,6 +327,8 @@ HID 多设备状态位于 `deviceInventory`：`selectedKey` 是当前 NearCast
 
 AirPlay 认证中或投屏中如果不允许立即改名，应通过 AXTP response `status.ok=false` 或 `publishState="pending"/"failed"` 等协议字段表达，不再新增 ad hoc wrapper 字段。
 
+AirPlay 应用新名称后，RX 会同步更新 WebCast Local 的 `_nearcast._tcp` 服务实例、TXT `display` 和房间名称。WebCast Cloud 会等发送端离开后，用新名称重建空闲房间并更新投屏码。响应中的 `publishState` 表示 AirPlay 的发布状态。
+
 ## 6. Audio
 
 ### 6.1 `cast.getAudio`

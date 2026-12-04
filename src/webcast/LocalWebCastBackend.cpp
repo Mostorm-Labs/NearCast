@@ -288,6 +288,7 @@ bool LocalWebCastBackend::Start(const LocalWebCastOptions& options){
         s.bindAddress=options.bindAddress;s.codeDisplay=options.advertiseCodeDisplay&&static_cast<bool>(options.showCode);s.touchback=options.advertiseTouchback;
         s.trustDisplay=static_cast<bool>(options.showTrust);
         if(s.deviceId.empty()||s.deviceId.size()>128||s.displayName.empty()||s.displayName.size()>128)return false;
+        s.state->model.SetDisplayName(s.displayName);
         if(s.directory.empty()){PWSTR raw=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&raw)))throw std::runtime_error("local directory");s.directory=std::filesystem::path(raw)/L"NearCast"/L"webcast-local-tls";CoTaskMemFree(raw);}
         if(!s.directory.is_absolute())throw std::runtime_error("local directory must be absolute");
         s.addresses=localAddresses(options.bindAddress);identity(s.directory,s.addresses);s.fingerprint=publicKeyFingerprint(s.directory/L"local-cert.pem");s.state->owner=randomText(48);
@@ -320,6 +321,16 @@ bool LocalWebCastBackend::Start(const LocalWebCastOptions& options){
         s.snapshot.error=3;
     }catch(...){s.snapshot.error=2;}
     return false;
+}
+void LocalWebCastBackend::SetDisplayName(const std::string& name){
+    auto& s=*impl_;if(!s.server||s.displayName==name)return;
+    {
+        std::lock_guard<std::mutex> lock(s.state->mutex);
+        s.state->model.SetDisplayName(name);
+    }
+    s.displayName=name;
+    ++s.statusRevision;
+    s.Publish();
 }
 void LocalWebCastBackend::Poll(){auto& s=*impl_;if(!s.server)return;s.PollDiscovery();LocalSignalDeliveries out;{std::lock_guard<std::mutex> lock(s.state->mutex);if(s.state->sealed)return;out=s.state->model.Tick(nowMs());}s.state->deliver(out);}
 void LocalWebCastBackend::UpdateAvailability(bool localReady,bool cloudReady){auto& s=*impl_;if(s.localReady==localReady&&s.cloudReady==cloudReady)return;s.localReady=localReady;s.cloudReady=cloudReady;++s.statusRevision;s.discoveryDirty=true;}

@@ -55,6 +55,8 @@
 
 以上为合成示例。`selectedBackend` 是**当前提供给新连接的后端**。云端信令离线时，
 已有 P2P 连接可以继续留在云端节点；云端恢复后，本地已有连接也不会被伪装成已迁移。
+云端房间恢复后，RX 收到有效投屏码才重新选择 Cloud。等待期间可以用已就绪的 Local 投屏。
+RX 会重试没有响应的建房和取码请求，并探测长时间没有消息的信令连接。换码响应超时后，RX 会撤下旧码并请求后端提供有效码。
 `retainedPeerCount` 包含协商中的 peer，`connectedPeerCount` 表示控制/数据通道已打开。
 这些字段不能证明媒体播放质量。历史 `lastNetworkError` / `lastStartError` 也不覆盖当前 state。
 

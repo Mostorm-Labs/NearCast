@@ -11,6 +11,7 @@ using LocalSignalDeliveries=std::vector<LocalSignalDelivery>;
 class LocalWebCastSignaling {
 public:
     explicit LocalWebCastSignaling(std::function<std::string(unsigned)> random);
+    void SetDisplayName(std::string name);
     LocalSignalDeliveries Open(const std::string& connection,bool receiver,const std::string& token,std::uint64_t now);
     LocalSignalDeliveries Receive(const std::string& connection,const std::string&,std::uint64_t now);
     LocalSignalDeliveries Closed(const std::string& connection,std::uint64_t now);
@@ -22,7 +23,7 @@ private:
     std::function<std::string(unsigned)> random_;
     std::map<std::string,Client> clients_;
     std::map<std::string,std::string> connections_;
-    std::string host_,room_,code_,name_;
+    std::string host_,room_,code_,name_,displayName_;
     unsigned maxMembers_=32;
     std::uint64_t pingAt_=0;
     bool stopped_=false;
@@ -31,5 +32,6 @@ private:
     void Remove(LocalSignalDeliveries&,const std::string& id,const char* reason);
     void ClearRoom(LocalSignalDeliveries&);
     void Rotate(LocalSignalDeliveries&);
+    const std::string& RoomName()const{return displayName_.empty()?name_:displayName_;}
 };
 }

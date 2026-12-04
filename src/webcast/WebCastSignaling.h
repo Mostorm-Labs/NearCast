@@ -2,6 +2,7 @@
 #include <nlohmann/json.hpp>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -13,7 +14,7 @@ struct PeerKey {
     std::uint64_t generation = 0;
     bool operator==(const PeerKey& other) const { return id == other.id && generation == other.generation; }
 };
-enum class EffectKind { SocketSend, DataSend, BinaryDataSend, PeerOpened, PeerClosed, RemoteSignal, ShareState, SourceInfo, ControlMessage, CodeChanged, Restored, Fault };
+enum class EffectKind { SocketSend, DataSend, BinaryDataSend, PeerOpened, PeerClosed, RemoteSignal, ShareState, SourceInfo, ControlMessage, CodeChanged, Restored, Fault, Reconnect };
 struct Effect {
     EffectKind kind;
     PeerKey peer;
@@ -35,6 +36,7 @@ struct SignalingSnapshot {
 class WebCastSignaling {
 public:
     explicit WebCastSignaling(std::string name = "NearHub Cast", std::uint32_t ingressBudget = 32);
+    void SetDisplayName(std::string name);
     Effects SocketOpened(std::uint64_t monotonicMs);
     Effects SocketClosed(std::uint64_t epoch, bool resumable);
     Effects Receive(std::uint64_t epoch, const std::string& text);
@@ -59,13 +61,18 @@ private:
     Effects ApplyShareState(Peer&,const Json&);
     Effects SignalShareState(Peer&,const std::string&,const Json&);
     Effects CreateRoom();
+    Effects Reconnect(const char* reason, bool resumable);
+    void ResetCodeWait();
     void ClearRoom(Effects&);
     void RemovePeer(const std::string&, Effects&);
     Json WithContext(Json) const;
     bool RoomMatches(const Json&, bool optional = false) const;
-    std::string name_, roomId_, receiverId_, pairCode_, token_;
+    std::string name_, roomName_, roomId_, receiverId_, pairCode_, token_;
     std::uint32_t ingressBudget_;
     std::uint64_t epoch_ = 0, generation_ = 0, restoreDeadline_ = 0;
+    std::uint64_t lastMessageAt_ = 0;
+    std::optional<std::uint64_t> codeWaitSince_, probeSentAt_;
+    bool messageReceived_ = false, codeUpdatePending_ = false, codeRefreshRetried_ = false;
     bool socketOpen_ = false;
     SignalingState state_ = SignalingState::Offline;
     std::map<std::string, Peer> peers_;

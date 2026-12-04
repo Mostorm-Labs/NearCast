@@ -1282,7 +1282,17 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
 bool UnifiedCastHost::Poll() {
     auto& s=*impl_;if(!s.started || s.stopped)return false;
     if(s.ui && (s.ui->CloseRequested() || !s.ui->Error().empty()))return false;
-    if(s.service && s.Enabled("airplay")){if(s.service->running())s.service->poll();else s.failedProviders.insert("airplay");}
+    if(s.service && s.Enabled("airplay")){
+        if(s.service->running()){
+            s.service->poll();
+            // The AirPlay owner commits the name after republishing succeeds.
+            const auto name=s.service->discoveryState().name;
+            if(!name.empty()&&name!=s.options.airplay.name){
+                s.options.airplay.name=name;
+                if(s.web)s.web->SetDisplayName(name);
+            }
+        }else s.failedProviders.insert("airplay");
+    }
     if(s.hid)s.hid->Poll();if(s.web)s.web->Poll();
     if(s.air&&s.service)for(const auto& source:s.air->PresentedSessions())s.service->presentationStarted(source.id,source.generation);
     s.PublishAuthentication();s.PublishCodeChanges();s.DrainOwnerRequests();s.control->Poll();s.Drain();s.UpdateUi();s.PublishLegacyChanges();return true;

@@ -5,6 +5,7 @@
 #include "webcast/LocalWebCastDiscovery.h"
 #include <ixwebsocket/IXWebSocket.h>
 #include <ixwebsocket/IXHttpClient.h>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <dns_sd.h>
@@ -20,7 +21,7 @@ struct DiscoveryProbe {
         auto& self=*static_cast<DiscoveryProbe*>(context);if(error)return;
         uint8_t length=0;const auto* id=static_cast<const char*>(TXTRecordGetValuePtr(size,txt,"id",&length));
         self.resolved=id&&std::string(id,length)=="discovery-fixture"&&!TXTRecordContainsKey(size,txt,"pairCode")&&!TXTRecordContainsKey(size,txt,"token");self.port=ntohs(port);
-        for(const auto* key:{"runtime","local-state","cloud-state","status-rev","capability"}){const auto* value=static_cast<const char*>(TXTRecordGetValuePtr(size,txt,key,&length));if(value)self.properties[key]=std::string(value,length);}
+        for(const auto* key:{"display","runtime","local-state","cloud-state","status-rev","capability"}){const auto* value=static_cast<const char*>(TXTRecordGetValuePtr(size,txt,key,&length));if(value)self.properties[key]=std::string(value,length);}
     }
     static void DNSSD_API Browsed(DNSServiceRef,DNSServiceFlags flags,uint32_t index,DNSServiceErrorType error,const char* name,const char* type,const char* domain,void* context){
         auto& self=*static_cast<DiscoveryProbe*>(context);if(error||self.name!=name)return;
@@ -97,7 +98,30 @@ static void service(const std::filesystem::path& data){
     const auto until=std::chrono::steady_clock::now()+8s;bool connected=false;
     while(std::chrono::steady_clock::now()<until){backend.Poll();{std::lock_guard<std::mutex> lock(messagesMutex);for(const auto& m:messages)if(m.value("type","")=="connected")connected=true;}if(connected)break;std::this_thread::sleep_for(5ms);}
     if(!connected){std::lock_guard<std::mutex> lock(messagesMutex);std::cerr<<"fixture WSS opened="<<opened<<" closed="<<closed<<" retained="<<backend.Snapshot().clients<<" types=";for(const auto& m:messages)std::cerr<<m.value("type","")<<',';std::cerr<<'\n';}
-    check(connected,"authenticated local receiver completes verified WSS");transport->Stop();
+    check(connected,"authenticated local receiver completes verified WSS");
+    const auto originalFingerprint=backend.PublicKeyFingerprint();
+    const auto originalPort=backend.Snapshot().port;
+    const auto newName=u8"\u4F1A\u8BAE\u5BA4 "+std::to_string(GetCurrentProcessId());
+    DiscoveryProbe renamed;renamed.Start(newName);
+    backend.SetDisplayName(newName);
+    const auto renameDeadline=GetTickCount64()+8000;
+    while(GetTickCount64()<renameDeadline&&(!discovery.removed||!renamed.resolved||!backend.Snapshot().discoveryRegistered)){
+        backend.Poll();discovery.Poll();renamed.Poll();std::this_thread::sleep_for(5ms);
+    }
+    check(discovery.removed&&renamed.resolved&&renamed.port==originalPort&&renamed.properties["display"]==newName&&
+        backend.PublicKeyFingerprint()==originalFingerprint,"rename replaces the Bonjour instance and TXT while retaining device identity and port");
+    check(!closed&&transport->Send(R"({"type":"ping","ts":1234})"),"the existing LAN WebSocket stays open during rename");
+    const auto pongDeadline=GetTickCount64()+4000;
+    bool pong=false;
+    while(GetTickCount64()<pongDeadline&&!pong){
+        {std::lock_guard<std::mutex> lock(messagesMutex);
+            pong=std::any_of(messages.begin(),messages.end(),[](const auto& m){
+                return m.value("type","")=="pong"&&m.value("ts",0)==1234;
+            });}
+        if(!pong)std::this_thread::sleep_for(5ms);
+    }
+    check(pong,"same LAN WebSocket still exchanges messages after rename");
+    transport->Stop();
     {
         Client unauthorized(backend.ReceiverEndpoint()+"/?role=receiver&owner=invalid",data/"local-cert.pem");
         const auto limit=std::chrono::steady_clock::now()+4s;while(!unauthorized.closed&&std::chrono::steady_clock::now()<limit)std::this_thread::sleep_for(5ms);
@@ -109,8 +133,8 @@ static void service(const std::filesystem::path& data){
         check(crossOrigin.closed&&!crossOrigin.Take("connected"),"browser cross-origin upgrade cannot enter local room");
     }
     std::ifstream publicFile(data/"local-cert.pem",std::ios::binary);const std::string before((std::istreambuf_iterator<char>(publicFile)),{});publicFile.close();backend.Stop();
-    {const auto deadline=GetTickCount64()+5000;while(GetTickCount64()<deadline&&!discovery.removed){discovery.Poll();std::this_thread::sleep_for(5ms);}}
-    check(discovery.removed&&!backend.Snapshot().discoveryRegistered,"owned service stop sends real mDNS removal");
+    {const auto deadline=GetTickCount64()+5000;while(GetTickCount64()<deadline&&!renamed.removed){renamed.Poll();std::this_thread::sleep_for(5ms);}}
+    check(renamed.removed&&!backend.Snapshot().discoveryRegistered,"owned service stop sends real mDNS removal");
     options.advertiseCodeDisplay=false;
     LocalWebCastBackend restart;check(restart.Start(options),"service can start a new owned lifecycle");
     response=http.post("https://localhost:"+std::to_string(restart.Snapshot().port)+"/nearcast/code-display",display.dump(),request);

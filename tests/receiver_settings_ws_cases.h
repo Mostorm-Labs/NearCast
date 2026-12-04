@@ -193,6 +193,77 @@ void CheckControlEndpointPreferences(){
 
 // Catches settings present in the UI but absent from WS, owner application,
 // or the live capability. The debug UI is disabled throughout this check.
+void CheckReceiverNameSync(){
+    const auto path=std::filesystem::temp_directory_path()/("nearcast-rx-name-"+control::NewControlUuid())/"receiver-settings.json";
+    auto wire=std::make_shared<webcast_fixture::Wire>();
+    casting::UnifiedCastHost host;
+    casting::UnifiedCastHostOptions options;
+    options.controls=false;options.syntheticOutput=true;options.controlPort=0;
+    options.settingsStore=control::OpenPresentationSettingsStore(path);
+    options.initialSettings=options.settingsStore->Read();
+    options.startupOverrides={{"enabledProtocols",Json::array({"airplay","webcast"})}};
+    options.airplay.name="Initial RX Name";options.airplay.advertise=false;options.airplay.port=0;
+    options.webcast.localDiscovery=false;options.webcast.localFallback=false;options.webcast.stunServer.clear();
+    options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
+    std::string error;
+    require(host.Start(std::move(options),error),("isolated receiver name fixture: "+error).c_str());
+    Rpc rpc(host);
+
+    const auto wait=[&](auto predicate,const char* message){
+        const auto deadline=std::chrono::steady_clock::now()+4s;
+        while(std::chrono::steady_clock::now()<deadline){
+            host.Poll();
+            if(predicate())return;
+            std::this_thread::sleep_for(5ms);
+        }
+        throw std::runtime_error(message);
+    };
+    const auto created=[&](const char* room,const char* code){
+        wire->message(Json{{"type","created"},{"roomId",room},{"userId","host"},{"hostUserId","host"},
+            {"pairCode",code},{"maxMembers",32}}.dump());
+        host.Poll();
+    };
+    const auto requested=[&](const char* name){
+        return std::any_of(wire->sent.begin(),wire->sent.end(),[&](const auto& message){
+            return message.value("type","")=="create_room"&&message.value("name","")==name;
+        });
+    };
+    wire->opened();host.Poll();
+    require(requested("Initial RX Name"),"cloud room starts with the AirPlay name");
+    created("old-room","2345");
+    wire->message(R"({"type":"joined","roomId":"old-room","hostUserId":"host","userId":"sender"})");
+    host.Poll();
+    require(host.WebCast()->Snapshot().nativePeers==1,"cloud sender is present before the rename");
+
+    rpc.Success("cast.setAirPlayName",{{"displayName","Live RX Name"}});
+    wait([&]{return host.AirPlayService()->discoveryState().name=="Live RX Name";},
+        "AirPlay owner applies the live name");
+    host.Poll();
+    require(!requested("Live RX Name")&&host.WebCast()->Snapshot().nativePeers==1&&
+        host.WebCast()->PrivateCloudPairCode()=="2345","renaming preserves the connected cloud sender and its room");
+    wire->message(R"({"type":"member_left","roomId":"old-room","userId":"sender"})");
+    wait([&]{return requested("Live RX Name");},"idle cloud room uses the new name from cast.setAirPlayName");
+    require(wire->sent.size()>=2&&wire->sent[wire->sent.size()-2].value("type","")=="peer_leave"&&
+        wire->sent[wire->sent.size()-2].value("roomId","")=="old-room",
+        "the old cloud room is released before creating its replacement");
+    require(host.WebCast()->PrivateCloudPairCode().empty(),"the retired cloud code is withdrawn");
+    created("renamed-room","3456");
+    require(wire->starts==1&&host.WebCast()->PrivateCloudPairCode()=="3456",
+        "idle room replacement reuses the cloud transport and applies the new code");
+    const auto sentBeforeRepeat=wire->sent.size();
+    rpc.Success("cast.setAirPlayName",{{"displayName","Live RX Name"}});
+    host.Poll();
+    require(wire->sent.size()==sentBeforeRepeat,"saving the same name keeps the current cloud room");
+
+    const auto state=rpc.Success("cast.getReceiverSettings",Json::object());
+    const auto result=rpc.Success("cast.setReceiverSettings",{
+        {"runtimeInstanceId",state.at("runtimeInstanceId")},{"expectedStoreRevision",state.at("storeRevision")},
+        {"patch",{{"airplayName","Saved RX Name"}}},{"persist",true}});
+    require(result.at("settings").at("persistedOverrides").at("airplayName")=="Saved RX Name",
+        "the receiver-settings path still persists the name");
+    wait([&]{return requested("Saved RX Name");},"idle cloud room uses the saved receiver setting");
+}
+
 void CheckReceiverSettingsWs(){
     casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
     options.controls=false;options.internalDebug=false;options.syntheticOutput=true;options.controlPort=0;
@@ -231,5 +302,6 @@ void CheckReceiverSettingsWs(){
     host.Stop();
     CheckReceiverSettingsPersistence();
     CheckControlEndpointPreferences();
-    std::cout<<"Receiver settings over real WS: live layout, saved endpoint, restart and restore passed\n";
+    CheckReceiverNameSync();
+    std::cout<<"Receiver settings over real WS: live layout, saved endpoint, restart, restore and WebCast rename passed\n";
 }

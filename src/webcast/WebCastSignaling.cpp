@@ -48,6 +48,9 @@ WebCastSignaling::WebCastSignaling(std::string name, std::uint32_t budget) : nam
     if(name_.empty()||name_.size()>256||name_.find('\0')!=std::string::npos||budget==0||budget>32)
         throw std::invalid_argument("Invalid WebCast receiver settings");
 }
+void WebCastSignaling::SetDisplayName(std::string name) {
+    name_=std::move(name);
+}
 WebCastSignaling::Peer* WebCastSignaling::Find(const PeerKey& key) {
     auto it=peers_.find(key.id);
     return it!=peers_.end() && it->second.key==key ? &it->second : nullptr;
@@ -64,11 +67,12 @@ void WebCastSignaling::RemovePeer(const std::string& id,Effects& out) {
 }
 void WebCastSignaling::ClearRoom(Effects& out) {
     for(const auto& item:peers_) out.push_back({EffectKind::PeerClosed,item.second.key,{}});
-    peers_.clear(); pendingKicks_.clear(); roomId_.clear(); receiverId_.clear(); pairCode_.clear();
+    peers_.clear(); pendingKicks_.clear(); roomName_.clear(); roomId_.clear(); receiverId_.clear(); pairCode_.clear();
 }
 Effects WebCastSignaling::CreateRoom() {
     state_=SignalingState::CreatingRoom;
-    return {socket({{"type","create_room"},{"name",name_},{"maxMembers",ingressBudget_}})};
+    roomName_=name_;
+    return {socket({{"type","create_room"},{"name",roomName_},{"maxMembers",ingressBudget_}})};
 }
 Effects WebCastSignaling::SocketOpened(std::uint64_t now) {
     if(state_==SignalingState::Stopped) return {};
@@ -276,8 +280,18 @@ Effects WebCastSignaling::Retire(const PeerKey& key) {
     pendingKicks_.insert(key.id); RemovePeer(key.id,out); return out;
 }
 Effects WebCastSignaling::Tick(std::uint64_t now) {
-    if(state_!=SignalingState::AwaitingRestore||!socketOpen_||now<restoreDeadline_) return {};
-    Effects out; ClearRoom(out); auto create=CreateRoom(); out.insert(out.end(),create.begin(),create.end()); return out;
+    if(!socketOpen_)return {};
+    Effects out;
+    if(state_==SignalingState::Ready&&roomName_!=name_&&peers_.empty()&&pendingKicks_.empty()){
+        // The cloud service sets the name at room creation. Retire the idle room first.
+        out.push_back(socket(WithContext({{"type","peer_leave"}})));
+    }else if(state_!=SignalingState::AwaitingRestore||now<restoreDeadline_){
+        return {};
+    }
+    ClearRoom(out);
+    auto create=CreateRoom();
+    out.insert(out.end(),create.begin(),create.end());
+    return out;
 }
 Effects WebCastSignaling::RefreshCode() {
     if(!socketOpen_||state_!=SignalingState::Ready)return {};

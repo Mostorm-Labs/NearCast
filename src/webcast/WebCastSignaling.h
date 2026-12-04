@@ -35,6 +35,7 @@ struct SignalingSnapshot {
 class WebCastSignaling {
 public:
     explicit WebCastSignaling(std::string name = "NearHub Cast", std::uint32_t ingressBudget = 32);
+    void SetDisplayName(std::string name);
     Effects SocketOpened(std::uint64_t monotonicMs);
     Effects SocketClosed(std::uint64_t epoch, bool resumable);
     Effects Receive(std::uint64_t epoch, const std::string& text);
@@ -63,7 +64,7 @@ private:
     void RemovePeer(const std::string&, Effects&);
     Json WithContext(Json) const;
     bool RoomMatches(const Json&, bool optional = false) const;
-    std::string name_, roomId_, receiverId_, pairCode_, token_;
+    std::string name_, roomName_, roomId_, receiverId_, pairCode_, token_;
     std::uint32_t ingressBudget_;
     std::uint64_t epoch_ = 0, generation_ = 0, restoreDeadline_ = 0;
     bool socketOpen_ = false;

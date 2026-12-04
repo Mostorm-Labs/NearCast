@@ -175,6 +175,13 @@ bool WebCastUnifiedHost::Start(const WebCastHostOptions& options){
     if(s.options.localDiscovery)s.startLocalBackend();
     s.started=true;s.unavailableFrom=nowMs();s.connect();return true;
 }
+void WebCastUnifiedHost::SetDisplayName(const std::string& name){
+    auto& s=*impl_;if(!s.started||s.stopped)return;
+    s.options.name=name;
+    s.signaling.SetDisplayName(name);
+    s.options.local.displayName=name;
+    if(s.localBackend)s.localBackend->SetDisplayName(name);
+}
 void WebCastUnifiedHost::Poll(){
     auto& s=*impl_;if(!s.started||s.stopped)return;
     std::deque<Impl::NetworkEvent> network;bool overflow=false;

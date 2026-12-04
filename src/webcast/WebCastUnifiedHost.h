@@ -53,6 +53,7 @@ public:
     explicit WebCastUnifiedHost(std::shared_ptr<WebCastReceiverProvider::Runtime>,TransportFactory={},std::string sourceEndpoint="webcast-cloud");
     ~WebCastUnifiedHost();
     bool Start(const WebCastHostOptions&);
+    void SetDisplayName(const std::string& name);
     void Poll();
     bool ApplyRetention(const nearcast::presentation::RetentionRequest&);
     bool SendTouchback(const nearcast::presentation::PresentationControlTarget&, const TouchbackFrame&);

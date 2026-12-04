@@ -1,6 +1,6 @@
 #pragma once
 // Generated from the same source used by the control-plane debugger.
 namespace nearcast::ui {
-inline const wchar_t* TouchbackUiScript() { return LR"NCTBJS(@NEARCAST_TOUCHBACK_SCRIPT@)NCTBJS"; }
-inline const wchar_t* TouchbackUiStyle() { return LR"NCTBCSS(@NEARCAST_TOUCHBACK_STYLE@)NCTBCSS"; }
+inline const wchar_t* TouchbackUiScript() { return @NEARCAST_TOUCHBACK_SCRIPT_LITERALS@; }
+inline const wchar_t* TouchbackUiStyle() { return @NEARCAST_TOUCHBACK_STYLE_LITERALS@; }
 }

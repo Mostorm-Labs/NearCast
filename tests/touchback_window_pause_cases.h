@@ -14,8 +14,11 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     options.webcast.localFallback=false;options.webcast.stunServer="";options.webcast.local.bindAddress="127.0.0.1";options.webcast.local.port=0;options.webcast.local.dataDirectory=dir;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     std::string error;require(host.Start(std::move(options),error),"window pause product starts");
+    Rpc rpc(host);
+    rpc.Success("cast.setTouchbackMaster",{{"enabled",true},{"commandId","enable-master-for-window-test"}});
     wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"1234","maxMembers":32})");host.Poll();
-    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");host.Poll();
+    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");
+    wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"2345"})");host.Poll();
     webcast_fixture::Sender sender;typed_input_fixture::Server endpoint([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;endpoint.mouseSupported=inputModeOnly;
     auto incoming=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","s"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     incoming("offer",sender.Offer());
@@ -31,13 +34,19 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
         for(const auto& text:data){const auto j=Json::parse(text);if(j.value("action","")=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);else endpoint.product(j);}
         if(sender.Open()&&!sourceSent){sender.Send(endpoint.sourceInfo());sender.Send(endpoint.source());sourceSent=true;}
         require(host.Poll(),"window pause owner polls");
-        while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
+        while(!wire->sent.empty()){
+            auto j=std::move(wire->sent.front());wire->sent.pop_front();
+            if(j["type"]=="answer")sender.Apply("answer",j["answer"]);
+            else if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);
+            else if(j["type"]=="refresh_code")wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"3456"})");
+            else if(j["type"]=="ping")wire->message(Json{{"type","pong"},{"ts",j["ts"]}}.dump());
+        }
     };
     auto wait=[&](auto condition,const char* message){const auto until=GetTickCount64()+15000;while(GetTickCount64()<until){pump();if(condition())return;Sleep(5);}throw std::runtime_error(message);};
     wait([&]{return sender.Open();},"actual WebRTC input channel opens");
     sender.AddMedia();sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
     wait([&]{return endpoint.ready&&!endpoint.target.is_null()&&!host.Runtime()->Snapshot().presentedSessions.empty();},"R2 handshake and actual media bind the target");
-    Rpc rpc(host);auto state=[&]{const auto s=rpc.Snapshot();require(s.at("touchback").size()==1,"one window pause target");return s.at("touchback").at(0);};
+    auto state=[&]{const auto s=rpc.Snapshot();require(s.at("touchback").size()==1,"one window pause target");return s.at("touchback").at(0);};
     const auto target=state().at("target");
     // Pause/resize tests exercise native Touch explicitly. The input-mode
     // case below verifies that a new product target instead defaults to Mouse.

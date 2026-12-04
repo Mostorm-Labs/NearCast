@@ -152,7 +152,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <button type="button" id="meeting-cycle-grid" aria-pressed="false">Double-click cycle includes Grid: Off</button>
 <div class="pages"><button type="button" id="meeting-prev">Previous</button><button type="button" id="meeting-next">Next</button></div>
 </div><span id="meeting-result" role="status" aria-live="polite"></span></div>
-<div id="input-control-options" role="tabpanel" aria-labelledby="settings-input" hidden><button type="button" id="input-master" aria-pressed="true">Remote control master: On</button><div id="input-control-targets"></div><small>Remote control requires a native client or NA20 desktop source. Esc stops control.</small></div>
+<div id="input-control-options" role="tabpanel" aria-labelledby="settings-input" hidden><button type="button" id="input-master" aria-pressed="false">Remote control master: Off</button><div id="input-control-targets"></div><small>Remote control requires a native client or NA20 desktop source. Esc stops control.</small></div>
 </section>
 <section id="waiting-share" class="glass-panel" role="status" aria-live="polite" hidden>
 <!-- Launcher WaitingShare.vue artwork, exact source and hashes in resources/webcast/README.md. -->
@@ -292,7 +292,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   windowBar.addEventListener('focusout',()=>windowHold(false));
   windowBar.addEventListener('keydown',()=>windowHold(true));
   windowBar.addEventListener('dblclick',e=>{if(!e.target.closest('button,#pairing'))windowAction('toggle-fullscreen');});
-  let inputTargets=[],inputState=null;const inputPending=new Map(),inputFeedback=new Map();
+  let inputTargets=[],inputState={masterEnabled:false};const inputPending=new Map(),inputFeedback=new Map();
   let masterPending=null;
   document.getElementById('input-master').addEventListener('click',()=>{
     if(masterPending)return;masterPending='master-'+String(++request);
@@ -343,8 +343,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     onGestureSettings:(entry,gestureSettings)=>inputRequest(entry,{type:'touchback-gesture-settings',gestureSettings})
   });
   function updateTouchback(value){
-    inputState=value||{};inputTargets=Array.isArray(value?.targets)?value.targets:[];
-    const master=document.getElementById('input-master');master.textContent=rxText(value?.masterEnabled===false?'controlMasterOff':'controlMasterOn');master.setAttribute('aria-pressed',String(value?.masterEnabled!==false));master.disabled=!!masterPending;
+    const masterEnabled=value?.masterEnabled===true;
+    inputState={...value,masterEnabled};inputTargets=Array.isArray(value?.targets)?value.targets:[];
+    const master=document.getElementById('input-master');master.textContent=rxText(masterEnabled?'controlMasterOn':'controlMasterOff');master.setAttribute('aria-pressed',String(masterEnabled));master.disabled=!!masterPending;
     const keys=new Set(inputTargets.map(target=>inputKey(target.target)));
     for(const [id,pending]of inputPending)if(!keys.has(pending.key)){clearTimeout(pending.timer);inputPending.delete(id);}
     for(const key of inputFeedback.keys())if(!keys.has(key))inputFeedback.delete(key);

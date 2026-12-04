@@ -240,6 +240,8 @@ void pageBehavior(){
             [&](HRESULT h,LPCWSTR text)->HRESULT{hr=h;result=text?text:L"";done=true;return S_OK;}).Get())),"execute page assertion");
         wait([&]{return done;},"page script completion");check(SUCCEEDED(hr),"page script succeeded");return nlohmann::json::parse(utf8(result));
     };
+    check(script(L"document.querySelector('#input-master').getAttribute('aria-pressed')")=="false",
+        "the input master is off before the first receiver frame");
     const auto fineHover=script(L"matchMedia('(hover: hover) and (pointer: fine)').matches");
     std::cout<<"DOM fixture: Windows mouse present="<<GetSystemMetrics(SM_MOUSEPRESENT)
         <<" fine hover media="<<fineHover<<std::endl;

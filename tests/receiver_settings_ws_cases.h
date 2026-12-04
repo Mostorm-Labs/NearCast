@@ -232,6 +232,7 @@ void CheckReceiverNameSync(){
     require(requested("Initial RX Name"),"cloud room starts with the AirPlay name");
     created("old-room","2345");
     wire->message(R"({"type":"joined","roomId":"old-room","hostUserId":"host","userId":"sender"})");
+    wire->message(R"({"type":"code_updated","roomId":"old-room","pairCode":"2456"})");
     host.Poll();
     require(host.WebCast()->Snapshot().nativePeers==1,"cloud sender is present before the rename");
 
@@ -240,7 +241,7 @@ void CheckReceiverNameSync(){
         "AirPlay owner applies the live name");
     host.Poll();
     require(!requested("Live RX Name")&&host.WebCast()->Snapshot().nativePeers==1&&
-        host.WebCast()->PrivateCloudPairCode()=="2345","renaming preserves the connected cloud sender and its room");
+        host.WebCast()->PrivateCloudPairCode()=="2456","renaming preserves the connected cloud sender and its room");
     wire->message(R"({"type":"member_left","roomId":"old-room","userId":"sender"})");
     wait([&]{return requested("Live RX Name");},"idle cloud room uses the new name from cast.setAirPlayName");
     require(wire->sent.size()>=2&&wire->sent[wire->sent.size()-2].value("type","")=="peer_leave"&&

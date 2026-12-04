@@ -171,7 +171,8 @@ static void fallback(const std::filesystem::path& data){
     check(host.Start(options),"cloud-first host starts");wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"TEST","maxMembers":32})");wire->message(R"({"type":"reconnection_token","token":"fixture-cloud-only-token"})");host.Poll();
     check(host.Snapshot().cloudReady&&host.Snapshot().localRunning&&!host.Snapshot().localReady,"healthy cloud keeps one discovery listener without starting a second receiver");
     const auto discoveryPort=host.Snapshot().localPort;
-    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"cloud-sender"})");host.Poll();Sender cloud;
+    wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"cloud-sender"})");
+    wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"T234"})");host.Poll();Sender cloud;
     auto cloudSignal=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","cloud-sender"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     cloudSignal("offer",cloud.Offer());Client* local=nullptr;Sender* lan=nullptr;Json joined;bool cloudStopped=false;
     auto localSignal=[&](const std::string& type,const Json& payload){local->Send({{"type",type},{"roomId",joined["roomId"]},{"userId",joined["userId"]},{"hostUserId",joined["hostUserId"]},{type=="offer"?"offer":"candidate",payload}});};
@@ -197,7 +198,12 @@ static void fallback(const std::filesystem::path& data){
     wait([&]{return lan->Open()&&!host.WaitingForSharePeers().empty();},"LAN data-first connection reaches waiting UI projection");check(runtime->Snapshot().presentedSessions.size()==1,"waiting LAN peer does not displace cloud source");
     const auto cloudAudio=host.Snapshot().audioBuffers;lan->AddMedia();lan->Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",lan->Offer()}}}});
     wait([&]{return runtime->Snapshot().presentedSessions.size()==2&&host.Snapshot().audioBuffers>cloudAudio+5;},"LAN H264/Opus media shares existing product output");
-    wire->opened();host.Poll();wire->message(R"({"type":"restored","roomId":"r","userId":"h","hostUserId":"h","needsRenegotiation":false})");wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"BACK"})");host.Poll();
+    wire->opened();host.Poll();wire->message(R"({"type":"restored","roomId":"r","userId":"h","hostUserId":"h","needsRenegotiation":false})");host.Poll();
+    const auto awaitingCode=host.BackendObservation();
+    check(awaitingCode.cloud.state==SignalingState::AwaitingRestore&&awaitingCode.selected==WebCastBackendKind::Local&&
+        host.PrivatePairCode()==host.PrivateLocalPairCode()&&!host.Snapshot().cloudReady,
+        "local stays available until the restored cloud room confirms its code");
+    wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"BACK"})");host.Poll();
     check(host.Snapshot().cloudReady&&host.Snapshot().localReady&&runtime->Snapshot().presentedSessions.size()==2,"cloud recovery keeps LAN room and media alive");
     check(host.BackendObservation().selected==WebCastBackendKind::Cloud&&host.BackendObservation().local.connectedPeers==1,"cloud recovery does not migrate local peers in control facts");
     nearcast::presentation::RetentionRequest retire;retire.session=cloudSession;retire.action=nearcast::presentation::RetentionAction::Disconnect;check(host.ApplyRetention(retire),"exact cloud source retirement");cloudStopped=true;
@@ -220,7 +226,24 @@ static void unavailable(const std::filesystem::path& data){
     check(host.Snapshot().localStartAttempts==1,"nested receiver reuses one root service without recursive discovery startup");host.Stop();closesocket(blocked);
     auto wire=std::make_shared<Wire>();WebCastUnifiedHost invalid(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});options.endpoint="wss://cast.nearhub.us/";options.localFallbackDelayMs=0;options.local.dataDirectory="relative-path-is-rejected";
     check(invalid.Start(options),"primary remains available to retry if local configuration fails");for(unsigned i=0;i<20;++i)invalid.Poll();
-    check(invalid.Snapshot().localError!=0&&!invalid.Snapshot().localRunning&&invalid.Snapshot().localStartAttempts==1,"local startup failure is explicit and bounded, without busy retry or insecure substitution");check(invalid.BackendObservation().localService==LocalWebCastServiceState::Failed&&invalid.BackendObservation().lastLocalStartError!=0,"owner local startup failure exposed safely");invalid.Stop();runtime->Stop();
+    check(invalid.Snapshot().localError!=0&&!invalid.Snapshot().localRunning&&invalid.Snapshot().localStartAttempts==1,"local startup failure is explicit and bounded, without busy retry or insecure substitution");
+    check(invalid.BackendObservation().localService==LocalWebCastServiceState::Failed&&invalid.BackendObservation().lastLocalStartError!=0,"owner local startup failure exposed safely");
+
+    wire->opened();invalid.Poll();
+    const auto expiredMessage=wire->message;
+    const auto reconnectDeadline=std::chrono::steady_clock::now()+17s;
+    while(wire->starts==1&&std::chrono::steady_clock::now()<reconnectDeadline){
+        invalid.Poll();std::this_thread::sleep_for(5ms);
+    }
+    check(wire->starts==2&&wire->stops==1,"an open cloud transport without a room reply reconnects after timeout");
+    wire->opened();
+    expiredMessage(R"({"type":"created","roomId":"expired","userId":"h","hostUserId":"h","pairCode":"OLDX","maxMembers":32})");
+    invalid.Poll();
+    check(!invalid.Snapshot().cloudReady,"expired transport callbacks cannot publish a stale code");
+    wire->message(R"({"type":"created","roomId":"fresh","userId":"h","hostUserId":"h","pairCode":"NEWX","maxMembers":32})");
+    invalid.Poll();
+    check(invalid.Snapshot().cloudReady&&invalid.PrivateCloudPairCode()=="NEWX","the new cloud transport publishes its confirmed code");
+    invalid.Stop();runtime->Stop();
 }
 int main(int argc,char** argv){try{
     const auto data=std::filesystem::temp_directory_path()/("nearcast-local-test-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));std::filesystem::create_directories(data);

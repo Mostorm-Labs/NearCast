@@ -85,8 +85,15 @@ struct WebCastUnifiedHost::Impl {
         // Keep the sealed helper alive while the channel closes and flushes its queued leave.
         auto peer=std::move(i->second);peers.erase(i);reap(std::move(peer),std::chrono::steady_clock::now()+kControlCloseTimeout);
     }
-    void disconnected(std::uint32_t error){if(!socketOpen&&!retryAt&&stopped)return;socketOpen=false;counters.lastNetworkError=error;
-        apply(signaling.SocketClosed(epoch,error!=0));retryAt=nowMs()+retryDelay;retryDelay=std::min(30000U,retryDelay*2);}
+    bool ReadyForJoins()const{return socketOpen&&signaling.Snapshot().codeAvailable;}
+    void scheduleReconnect(){
+        socketOpen=false;retryAt=nowMs()+retryDelay;retryDelay=std::min(30000U,retryDelay*2);
+    }
+    void disconnected(std::uint32_t error){
+        if(!socketOpen&&(retryAt||stopped))return;
+        counters.lastNetworkError=error;scheduleReconnect();
+        apply(signaling.SocketClosed(epoch,error!=0));
+    }
     void connect(){
         if(transport){transport->Stop();transport.reset();}
         const auto tag=++serial;auto input=ingress;transport=factory();
@@ -117,7 +124,9 @@ struct WebCastUnifiedHost::Impl {
         while(!pending.empty()&&++count<=512){auto effect=std::move(pending.front());pending.pop_front();auto i=peers.find(mapKey(effect.peer));
             switch(effect.kind){
             case EffectKind::SocketSend:
-                if(!socketOpen||!transport||!transport->Send(effect.payload.dump())){socketOpen=false;retryAt=nowMs()+retryDelay;append(signaling.SocketClosed(epoch,true));}break;
+                if(socketOpen&&(!transport||!transport->Send(effect.payload.dump()))){
+                    scheduleReconnect();append(signaling.SocketClosed(epoch,true));
+                }break;
             case EffectKind::DataSend:
                 if(i==peers.end()||!i->second->SendData(effect.payload.dump()))append(signaling.DataSendFailed(effect));break;
             case EffectKind::ControlMessage:{
@@ -152,6 +161,8 @@ struct WebCastUnifiedHost::Impl {
             case EffectKind::RemoteSignal:
                 if(i!=peers.end()&&!i->second->ReceiveSignal(effect.payload["type"],effect.payload["payload"])){fault("peer_signal_rejected");append(signaling.Retire(effect.peer));}break;
             case EffectKind::Fault:++counters.faults;break;
+            case EffectKind::Reconnect:
+                fault(effect.payload.at("reason").get<std::string>());scheduleReconnect();break;
             default:break;
             }
         }
@@ -188,8 +199,12 @@ void WebCastUnifiedHost::Poll(){
     {std::lock_guard<std::mutex> lock(s.ingress->mutex);network.swap(s.ingress->events);s.ingress->bytes=0;overflow=s.ingress->overflow;s.ingress->overflow=false;}
     if(overflow){++s.counters.faults;s.disconnected(8);}
     for(auto& e:network){if(e.serial!=s.serial)continue;
-        if(e.kind==0){s.socketOpen=true;s.retryAt=0;s.apply(s.signaling.SocketOpened(nowMs()));s.epoch=s.signaling.Snapshot().socketEpoch;}
-        else if(e.kind==1&&s.socketOpen){s.apply(s.signaling.Receive(s.epoch,e.text));if(s.signaling.Snapshot().state==SignalingState::Ready)s.retryDelay=2000;}
+        if(e.kind==0){
+            s.socketOpen=true;s.retryAt=0;
+            auto effects=s.signaling.SocketOpened(nowMs());s.epoch=s.signaling.Snapshot().socketEpoch;
+            s.apply(std::move(effects));
+        }
+        else if(e.kind==1&&s.socketOpen){s.apply(s.signaling.Receive(s.epoch,e.text));if(s.ReadyForJoins())s.retryDelay=2000;}
         else if(e.kind==2)s.disconnected(e.error);
     }
     s.apply(s.signaling.Tick(nowMs()));
@@ -269,7 +284,7 @@ void WebCastUnifiedHost::Poll(){
     }
     if(!s.socketOpen&&s.retryAt&&nowMs()>=s.retryAt){s.retryAt=0;++s.counters.reconnects;s.connect();}
     const auto now=nowMs();
-    if(s.signaling.Snapshot().state==SignalingState::Ready)s.unavailableFrom=0;
+    if(s.ReadyForJoins())s.unavailableFrom=0;
     else if(!s.unavailableFrom)s.unavailableFrom=now;
     if(s.options.localDiscovery&&!s.localBackend&&now>=s.nextLocalAttempt)s.startLocalBackend();
     if(!s.localReceiver&&(s.options.localDiscovery||(s.options.localFallback&&s.unavailableFrom&&now-s.unavailableFrom>=s.options.localFallbackDelayMs))){
@@ -290,7 +305,7 @@ void WebCastUnifiedHost::Poll(){
     // recovery. Never migrate or replay a media session into another backend.
     if(s.localBackend)s.localBackend->Poll();
     if(s.localReceiver)s.localReceiver->Poll();
-    if(s.localBackend)s.localBackend->UpdateAvailability(!PrivateLocalPairCode().empty(),!s.signaling.PrivatePairCode().empty());
+    if(s.localBackend)s.localBackend->UpdateAvailability(s.localReceiver&&s.localReceiver->impl_->ReadyForJoins(),s.ReadyForJoins());
 }
 bool WebCastUnifiedHost::ApplyRetention(const nearcast::presentation::RetentionRequest& r){
     if(r.action!=nearcast::presentation::RetentionAction::Disconnect)return false;auto& s=*impl_;auto peer=s.provider.RetirePresentation(r.session);if(!peer)return s.localReceiver&&s.localReceiver->ApplyRetention(r);s.apply(s.signaling.Retire(*peer));return true;
@@ -357,23 +372,28 @@ void WebCastUnifiedHost::Stop(){
     {std::lock_guard<std::mutex> lock(s.reapMutex);s.reapStop=true;}s.reapWake.notify_all();if(s.reaper.joinable())s.reaper.join();s.provider.Stop();
 }
 WebCastHostSnapshot WebCastUnifiedHost::Snapshot()const{auto& s=*impl_;auto out=s.counters;out.signaling=s.signaling.Snapshot();out.provider=s.provider.Snapshot();out.nativePeers=s.peers.size();out.reaping=s.reaping;
-    out.cloudReady=out.signaling.state==SignalingState::Ready;
+    out.cloudReady=s.ReadyForJoins();
     for(const auto& peer:s.peers){auto p=peer.second->Snapshot();out.nativeDropped+=p.dropped;out.nativeRejected+=p.rejected;}
     if(s.localBackend){const auto local=s.localBackend->Snapshot();out.localRunning=local.running;out.localPort=local.port;out.localError=local.error;}
-    if(s.localReceiver){const auto local=s.localReceiver->Snapshot();out.localReady=local.signaling.state==SignalingState::Ready;
+    if(s.localReceiver){const auto local=s.localReceiver->Snapshot();out.localReady=local.cloudReady;
         if(!out.cloudReady&&out.localReady)out.signaling=local.signaling;
         out.nativePeers+=local.nativePeers;out.reaping+=local.reaping;out.videoBuffers+=local.videoBuffers;out.audioBuffers+=local.audioBuffers;
         out.faults+=local.faults;out.reconnects+=local.reconnects;out.nativeDropped+=local.nativeDropped;out.nativeRejected+=local.nativeRejected;
         out.provider.sessions+=local.provider.sessions;out.provider.queuedBytes+=local.provider.queuedBytes;out.provider.submitted+=local.provider.submitted;out.provider.dropped+=local.provider.dropped;out.provider.rejected+=local.provider.rejected;
     }return out;}
-std::string WebCastUnifiedHost::PrivatePairCode()const{if(impl_->signaling.Snapshot().state==SignalingState::Ready)return impl_->signaling.PrivatePairCode();return PrivateLocalPairCode();}
+std::string WebCastUnifiedHost::PrivatePairCode()const{
+    const auto code=PrivateCloudPairCode();
+    return code.empty()?PrivateLocalPairCode():code;
+}
 std::string WebCastUnifiedHost::PrivateCloudPairCode()const{return impl_->signaling.PrivatePairCode();}
 WebCastBackendObservation WebCastUnifiedHost::BackendObservation()const {
     const auto& s=*impl_;WebCastBackendObservation out;if(!s.started)return out;
     out.enabled=true;out.stopped=s.stopped;out.fallbackEnabled=s.options.localFallback;
     out.localStartAttempts=s.counters.localStartAttempts;out.lastLocalStartError=s.counters.localError;
     const auto node=[](const Impl& owner){WebCastSignalingObservation n;
-        n.state=owner.signaling.Snapshot().state;n.transportConnected=!owner.stopped&&owner.socketOpen;
+        const auto snapshot=owner.signaling.Snapshot();
+        n.state=snapshot.state==SignalingState::Ready&&!snapshot.codeAvailable?SignalingState::AwaitingRestore:snapshot.state;
+        n.transportConnected=!owner.stopped&&owner.socketOpen;
         n.retainedPeers=owner.peers.size();n.lastNetworkError=owner.counters.lastNetworkError;
         for(const auto& p:owner.peers)if(p.second->Snapshot().channelOpen)++n.connectedPeers;return n;};
     out.cloud=node(s);

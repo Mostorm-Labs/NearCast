@@ -6,6 +6,12 @@
 #include <stdexcept>
 namespace nearcast::webcast {
 namespace {
+constexpr std::uint64_t kCodeResponseTimeoutMs=10000;
+constexpr std::uint64_t kSocketQuietIntervalMs=30000;
+constexpr std::uint64_t kSocketProbeTimeoutMs=5000;
+bool elapsed(std::uint64_t now,std::uint64_t since,std::uint64_t duration) {
+    return now>=since&&now-since>=duration;
+}
 std::string str(const Json& j, const char* key, std::size_t limit = 256) {
     auto it=j.find(key);
     if(it==j.end() || !it->is_string()) return {};
@@ -68,6 +74,10 @@ void WebCastSignaling::RemovePeer(const std::string& id,Effects& out) {
 void WebCastSignaling::ClearRoom(Effects& out) {
     for(const auto& item:peers_) out.push_back({EffectKind::PeerClosed,item.second.key,{}});
     peers_.clear(); pendingKicks_.clear(); roomName_.clear(); roomId_.clear(); receiverId_.clear(); pairCode_.clear();
+    ResetCodeWait();
+}
+void WebCastSignaling::ResetCodeWait() {
+    codeWaitSince_.reset();codeUpdatePending_=false;codeRefreshRetried_=false;
 }
 Effects WebCastSignaling::CreateRoom() {
     state_=SignalingState::CreatingRoom;
@@ -78,12 +88,15 @@ Effects WebCastSignaling::SocketOpened(std::uint64_t now) {
     if(state_==SignalingState::Stopped) return {};
     if(epoch_==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("WebCast socket epoch exhausted");
     ++epoch_; socketOpen_=true;
+    lastMessageAt_=now;messageReceived_=false;probeSentAt_.reset();
+    ResetCodeWait();
     if(!token_.empty()&&!roomId_.empty()) {
         state_=SignalingState::AwaitingRestore;
         restoreDeadline_=now>std::numeric_limits<std::uint64_t>::max()-3000 ? std::numeric_limits<std::uint64_t>::max() : now+3000;
         return {};
     }
-    Effects out; ClearRoom(out); auto create=CreateRoom(); out.insert(out.end(),create.begin(),create.end()); return out;
+    Effects out; ClearRoom(out);codeWaitSince_=now;
+    auto create=CreateRoom(); out.insert(out.end(),create.begin(),create.end()); return out;
 }
 Effects WebCastSignaling::SocketClosed(std::uint64_t epoch,bool resumable) {
     if(epoch!=epoch_||!socketOpen_||state_==SignalingState::Stopped) return {};
@@ -94,6 +107,7 @@ Effects WebCastSignaling::SocketClosed(std::uint64_t epoch,bool resumable) {
 Effects WebCastSignaling::Receive(std::uint64_t epoch,const std::string& text) {
     if(epoch!=epoch_||!socketOpen_||state_==SignalingState::Stopped||state_==SignalingState::Failed) return {};
     auto j=parse(text); if(!j.is_object()) return {};
+    messageReceived_=true;
     const auto type=str(j,"type");
     if(type=="ping") {
         auto it=j.find("ts"); if(it==j.end()||!it->is_number_integer()) return {};
@@ -108,6 +122,7 @@ Effects WebCastSignaling::Receive(std::uint64_t epoch,const std::string& text) {
         if(max==j.end()||!max->is_number_integer()||(*max!=0&&*max<ingressBudget_))
             return {socket(WithContext({{"type","update_max_members"},{"maxMembers",ingressBudget_}}))};
         state_=SignalingState::Ready;
+        ResetCodeWait();
         return {{EffectKind::CodeChanged,{},{{"pairCode",pairCode_}}},{EffectKind::Restored,{},{{"needsRenegotiation",false}}}};
     }
     if(type=="max_members_updated" && state_==SignalingState::CreatingRoom && RoomMatches(j)) {
@@ -116,6 +131,7 @@ Effects WebCastSignaling::Receive(std::uint64_t epoch,const std::string& text) {
             Effects out; ClearRoom(out); state_=SignalingState::Failed; out.push_back(fault("capacity_not_applied")); return out;
         }
         state_=SignalingState::Ready;
+        ResetCodeWait();
         return {{EffectKind::CodeChanged,{},{{"pairCode",pairCode_}}},{EffectKind::Restored,{},{{"needsRenegotiation",false}}}};
     }
     if(type=="restored" && state_==SignalingState::AwaitingRestore) {
@@ -143,14 +159,17 @@ Effects WebCastSignaling::Receive(std::uint64_t epoch,const std::string& text) {
     if(state_!=SignalingState::Ready) return {};
     if(type=="code_updated" && RoomMatches(j)) {
         const auto code=str(j,"pairCode",64); if(code.empty()) return {};
-        pairCode_=code; return {{EffectKind::CodeChanged,{},{{"pairCode",pairCode_}}}};
+        pairCode_=code;ResetCodeWait();return {{EffectKind::CodeChanged,{},{{"pairCode",pairCode_}}}};
     }
     if(type=="member_left" && RoomMatches(j,true)) {
         const auto id=str(j,"userId"); Effects out; RemovePeer(id,out); pendingKicks_.erase(id); return out;
     }
     if(type=="joined" && RoomMatches(j) && str(j,"hostUserId")==receiverId_) {
         auto id=str(j,"userId");
-        if(id.empty()||id==receiverId_||peers_.count(id)||pendingKicks_.count(id)) return {};
+        if(id.empty()||id==receiverId_)return {};
+        // The signaling service rotates the code after each successful join.
+        codeUpdatePending_=true;
+        if(peers_.count(id)||pendingKicks_.count(id))return {};
         if(peers_.size()+pendingKicks_.size()>=ingressBudget_) {
             // Do not accumulate unbounded tombstones for hostile excess joins.
             return {socket(WithContext({{"type","kick_member"},{"targetId",id}}))};
@@ -281,20 +300,49 @@ Effects WebCastSignaling::Retire(const PeerKey& key) {
 }
 Effects WebCastSignaling::Tick(std::uint64_t now) {
     if(!socketOpen_)return {};
-    Effects out;
-    if(state_==SignalingState::Ready&&roomName_!=name_&&peers_.empty()&&pendingKicks_.empty()){
-        // The cloud service sets the name at room creation. Retire the idle room first.
-        out.push_back(socket(WithContext({{"type","peer_leave"}})));
-    }else if(state_!=SignalingState::AwaitingRestore||now<restoreDeadline_){
-        return {};
+    if(messageReceived_){
+        lastMessageAt_=now;messageReceived_=false;probeSentAt_.reset();
     }
-    ClearRoom(out);
-    auto create=CreateRoom();
-    out.insert(out.end(),create.begin(),create.end());
+    if(state_==SignalingState::Failed)return Reconnect("room_setup_failed",false);
+    const bool idle=peers_.empty()&&pendingKicks_.empty();
+    const bool rename=state_==SignalingState::Ready&&roomName_!=name_&&idle;
+    if(rename||(state_==SignalingState::AwaitingRestore&&now>=restoreDeadline_)){
+        Effects out;
+        // The cloud service sets the name at room creation. Retire the idle room first.
+        if(rename)out.push_back(socket(WithContext({{"type","peer_leave"}})));
+        ClearRoom(out);
+        codeWaitSince_=now;
+        auto create=CreateRoom();
+        out.insert(out.end(),create.begin(),create.end());
+        return out;
+    }
+    if(state_==SignalingState::CreatingRoom||(state_==SignalingState::Ready&&(pairCode_.empty()||codeUpdatePending_))){
+        if(!codeWaitSince_)codeWaitSince_=now;
+        if(elapsed(now,*codeWaitSince_,kCodeResponseTimeoutMs)){
+            if(state_==SignalingState::CreatingRoom)return Reconnect("room_setup_timeout",false);
+            if(codeRefreshRetried_&&idle)return Reconnect("pair_code_timeout",true);
+            // Keep the existing room and P2P senders while retrying its code.
+            pairCode_.clear();
+            codeWaitSince_=now;codeRefreshRetried_=true;
+            return RefreshCode();
+        }
+    }
+    if(probeSentAt_&&elapsed(now,*probeSentAt_,kSocketProbeTimeoutMs))
+        return Reconnect("socket_idle_timeout",state_!=SignalingState::CreatingRoom);
+    if(!probeSentAt_&&elapsed(now,lastMessageAt_,kSocketQuietIntervalMs)){
+        probeSentAt_=now;
+        return {socket({{"type","ping"},{"ts",now}})};
+    }
+    return {};
+}
+Effects WebCastSignaling::Reconnect(const char* reason,bool resumable) {
+    auto out=SocketClosed(epoch_,resumable);
+    out.push_back({EffectKind::Reconnect,{},{{"reason",reason}}});
     return out;
 }
 Effects WebCastSignaling::RefreshCode() {
     if(!socketOpen_||state_!=SignalingState::Ready)return {};
+    codeUpdatePending_=true;
     return {socket(WithContext({{"type","refresh_code"}}))};
 }
 Effects WebCastSignaling::Stop() {

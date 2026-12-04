@@ -25,7 +25,81 @@ static PeerKey join(WebCastSignaling& session, std::string id) {
     auto effects = session.Receive(session.Snapshot().socketEpoch, joined(id).dump());
     return one(effects, EffectKind::PeerOpened).peer;
 }
+static void checkSignalingRecovery() {
+    WebCastSignaling setup;
+    setup.SocketOpened(1);
+    const auto oldEpoch=setup.Snapshot().socketEpoch;
+    setup.Tick(1);
+    setup.Receive(oldEpoch,R"({"type":"ping","ts":100})");
+    check(setup.Tick(10000).empty(),"heartbeats do not advance an unfinished cloud room");
+    setup.Tick(10001);
+    check(setup.Snapshot().state==SignalingState::Offline&&!setup.Snapshot().codeAvailable,
+        "an open cloud socket with no room response must time out");
+    check(setup.Receive(oldEpoch,created().dump()).empty(),"late room response cannot make the expired socket ready");
+    check(one(setup.SocketOpened(12001),EffectKind::SocketSend).payload["type"]=="create_room",
+        "replacement connection creates a fresh room");
+    setup.Receive(setup.Snapshot().socketEpoch,R"({"type":"error","reason":"code_generation_failed"})");
+    setup.Tick(12002);
+    check(setup.Snapshot().state==SignalingState::Offline,"a rejected room retries even while the socket is still open");
+
+    WebCastSignaling resumed;
+    ready(resumed);
+    const auto peer=join(resumed,"retained-sender");
+    resumed.ChannelState(peer,true);
+    resumed.Receive(resumed.Snapshot().socketEpoch,R"({"type":"reconnection_token","token":"fixture-resume-token"})");
+    resumed.SocketClosed(resumed.Snapshot().socketEpoch,true);
+    resumed.SocketOpened(20000);
+    const auto resumedEpoch=resumed.Snapshot().socketEpoch;
+    resumed.Receive(resumedEpoch,R"({"type":"restored","roomId":"room","userId":"host","hostUserId":"host"})");
+    resumed.Tick(20001);
+    check(one(resumed.Tick(30001),EffectKind::SocketSend).payload["type"]=="refresh_code",
+        "a missing code response after restoration retries in the same room");
+    check(one(resumed.Tick(40001),EffectKind::SocketSend).payload["type"]=="refresh_code"&&resumed.Peers()==std::vector<PeerKey>{peer},
+        "code retries preserve the active sender");
+    resumed.Receive(resumedEpoch,R"({"type":"member_left","roomId":"room","userId":"retained-sender"})");
+    resumed.Tick(50001);
+    check(resumed.Snapshot().state==SignalingState::Offline&&resumed.Snapshot().tokenAvailable,
+        "an idle restored room without a code reconnects with its resume token");
+    check(resumed.SocketOpened(52001).empty(),"known room is restored before allocating a fresh one");
+    const auto recoveredEpoch=resumed.Snapshot().socketEpoch;
+    resumed.Receive(recoveredEpoch,R"({"type":"restored","roomId":"room","userId":"host","hostUserId":"host"})");
+    resumed.Receive(recoveredEpoch,R"({"type":"code_updated","roomId":"room","pairCode":"3489"})");
+    check(resumed.Tick(52002).empty()&&resumed.PrivatePairCode()=="3489","confirmed code stops the recovery retries");
+
+    WebCastSignaling rotation;
+    ready(rotation);
+    const auto rotationEpoch=rotation.Snapshot().socketEpoch;
+    join(rotation,"rotating-sender");rotation.Tick(1);
+    check(rotation.PrivatePairCode()=="2234"&&rotation.Tick(10000).empty(),
+        "normal code rotation can finish before the reply deadline");
+    check(one(rotation.Tick(10001),EffectKind::SocketSend).payload["type"]=="refresh_code"&&rotation.PrivatePairCode().empty(),
+        "a missing post-join rotation reply withdraws the stale code and requests a fresh one");
+    rotation.Receive(rotationEpoch,R"({"type":"code_updated","roomId":"room","pairCode":"4567"})");
+    check(rotation.Tick(10002).empty()&&rotation.PrivatePairCode()=="4567"&&rotation.Snapshot().peers==1,
+        "the authoritative replacement code restores new joins and preserves the sender");
+
+    WebCastSignaling idle;
+    ready(idle);
+    const auto idleEpoch=idle.Snapshot().socketEpoch;
+    for(std::uint64_t now=5000;now<=50000;now+=5000) {
+        join(idle,"repeat-sender");
+        idle.Receive(idleEpoch,R"({"type":"code_updated","roomId":"room","pairCode":"2234"})");
+        idle.Receive(idleEpoch,R"({"type":"member_left","roomId":"room","userId":"repeat-sender"})");
+        idle.Receive(idleEpoch,R"({"type":"ping","ts":100})");
+        check(idle.Tick(now).empty()&&idle.Snapshot().peers==0&&idle.Snapshot().codeAvailable,
+            "repeated joins and a live heartbeat leave the room ready");
+    }
+    check(one(idle.Tick(80000),EffectKind::SocketSend).payload["type"]=="ping",
+        "an otherwise silent socket is probed before recovery");
+    idle.Receive(idleEpoch,R"({"type":"pong","ts":80000})");
+    check(idle.Tick(85000).empty()&&idle.Snapshot().codeAvailable,"the probe response keeps an idle room ready");
+    check(one(idle.Tick(115000),EffectKind::SocketSend).payload["type"]=="ping","subsequent silence probes again");
+    idle.Tick(120000);
+    check(idle.Snapshot().state==SignalingState::Offline&&!idle.Snapshot().codeAvailable,
+        "an unanswered idle probe retires the stale connection and code");
+}
 int main() { try {
+    checkSignalingRecovery();
     // A sender's joined.userId must never replace the receiver's own identity.
     WebCastSignaling session("Native receiver");
     auto start = session.SocketOpened(100);

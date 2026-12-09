@@ -1262,6 +1262,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         Json inputProtocols=Json::array();if(s.Enabled("webcast"))inputProtocols.push_back("webcast");if(s.Enabled("hid"))inputProtocols.push_back("hid");
         if(!inputProtocols.empty())config.touchbackCapability={{"capability","cast.touchback"},{"protocols",inputProtocols},
             {"inputTypes",Json::array({"touch","mouse"})},{"formats",Json::array({"input-sample-v1"})},
+            {"selectionHoldMs",ui::TouchMouseSelectionHoldMs},
             {"supportsPerTarget",true},{"supportsControlPlane",true}};
         config.webcastBackendCapability=control::WebCastBackendCapability();
         config.airplayCapability={{"supportsEvents",true},{"supportsLiveRename",true},{"passwordPolicy","startup-only"}};

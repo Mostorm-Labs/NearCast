@@ -115,6 +115,8 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     if(inputModeOnly){
         auto mode=[&]{return rpc.Success("cast.getInputMode",{{"target",target}});};
         auto select=[&](const char* value){return rpc.Success("cast.setInputMode",{{"target",target},{"inputMode",value},{"commandId",control::NewControlUuid()}});};
+        require(rpc.Success("cast.getControlCapabilities",Json::object()).at("touchback").value("selectionHoldMs",0)==1000,
+            "debugger receives the selection hold duration through the control endpoint");
         require(mode().at("inputMode")=="touch-to-mouse"&&state().at("acceptedInputTypes")==Json::array({"mouse"})&&
             endpoint.openedTypes.front()==Json::array({"mouse"}),"new product target defaults to gestures and opens Mouse-only over actual R2");
         const auto defaultBegin=endpoint.samples.size();
@@ -138,21 +140,25 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
         wait([&]{return endpoint.samples.size()>=begin+2;},"physical Touch reaches peer as Mouse click");
         for(auto i=begin;i<endpoint.samples.size();++i)require(endpoint.samples[i].inputType==axent::input::Type::Mouse,"conversion never leaks raw Touch");
         require(endpoint.mouseButtons==0,"converted tap ends released");
+        const auto holdBegin=endpoint.samples.size();
         Sleep(20);inject(3,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
-        const auto readyAt=GetTickCount64()+550;while(GetTickCount64()<readyAt){pump();Sleep(5);}
-        require(endpoint.mouseButtons==0,"500 ms hold only arms drag without button Down");
+        const auto heldUntil=GetTickCount64()+1700;while(GetTickCount64()<heldUntil){pump();Sleep(5);}
+        require(endpoint.samples.size()==holdBegin+1&&endpoint.samples.back().inputType==axent::input::Type::Mouse&&
+            endpoint.samples.back().mouse.kind==axent::input::MouseKind::Buttons&&endpoint.mouseButtons==1,
+            "stationary hold sends one left press to the peer and keeps it held");
         touch.x+=40;inject(3,POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
-        wait([&]{return endpoint.mouseButtons==1;},"moving after 500 ms commits remote drag");
-        auto gestures=mode().at("gestureSettings");require(gestures.at("scrollSpeed")==1&&gestures.at("rightHoldMs")==2000&&gestures.at("rightClick")=="both"&&gestures.at("scrollDirection")=="reverse","default gestures use 1x scrolling, 2000 ms or two-finger right click and reversed scrolling");
-        const auto settingsStream=endpoint.activeStream;gestures["rightHoldMs"]=1100;gestures["scrollDirection"]="reverse";
-        rpc.Success("cast.setInputMode",{{"target",target},{"gestureSettings",gestures},{"commandId",control::NewControlUuid()}});
+        wait([&]{return endpoint.samples.size()>holdBegin+1&&endpoint.samples.back().mouse.kind==axent::input::MouseKind::Move&&endpoint.mouseButtons==1;},
+            "moving after the selection hold drags with the already pressed left button");
+        auto gestures=mode().at("gestureSettings");require(gestures.at("scrollSpeed")==1&&gestures.at("rightClick")=="two-finger-tap"&&gestures.at("scrollDirection")=="reverse",
+            "default gestures use 1x reversed scrolling and two-finger right click");
+        const auto settingsStream=endpoint.activeStream;gestures["scrollSpeed"]=2;
+        auto legacyGestures=gestures;legacyGestures["rightClick"]="both";legacyGestures["rightHoldMs"]=1100;
+        rpc.Success("cast.setInputMode",{{"target",target},{"gestureSettings",legacyGestures},{"commandId",control::NewControlUuid()}});
         wait([&]{return endpoint.mouseButtons==0;},"applying settings releases existing synthetic drag");
         require(endpoint.activeStream==settingsStream&&state().at("effectiveEnabled").get<bool>()&&mode().at("gestureSettings")==gestures,"settings update retains stream, both gates and observed configuration");
         inject(3,POINTER_FLAG_UP);touch.x-=40;
         Sleep(20);inject(5,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
-        const auto readyAgain=GetTickCount64()+550;while(GetTickCount64()<readyAgain){pump();Sleep(5);}
-        touch.x+=40;inject(5,POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
-        wait([&]{return endpoint.mouseButtons==1;},"new gesture uses updated settings after old finger releases");
+        wait([&]{return endpoint.mouseButtons==1;},"new stationary hold presses left after old finger releases");
         const auto mouseStream=endpoint.activeStream;select("native");
         wait([&]{return state().at("effectiveEnabled").get<bool>()&&endpoint.activeStream!=mouseStream;},"switch back restores native without enable");
         require(endpoint.mouseButtons==0&&endpoint.openedTypes.back()==Json::array({"touch","mouse"}),"switch back releases drag and restores native types");

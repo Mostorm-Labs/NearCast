@@ -66,7 +66,7 @@ They are live preferences, independent of a selected media target.
 | Receiver input master | `cast.getTouchbackMaster` / `cast.setTouchbackMaster` | boolean `enabled`; does not itself authorize a source |
 | Per-source remote-control request | `cast.getTouchbackState` / `cast.setTouchbackEnabled` | exact target, `enabled`, `commandId`; subject to receiver opt-in, master policy and source capability |
 | Input mode | `cast.getInputMode` / `cast.setInputMode` | `inputMode:"native"` / `"touch-to-mouse"`; exact target, runtime identity and command identity |
-| Right-click gesture / hold threshold / scroll gain / direction / feedback | `cast.setInputMode`, `gestureSettings` | `rightClick`, `rightHoldMs`, `scrollSpeed`, `reverseScroll`, `feedback`; validated as a complete gesture settings object |
+| Gesture scroll speed, direction and feedback | `cast.setInputMode`, `gestureSettings` | `scrollSpeed`, `scrollDirection`, `feedback`. The existing `rightClick` and `rightHoldMs` fields keep the request compatible with older clients. |
 | Per-source audio | `cast.setSessionAudioEnabled` | exact target, boolean `enabled`, operation identities; audio-follow can constrain selection |
 | Disconnect source | `cast.stopPresentation` | exact target and operation identities; other slots remain active |
 

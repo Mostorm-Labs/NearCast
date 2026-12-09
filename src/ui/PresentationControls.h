@@ -21,22 +21,19 @@ inline constexpr auto DefaultTouchbackInputMode=TouchbackInputMode::TouchToMouse
 inline TouchbackInputMode DefaultTouchbackInputModeForPlatform(const std::string& platform){return platform=="android"?TouchbackInputMode::Native:DefaultTouchbackInputMode;}
 inline const char* TouchbackInputModeName(TouchbackInputMode mode){return mode==TouchbackInputMode::TouchToMouse?"touch-to-mouse":"native";}
 inline std::optional<TouchbackInputMode> ParseTouchbackInputMode(const std::string& mode){if(mode=="native")return TouchbackInputMode::Native;if(mode=="touch-to-mouse")return TouchbackInputMode::TouchToMouse;return {};}
-// Product gesture policy. These are not AXTP protocol capabilities.
-enum class TouchMouseRightClick { TwoFingerTap, LongPress, Both };
+// Product gesture preferences.
+inline constexpr std::uint32_t TouchMouseSelectionHoldMs=1000;
 struct TouchMouseSettings {
-    TouchMouseRightClick rightClick=TouchMouseRightClick::Both;
-    std::uint32_t rightHoldMs=2000;
     double scrollSpeed=1;
     bool reverseScroll=true,feedback=true;
-    bool operator==(const TouchMouseSettings& other) const {return rightClick==other.rightClick&&rightHoldMs==other.rightHoldMs&&scrollSpeed==other.scrollSpeed&&reverseScroll==other.reverseScroll&&feedback==other.feedback;}
+    bool operator==(const TouchMouseSettings& other) const {return scrollSpeed==other.scrollSpeed&&reverseScroll==other.reverseScroll&&feedback==other.feedback;}
 };
-inline const char* TouchMouseRightClickName(TouchMouseRightClick value){return value==TouchMouseRightClick::TwoFingerTap?"two-finger-tap":value==TouchMouseRightClick::LongPress?"long-press":"both";}
 std::string TouchMouseSettingsJson(const TouchMouseSettings&);
 std::optional<TouchMouseSettings> ParseTouchMouseSettings(const std::string&);
-enum class TouchMouseFeedbackStage { Holding, Armed, Dragging, Scrolling, TwoFinger, RightClick };
+enum class TouchMouseFeedbackStage { Holding, Dragging, Scrolling, TwoFinger, Tap, RightClick };
 struct TouchMouseFeedback {
     TouchMouseFeedbackStage stage=TouchMouseFeedbackStage::Holding;
-    double x=0,y=0,progress=0,rotation=0;
+    double x=0,y=0,progress=0,opacity=1,scrollAngleDegrees=0;
 };
 struct ControlRect { double x=0,y=0,width=0,height=0; };
 struct ControlsRegion {
@@ -186,18 +183,26 @@ private:
     std::optional<MouseOwner> mouse_;
     std::uint32_t ignoredMouseButtons_=0;
     struct GestureFinger {double startX,startY,x,y;bool active=true;};
-    enum class GestureKind { Candidate, Armed, Scroll, Drag, TwoTap, RightClick, Rejected };
+    enum class GestureKind { Candidate, Scroll, Drag, TwoTap, Rejected };
     enum class ScrollAxis { Pending, Horizontal, Vertical, Free };
     struct Gesture {
         nearcast::presentation::PresentationControlTarget target;ControlRect area;axent::input::Limits limits;
         std::map<std::uint32_t,GestureFinger> fingers;std::uint64_t started=0;TouchMouseSettings settings;
         GestureKind kind=GestureKind::Candidate;ScrollAxis scrollAxis=ScrollAxis::Pending;
-        bool dragDown=false;double anchorX=0,anchorY=0,lastX=0,lastY=0,remainderX=0,remainderY=0;
+        double scrollAngleDegrees=0;
+        double anchorX=0,anchorY=0,lastX=0,lastY=0,remainderX=0,remainderY=0;
     };
     std::optional<Gesture> gesture_;
+    struct GestureNotice {
+        nearcast::presentation::PresentationControlTarget target;
+        TouchMouseFeedback feedback;
+        std::uint64_t started,duration;
+    };
+    std::optional<GestureNotice> gestureNotice_;
     std::set<std::uint32_t> ignoredTouches_;
     bool ConvertSample(std::uint64_t,const std::vector<PresentationTouchPoint>&,std::vector<PresentationTouchPoint>&);
     void CancelGesture();
+    void ShowGestureNotice(TouchMouseFeedback,std::uint64_t time,std::uint64_t duration);
     void GestureMouse(std::uint64_t,axent::input::MouseKind,double,double,std::uint32_t=0,std::int32_t=0,std::int32_t=0);
     void EmitMouse(std::uint64_t,axent::input::Mouse);
     void EmitSample(std::uint64_t,const std::vector<PresentationTouchEvent>&);

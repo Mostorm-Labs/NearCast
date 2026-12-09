@@ -34,6 +34,7 @@ constexpr UINT showWebCastCodeMessage=WM_APP+107;
 constexpr UINT showTrustFingerprintMessage=WM_APP+108;
 constexpr UINT touchbackSetMessage=WM_APP+109;
 constexpr UINT topBarOptionsMessage=WM_APP+110;
+constexpr UINT_PTR refreshTimerId=1;
 enum TopBarOptionFlag : LPARAM {
     topBarLayout=1,topBarDebug=2,topBarMinimize=4,topBarMaximize=8,topBarCastCode=16,topBarBackground=32
 };
@@ -262,7 +263,7 @@ struct PresentationControlsHost::Impl {
         if(controller)controller->put_IsVisible(FALSE);
         if(main)ShowWindow(main,SW_HIDE);
     }
-    void Refresh(){
+    void Refresh(bool advanceTouchGesture=false){
         if(interactionClosed||!overlay||!window.load())return;
         // ShowWindow/SetWindowRgn can dispatch native messages synchronously.
         // A nested refresh must not commit a newer auth frame and then have
@@ -296,6 +297,7 @@ struct PresentationControlsHost::Impl {
         {std::lock_guard<std::mutex> lock(mutex);latest=frame;updatePending=false;
             touchbackInput.Update(latest,client.right,client.bottom,HeaderHeight(latest,dpi),dpi/96.0);
             UpdateTouchbackAvailability();
+            if(advanceTouchGesture)touchbackInput.Advance(TouchClockNowUs());
             touchbackAvailable=true;touchbackEnabled=touchbackInput.Enabled();}
         UpdateGestureHalo();
         // A sink reset can raise its video parent. Restore gesture input just
@@ -1054,7 +1056,11 @@ struct PresentationControlsHost::Impl {
         if(m==WM_LBUTTONDOWN||m==WM_MOUSEMOVE){
             self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),m==WM_MOUSEMOVE);if(m==WM_LBUTTONDOWN)return 0;
         }
-        if(m==WM_TIMER||m==updateMessage){self->Refresh();return 0;}
+        if(m==WM_TIMER||m==updateMessage){
+            // Run the hold timer after queued pointer input on this UI thread.
+            self->Refresh(main&&m==WM_TIMER&&w==refreshTimerId);
+            return 0;
+        }
         if(m==ackMessage){
             if(self->interactionClosed)return 0;
             std::vector<std::pair<std::string,bool>> copy;
@@ -1278,7 +1284,7 @@ struct PresentationControlsHost::Impl {
             if(FAILED(hr))Fail("WebView2 environment initialization failed");
         }
         Resize();
-        if(!interactionClosed)SetTimer(main,1,50,nullptr);
+        if(!interactionClosed)SetTimer(main,refreshTimerId,50,nullptr);
         MSG m{};while(GetMessageW(&m,nullptr,0,0)>0){TranslateMessage(&m);DispatchMessageW(&m);}
         gestureHalo.Stop();passwordToast.Stop();webcastCodeToast.Stop();trustFingerprintToast.Stop();
         menuBackdrop.Stop();
@@ -1369,7 +1375,7 @@ std::vector<PresentationControlCommand> PresentationControlsHost::TakeCommands()
     std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationControlCommand> result(impl_->commands.begin(),impl_->commands.end());impl_->commands.clear();return result;
 }
 std::vector<PresentationTouchSample> PresentationControlsHost::TakeTouchSamples(){
-    std::lock_guard<std::mutex> lock(impl_->mutex);impl_->touchbackInput.Advance(TouchClockNowUs());auto samples=impl_->touchbackInput.TakeSamples();
+    std::lock_guard<std::mutex> lock(impl_->mutex);auto samples=impl_->touchbackInput.TakeSamples();
     if(!samples.empty()&&GetEnvironmentVariableW(L"NEARCAST_TRACE_NATIVE_INPUT",nullptr,0))for(const auto& sample:samples){std::fprintf(stderr,"[input-trace] output type=%d contacts=%zu\n",int(sample.inputType),sample.contacts.size());for(const auto& c:sample.contacts)std::fprintf(stderr,"[input-trace] output contact=%u phase=%d\n",c.contactId,int(c.phase));}
     return samples;
 }

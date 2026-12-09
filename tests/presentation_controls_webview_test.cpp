@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include "ui/PresentationControlsHost.h"
 #include "ui/PresentationControlsPage.h"
+#include "ui/TouchMouseHalo.h"
 #include "ui/AirPlayPasswordToast.h"
 #include "ui/NativeChromeBackdrop.h"
 #include "media/gstreamer/presentation/VideoPresentationPipeline.h"
@@ -285,10 +286,12 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",modeCommands[0]["requestId"]},{"accepted",true}}.dump()).c_str());
     wait([&]{return script(L"document.querySelector('[data-touchback-input-mode]').disabled")==false;},"mode acknowledgement clears pending UI");
     frame["touchback"]["targets"][0]["inputMode"]="touch-to-mouse";
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.touchback-gesture-legend').textContent.includes('Green at 500 ms')&&document.querySelector('[data-gesture-field=rightClick]').closest('label').hidden===false")==true;},
+        "a receiver without the selection capability keeps its legacy halo guidance and settings");
     frame["touchback"]["capability"]["selectionHoldMs"]=1000;
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('.touchback-gestures').hidden")==false;},"conversion settings visible in receiver WebView");
-    check(script(L"['rightClick','rightHoldMs'].every(key=>document.querySelector('[data-gesture-field='+key+']').closest('label').hidden)&&document.querySelector('[data-gesture-field=scrollDirection]').value==='reverse'")==true,
+    wait([&]{return script(L"!document.querySelector('.touchback-gestures').hidden&&['rightClick','rightHoldMs'].every(key=>document.querySelector('[data-gesture-field='+key+']').closest('label').hidden)&&document.querySelector('[data-gesture-field=scrollDirection]').value==='reverse'")==true;},
         "receiver hides retired right-click settings and retains scroll preferences");
     check(script(L"['Hold for 1 s to press and hold the left button','arrow','two-finger right click'].every(hint=>document.querySelector('.touchback-gesture-legend').textContent.includes(hint))")==true,
         "gesture settings explain the stationary left press and the two-finger right click");
@@ -1780,15 +1783,27 @@ void touchbackModeHost(){
     };
     const auto inject=[&](DWORD flags){injectFrame(touchDevice,{{1,flags}});};
     struct TouchReceipt {
+        enum : UINT { checkOffClientScrollHalo=WM_APP+905 };
         HWND window;
         WNDPROC original;
         std::atomic<UINT32> down{0},up{0};
         std::atomic<unsigned> completedUps{0};
         std::atomic<HWND> feedbackWindow{nullptr};
         std::atomic<bool> feedbackVisibleOnUp{false};
+        std::atomic<bool> deferUp{false},upDeferred{false};
         std::atomic<LPARAM> systemMove{0};
         static LRESULT CALLBACK Dispatch(HWND window,UINT message,WPARAM w,LPARAM l){
             auto& self=*static_cast<TouchReceipt*>(GetPropW(window,L"NearCastTouchReceipt"));
+            if(message==checkOffClientScrollHalo){
+                const auto owner=GetParent(window);
+                RECT client{},popup{},clipped{};POINT origin{};
+                if(!GetClientRect(owner,&client)||!ClientToScreen(owner,&origin))return FALSE;
+                TouchMouseHalo scrollHalo;
+                scrollHalo.Update(owner,TouchMouseFeedback{TouchMouseFeedbackStage::Scrolling,-1000.0,double(client.bottom)/2});
+                OffsetRect(&client,origin.x,origin.y);
+                return scrollHalo.Window()&&IsWindowVisible(scrollHalo.Window())&&GetWindowRect(scrollHalo.Window(),&popup)&&
+                    popup.left==client.left&&IntersectRect(&clipped,&popup,&client)&&EqualRect(&clipped,&popup);
+            }
             const auto id=GET_POINTERID_WPARAM(w);
             POINTER_INPUT_TYPE type{};
             const bool touchDown=message==WM_POINTERDOWN&&GetPointerType(id,&type)&&type==PT_TOUCH;
@@ -1796,6 +1811,11 @@ void touchbackModeHost(){
             INPUT_MESSAGE_SOURCE input{};
             const bool systemMotion=message==WM_MOUSEMOVE&&GetCurrentInputMessageSource(&input)&&
                 input.originId==IMO_SYSTEM&&input.deviceType==IMDT_UNAVAILABLE;
+            if(touchUp&&self.deferUp){
+                self.upDeferred=true;
+                const auto deadline=GetTickCount64()+4000;
+                while(self.deferUp&&GetTickCount64()<deadline)Sleep(2);
+            }
             const auto result=CallWindowProcW(self.original,window,message,w,l);
             if(touchDown)self.down=id;
             if(touchUp){
@@ -1814,6 +1834,7 @@ void touchbackModeHost(){
             }
         }
         ~TouchReceipt(){
+            deferUp=false;
             if(!IsWindow(window))return;
             SetWindowLongPtrW(window,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(original));
             SendMessageW(window,WM_NULL,0,0);
@@ -2066,7 +2087,22 @@ void touchbackModeHost(){
     wait([&]{return receipt.completedUps.load()>tapUps;},"tap release reaches the gesture surface");
     check(receipt.feedbackVisibleOnUp,"a recognized tap stays visible immediately after release");
     wait([&]{return !IsWindowVisible(halo);},"tap feedback fades away");
+    host.TakeTouchSamples();
 
+    // Hold the short tap's captured Up at the UI dispatch boundary while the
+    // owner polls for samples after the long-press deadline.
+    const auto delayedTapUps=receipt.completedUps.load();
+    inject(POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT);
+    wait([&]{return IsWindowVisible(halo);},"the delayed tap first reaches the gesture surface");
+    receipt.deferUp=true;
+    inject(POINTER_FLAG_UP);
+    wait([&]{return receipt.upDeferred.load();},"tap release reaches the UI before waiting out the hold threshold",4000);
+    std::this_thread::sleep_for(std::chrono::milliseconds(TouchMouseSelectionHoldMs+50));
+    samples=host.TakeTouchSamples();
+    receipt.deferUp=false;
+    check(!leftEdge(1),"owner polling must not press left ahead of a captured tap release");
+    samples.clear();
+    wait([&]{collect();return receipt.completedUps.load()>delayedTapUps&&leftEdge(1)&&leftEdge(0);},"delayed dispatch still delivers the original tap");
     const auto mouseMove=[&](const auto& sample){
         return sample.target==target&&sample.inputType==axent::input::Type::Mouse&&
             sample.mouse.kind==axent::input::MouseKind::Move&&sample.mouse.buttons==0;
@@ -2096,6 +2132,8 @@ void touchbackModeHost(){
     wait([&]{return !IsWindowVisible(halo);},"minimizing hides active halo");
     check(host.RaiseWindow(),"restore halo fixture before releasing local injected contact");activateOwnedFixture(parent);inject(POINTER_FLAG_UP);
     wait([&]{return !IsWindowVisible(halo);},"restoring does not replay cancelled held finger");
+    check(SendMessageW(source,TouchReceipt::checkOffClientScrollHalo,0,0),
+        "scroll feedback stays visible inside the window edge when the captured finger moves outside");
     host.Stop();check(!IsWindow(halo),"receiver shutdown destroys halo on its UI thread");SetThreadDpiAwarenessContext(previousDpi);
     std::cout<<"Native receiver touchback opt-in and cancellation passed\n";
 }

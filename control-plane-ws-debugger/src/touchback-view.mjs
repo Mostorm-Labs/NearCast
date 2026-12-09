@@ -1,4 +1,4 @@
-export const defaultGestureSettings=Object.freeze({rightClick:'both',rightHoldMs:1500,scrollDirection:'reverse',scrollSpeed:1,feedback:true});
+export const defaultGestureSettings=Object.freeze({rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',scrollSpeed:1,feedback:true});
 export function parseGestureSettings(value){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4+Number(Object.hasOwn(value,'scrollSpeed'))||!['two-finger-tap','long-press','both'].includes(value.rightClick)||!Number.isInteger(value.rightHoldMs)||value.rightHoldMs<600||value.rightHoldMs>2000||!['follow-finger','reverse'].includes(value.scrollDirection)||typeof value.feedback!=='boolean')return null;
   const scrollSpeed=Object.hasOwn(value,'scrollSpeed')?value.scrollSpeed:defaultGestureSettings.scrollSpeed;
@@ -67,7 +67,7 @@ export function touchbackView(state,context={}){
   const selectionHoldMs=Number.isSafeInteger(cap?.selectionHoldMs)&&cap.selectionHoldMs>0?cap.selectionHoldMs:0;
   if(selectionHoldMs){
     gestureSettings.rightClick='two-finger-tap';
-    gestureSettings.rightHoldMs=defaultGestureSettings.rightHoldMs;
+    gestureSettings.rightHoldMs=1500;
   }
   if(validActive&&state?.inputMode==='touch-to-mouse')message='Tap: left click. '+selectionHint(selectionHoldMs)+' '+(gestureSettings.rightClick==='two-finger-tap'?'Two-finger tap: right click. ':gestureSettings.rightClick==='long-press'?'Hold still '+gestureSettings.rightHoldMs+' ms: right click. ':'Two-finger tap or hold still '+gestureSettings.rightHoldMs+' ms: right click. ')+'Swipe: grab and scroll. Pinch zoom is unavailable.';
   if(paused){label='Paused';tone='neutral';message='Return to the receiver window to resume control. Existing touches have been released.';}
@@ -170,9 +170,9 @@ export class TouchbackPanel{
       const {selectionHoldMs}=view.gestures;
       row.gestures.hidden=!view.gestures.visible;
       row.rightClick.closest('label').hidden=row.rightHoldMs.closest('label').hidden=!!selectionHoldMs;
-      const rightClickHint=selectionHoldMs?' A mouse icon marks a two-finger right click.':' A mouse icon marks right-click.';
-      const leftButtonHint=selectionHoldMs?' The mouse icon shows a black left button while held.':' A solid dot follows while the left button is down.';
-      const legend='A dot flashes on tap. '+selectionHint(selectionHoldMs)+leftButtonHint+' An arrow marks scrolling.'+rightClickHint;
+      const legend=selectionHoldMs
+        ? 'A dot flashes on tap. '+selectionHint(selectionHoldMs)+' The mouse icon shows a black left button while held. An arrow marks scrolling. A mouse icon marks a two-finger right click.'
+        : 'Blue: holding · Green at 500 ms: ready to drag · Bright green: dragging · Amber: scrolling · Purple: two fingers · Pink: right click';
       if(row.legend.textContent!==legend)row.legend.textContent=legend;
       if(row.dirty&&JSON.stringify(row.readGestures())===JSON.stringify(view.gestures.value))row.dirty=false;
       if(!row.dirty){const g=view.gestures.value;row.rightClick.value=g.rightClick;row.rightHoldMs.value=String(g.rightHoldMs);row.scrollDirection.value=g.scrollDirection;row.scrollSpeed.value=String(g.scrollSpeed);row.halo.checked=g.feedback;}

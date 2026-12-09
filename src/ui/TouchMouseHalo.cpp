@@ -121,7 +121,12 @@ void TouchMouseHalo::Update(HWND presentation,const std::optional<TouchMouseFeed
     POINT origin{};
     if(!GetClientRect(presentation,&bounds)||IsRectEmpty(&bounds)||!ClientToScreen(presentation,&origin)){Hide();return;}
     OffsetRect(&bounds,origin.x,origin.y);
-    const POINT touch{origin.x+std::lround(feedback->x),origin.y+std::lround(feedback->y)};
+    POINT touch{origin.x+std::lround(feedback->x),origin.y+std::lround(feedback->y)};
+    if(state.stage==TouchMouseFeedbackStage::Scrolling){
+        // Captured touch can keep scrolling beyond the presentation window.
+        touch.x=std::clamp(touch.x,bounds.left,bounds.right-1);
+        touch.y=std::clamp(touch.y,bounds.top,bounds.bottom-1);
+    }
     const auto radius=px(touchRadiusDip);
     const RECT touchBounds{touch.x-radius,touch.y-radius,touch.x+radius,touch.y+radius};
     RECT popup{};

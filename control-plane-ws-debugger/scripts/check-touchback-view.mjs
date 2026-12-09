@@ -65,7 +65,7 @@ view=touchbackView({...active,inputMode:'touch-to-mouse',acceptedInputTypes:['mo
 assert.equal(view.mode.value,'touch-to-mouse');assert.equal(view.mode.enabled,true);assert.match(view.message,/tap|swipe|drag/i);
 assert.equal(touchbackView({...active,lifecycleState:'closing'},{...context,capability:convertible,canSetInputMode:true}).mode.enabled,false,'mode cannot bypass cleanup');
 
-assert.equal(view.gestures.visible,true);assert.equal(view.gestures.value.rightHoldMs,1500);assert.equal(view.gestures.value.rightClick,'both');assert.equal(view.gestures.value.scrollDirection,'reverse');assert.match(view.message,/1500 ms/);
+assert.equal(view.gestures.visible,true);assert.equal(view.gestures.value.rightHoldMs,2000);assert.equal(view.gestures.value.rightClick,'both');assert.equal(view.gestures.value.scrollDirection,'reverse');assert.match(view.message,/2000 ms/);
 assert.match(view.message,/Hold for 500 ms, then move to hold the left button/);
 assert.equal(touchbackView({...active,inputMode:'native'},{...context,canSetInputMode:true}).gestures.visible,false);
 for(const value of [{rightClick:'both',rightHoldMs:500,scrollDirection:'follow-finger',feedback:true},{rightClick:'bad',rightHoldMs:900,scrollDirection:'follow-finger',feedback:true},{rightClick:'both',rightHoldMs:900,scrollDirection:'reverse',feedback:'yes'}])assert.equal(parseGestureSettings(value),null);
@@ -76,6 +76,7 @@ assert.equal(parseGestureSettings(legacyGestures).scrollSpeed,1,'old settings ge
 const fixedSelection=touchbackView({...active,inputMode:'touch-to-mouse',acceptedInputTypes:['mouse'],gestureSettings:legacyGestures},
   {...context,capability:{...convertible,selectionHoldMs:1000},canSetInputMode:true});
 assert.equal(fixedSelection.gestures.value.rightClick,'two-finger-tap');
+assert.equal(fixedSelection.gestures.value.rightHoldMs,1500);
 assert.match(fixedSelection.message,/Hold for 1 s to press and hold the left button/);
 assert.match(fixedSelection.message,/Two-finger tap: right click/);
 assert.doesNotMatch(fixedSelection.message,/hold still|2000 ms/i);

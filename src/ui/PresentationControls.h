@@ -17,7 +17,7 @@ namespace nearcast::ui {
 enum class TouchbackInputMode { Native, TouchToMouse };
 inline constexpr auto DefaultTouchbackInputMode=TouchbackInputMode::TouchToMouse;
 // Product preference only; source eligibility and input authorization remain
-// independent. NA20 reports hardware/unknown and retains the gesture default.
+// independent. NA20 retains the gesture default.
 inline TouchbackInputMode DefaultTouchbackInputModeForPlatform(const std::string& platform){return platform=="android"?TouchbackInputMode::Native:DefaultTouchbackInputMode;}
 inline const char* TouchbackInputModeName(TouchbackInputMode mode){return mode==TouchbackInputMode::TouchToMouse?"touch-to-mouse":"native";}
 inline std::optional<TouchbackInputMode> ParseTouchbackInputMode(const std::string& mode){if(mode=="native")return TouchbackInputMode::Native;if(mode=="touch-to-mouse")return TouchbackInputMode::TouchToMouse;return {};}
@@ -61,7 +61,10 @@ struct ControlsRegion {
     std::string sourceInfoJson;
     bool touchbackSourceSupported=false;
     bool gestureControlSupported=true;
+    std::string touchbackSourcePlatform;
+    std::uint64_t touchbackActivation=0;
 };
+std::string TakeTouchbackCompatibilityNotice(const ControlsRegion&, std::uint64_t& announcedActivation, UiLanguage);
 inline bool SupportsTouchbackSource(const ControlsRegion& region){
     return (region.protocol=="webcast"&&region.desktopSource)||(region.protocol=="hid"&&(region.touchbackSourceSupported||region.touchbackSupported));
 }

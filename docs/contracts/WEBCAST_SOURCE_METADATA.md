@@ -99,5 +99,11 @@ NA20／NT10 当前首次真机开流返回 NOT_SUPPORTED(3)，尚无实机反控
 外部网页／其他发送端需自行实现本声明。升级 RX 不会自动给旧网页补充客户端事实。
 
 HID 的私有呈现来源使用 `clientKind:hardware, product:na20-nt10, displaySurface:monitor`；
-未知 OS 与显示器角色分别标为 `platform:unknown, displayRole:unknown`。
-这是 RX 按产品定义生成的本地分类，不是扩展 WebCast v1 枚举或宣称固件已上报。
+显示器角色标为 `displayRole:unknown`。NA20＋NT10 每路投屏在首个有效视频帧进入呈现后，
+通过当前 AXTP 会话调用一次 `device.getChildInfo`，请求参数为 `{"target":"tail"}`。
+当次投屏保存固件上报的 `firmwareVersion`、`model` 和 `usbHostOs`，并通过私有
+`cast.getInputMode` 的 `source.nt10` 提供这三项。RX 根据上报的 OS 设置 `source.platform`。
+固件未返回可用的 OS 时，平台保持为 `unknown`。
+
+macOS 的 Tail 投屏开启反控时，RX 提示优先使用 NearHub Cast App，或将 Tail 设为主显示器。
+其他上报平台在 Windows 和 macOS 之外时，RX 显示兼容性提醒。提示沿用反控原有的启用条件。

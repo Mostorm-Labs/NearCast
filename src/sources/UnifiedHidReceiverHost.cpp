@@ -2,11 +2,38 @@
 #include "sources/AxentInputProducer.h"
 #include "sources/Na20TouchbackPolicy.h"
 #include <algorithm>
+#include <chrono>
 #include <set>
 #include <tuple>
 #include <objbase.h>
 
 namespace nearcast::sources {
+namespace {
+std::optional<Nt10SourceInfo> ReadNt10SourceInfo(const axent::ControlResult& result)
+{
+    if (result.status != axent::ControlStatus::Ok) return {};
+    const auto state = result.body.find("state");
+    if (state == result.body.end()) return {};
+    const auto children = state->find("children");
+    if (children == state->end() || !children->is_array()) return {};
+    for (const auto& child : *children) {
+        const auto id = child.find("childId");
+        if (id == child.end() || *id != "tail") continue;
+        const auto type = child.find("type");
+        if (type != child.end() && *type != "tail") continue;
+        const auto online = child.find("online");
+        if (online != child.end() && *online != true) continue;
+        const auto stringField = [&child](const char* key) {
+            const auto field = child.find(key);
+            return field != child.end() && field->is_string() ? field->get<std::string>() : std::string{};
+        };
+        Nt10SourceInfo info{stringField("firmwareVersion"), stringField("model"), stringField("usbHostOs")};
+        if (!info.firmwareVersion.empty() || !info.model.empty() || !info.usbHostOs.empty()) return info;
+    }
+    return {};
+}
+}
+
 UnifiedHidReceiverOptions DefaultUnifiedHidReceiverOptions(bool synthetic) {
     UnifiedHidReceiverOptions o;
     o.host.enable_mock_adapter = false;
@@ -31,6 +58,12 @@ struct UnifiedHidReceiverHost::Impl {
     axent::AxentHost host;
     AxentDeviceInventory inventory{std::filesystem::path{}};
     std::unique_ptr<HidReceiverProvider> provider;
+    struct Nt10Query {
+        std::uint64_t castGeneration = 0;
+        axent::ControlOperationPtr operation;
+        std::optional<Nt10SourceInfo> sourceInfo;
+    };
+    std::map<std::string, Nt10Query> nt10Queries;
     struct InputRoute {
         presentation::PresentationControlTarget target;
         axent::input::SourceDescriptor source;
@@ -65,6 +98,50 @@ struct UnifiedHidReceiverHost::Impl {
         return target.session.id + ":" + std::to_string(target.session.generation) + ":" +
             std::to_string(target.slotId) + ":" + std::to_string(target.bindingGeneration) + ":" +
             std::to_string(target.lifecycleGeneration);
+    }
+    bool IsNa20Projection(const HidReceiverProjectionSnapshot& projection) const
+    {
+        const auto found = inventory.contexts().find(projection.inventoryKey);
+        if (found == inventory.contexts().end()) return false;
+        const auto& device = found->second;
+        return device.online && device.eligible && !device.ambiguous &&
+            device.snapshot.id == projection.deviceId && IsNa20DesktopInputDevice(device.snapshot);
+    }
+    void ReconcileNt10Queries(const HidReceiverProviderSnapshot& snapshot)
+    {
+        std::set<std::string> current;
+        for (const auto& projection : snapshot.projections) {
+            const auto generation = projection.videoCastGeneration;
+            if (!generation || !IsNa20Projection(projection)) continue;
+            current.insert(projection.axentSessionId);
+            auto& query = nt10Queries[projection.axentSessionId];
+            if (query.castGeneration != generation) {
+                if (query.operation) query.operation->cancel();
+                axent::ControlCallOptions callOptions;
+                // This optional request shares the HID control channel with input.
+                callOptions.timeout = std::chrono::milliseconds(500);
+                query = {generation, host.call_async(projection.axentSessionId, "device.getChildInfo",
+                             {{"target", "tail"}}, callOptions), {}};
+            }
+            if (query.operation) {
+                if (const auto result = query.operation->try_result()) {
+                    query.sourceInfo = ReadNt10SourceInfo(*result);
+                    query.operation.reset();
+                }
+            }
+        }
+        for (auto it = nt10Queries.begin(); it != nt10Queries.end();) {
+            if (current.count(it->first)) { ++it; continue; }
+            if (it->second.operation) it->second.operation->cancel();
+            it = nt10Queries.erase(it);
+        }
+    }
+    std::optional<Nt10SourceInfo> Nt10Info(const HidReceiverProjectionSnapshot& projection) const
+    {
+        const auto found = nt10Queries.find(projection.axentSessionId);
+        if (found != nt10Queries.end() && found->second.castGeneration == projection.videoCastGeneration)
+            return found->second.sourceInfo;
+        return {};
     }
     std::optional<presentation::PresentationControlTarget> TargetFor(
         const HidReceiverProjectionSnapshot& projection) const
@@ -149,10 +226,8 @@ struct UnifiedHidReceiverHost::Impl {
             else ++it;
         }
     }
-    void ReconcileInputs()
+    void ReconcileInputs(const HidReceiverProviderSnapshot& snapshot)
     {
-        if (!provider) return;
-        const auto snapshot = provider->Snapshot();
         ReconcileDefaultSources(snapshot);
         std::set<std::string> current;
         for (const auto& projection : snapshot.projections) {
@@ -221,7 +296,9 @@ void UnifiedHidReceiverHost::Poll() {
         requests.push_back(std::move(request));
     }
     impl_->provider->Reconcile(requests);
-    impl_->ReconcileInputs();
+    const auto snapshot = impl_->provider->Snapshot();
+    impl_->ReconcileInputs(snapshot);
+    impl_->ReconcileNt10Queries(snapshot);
 }
 bool UnifiedHidReceiverHost::ApplyRetention(const nearcast::presentation::RetentionRequest& request) {
     if (!impl_->provider || request.action != nearcast::presentation::RetentionAction::Disconnect) return false;
@@ -234,6 +311,8 @@ bool UnifiedHidReceiverHost::ApplyRetention(const nearcast::presentation::Retent
 }
 bool UnifiedHidReceiverHost::QuiesceCurrent(){return !impl_->provider||impl_->provider->QuiescePresentation();}
 void UnifiedHidReceiverHost::Stop() {
+    for (auto& entry : impl_->nt10Queries) if (entry.second.operation) entry.second.operation->cancel();
+    impl_->nt10Queries.clear();
     for (auto& entry : impl_->inputRoutes) entry.second.owner->Retire();
     impl_->inputRoutes.clear();
     impl_->defaultSources.clear();
@@ -243,7 +322,10 @@ void UnifiedHidReceiverHost::Stop() {
 UnifiedHidReceiverSnapshot UnifiedHidReceiverHost::Snapshot() const {
     UnifiedHidReceiverSnapshot s;
     s.axentRunning = impl_->host.running();
-    if (impl_->provider) s.provider = impl_->provider->Snapshot();
+    if (impl_->provider) {
+        s.provider = impl_->provider->Snapshot();
+        for (auto& projection : s.provider.projections) projection.nt10SourceInfo = impl_->Nt10Info(projection);
+    }
     for (const auto& entry : impl_->inventory.contexts()) s.inventory.push_back(entry.second);
     return s;
 }
@@ -295,12 +377,19 @@ bool UnifiedHidReceiverHost::SendTouch(const nearcast::ui::PresentationTouchSamp
     const auto found = impl_->inputRoutes.find(Impl::Key(sample.target));
     return found != impl_->inputRoutes.end() && found->second.owner->Send(sample);
 }
+std::optional<Nt10SourceInfo> UnifiedHidReceiverHost::Nt10SourceFor(const presentation::SessionKey& session) const
+{
+    if (impl_->provider) {
+        for (const auto& projection : impl_->provider->Snapshot().projections) {
+            if (projection.presentationSession == session) return impl_->Nt10Info(projection);
+        }
+    }
+    return {};
+}
 bool UnifiedHidReceiverHost::SupportsDesktopTouchback(const presentation::PresentationControlTarget& target)const{
     if(!impl_->provider)return false;
-    for(const auto& projection:impl_->provider->Snapshot().projections)if(projection.presentationSession==target.session){
-        for(const auto& entry:impl_->inventory.contexts())if(entry.first==projection.inventoryKey)
-            return entry.second.online&&entry.second.eligible&&!entry.second.ambiguous&&IsNa20DesktopInputDevice(entry.second.snapshot);
-    }
+    for(const auto& projection:impl_->provider->Snapshot().projections)
+        if(projection.presentationSession==target.session)return impl_->IsNa20Projection(projection);
     return false;
 }
 }

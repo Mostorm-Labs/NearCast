@@ -3,6 +3,7 @@
 #include "axent/testing/input_endpoint_fixture.hpp"
 #include "media/gstreamer/GStreamerRuntime.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -33,6 +34,107 @@ template<class Predicate> void wait(Predicate condition,const char* message){
     while(std::chrono::steady_clock::now()<until){if(condition())return;std::this_thread::sleep_for(std::chrono::milliseconds(5));}
     throw std::runtime_error(message);
 }
+
+class ChildInfoAdapter final : public axent::Adapter {
+public:
+    axent::AdapterMetadata metadata() const override { return {"axtp", "Child info fixture", true, {}}; }
+    std::vector<axent::Capability> capabilities() const override { return {}; }
+    std::vector<axent::DeviceSnapshot> discover() override {
+        axent::TransportDescriptor device;
+        device.kind=axent::TransportKind::Hid;
+        device.id="hid:0581:2582:CHILD-INFO-FIXTURE";
+        device.vendor_id=0x0581;device.product_id=0x2582;device.online=true;
+        return {axent::AxtpAdapter::snapshot_from_descriptor(device)};
+    }
+    axent::ControlResult call(const std::string& device, const std::string& method,
+                              const nlohmann::json& params) override {
+        require(device=="hid:0581:2582:CHILD-INFO-FIXTURE"&&method=="device.getChildInfo"&&
+                params==nlohmann::json{{"target","tail"}},"query targets the Tail on the media lease's NA20");
+        const auto cast=++queries;
+        if(cast>=3)return {axent::ControlStatus::NotSupported,{}};
+        return {axent::ControlStatus::Ok,{{"state",{{"target","tail"},{"children",nlohmann::json::array({
+            {{"childId","camera"},{"usbHostOs","linux"}},
+            {{"childId","tail"},{"type","tail"},{"online",true},{"model","tailg2"},
+             {"firmwareVersion",cast==1?"V1.0.0.R.261209":"V1.0.0.R.261210"},
+             {"usbHostOs",cast==1?"windows":"macos"}}
+        })}}}}};
+    }
+    axent::ControlResult start_firmware_update(const std::string&,const std::string&) override {
+        return {axent::ControlStatus::NotSupported,{}};
+    }
+    std::atomic<unsigned> queries{0};
+};
+
+void tailInfoFollowsActiveCast(){
+    auto runtime=std::make_shared<sources::UnifiedHidReceiverHost::Runtime>();
+    media::gstreamer::presentation::HidUnifiedPresentationOptions output;
+    output.outputMode=media::gstreamer::presentation::PresentationOutputMode::SyntheticTest;
+    require(runtime->Start(output),"child info test output starts");
+    auto options=sources::DefaultUnifiedHidReceiverOptions(false);
+    options.assumeNa20Touchback=false;
+    ChildInfoAdapter* adapter=nullptr;
+    options.host.axtp_adapter_factory=[&](auto){
+        auto fixture=std::make_unique<ChildInfoAdapter>();adapter=fixture.get();return fixture;
+    };
+    sources::UnifiedHidReceiverHost hid(runtime,std::move(options));
+    require(hid.Start(),"child info test host starts");
+    const auto snapshot=[&]{return hid.Snapshot().provider.projections.at(0);};
+    const auto lease=snapshot().axentSessionId;
+    const auto session=snapshot().presentationSession;
+    auto& host=*hid.ControlHost();
+    axent::MediaStreamDescriptor stream;
+    stream.key={lease,0x5101,1};stream.kind=axent::MediaKind::Video;
+    stream.codec=axent::MediaCodec::H264;stream.source="wireless_cast_video";
+    stream.transport_format="annexb";stream.alignment="au";stream.cursor_unit="timestampUs";
+    const auto event=[&](auto kind,auto reason){
+        const auto done=snapshot().lifecycleEventsProcessed;
+        require(host.publish_media_stream_event(lease,{kind,stream,reason}),"publish child info test video event");
+        wait([&]{return snapshot().lifecycleEventsProcessed>done;},"provider processes video event");
+        hid.Poll();
+    };
+    const auto frame=[&](unsigned sequence){
+        axent::MediaFrame frame;
+        frame.session_id=lease;frame.stream_id=stream.key.stream_id;frame.generation=stream.key.generation;
+        frame.kind=axent::MediaKind::Video;frame.codec=axent::MediaCodec::H264;frame.sequence_id=sequence;
+        frame.cursor=frame.timestamp_us=sequence*33333;frame.flags=axent::MediaFrameFlag::KeyFrame|axent::MediaFrameFlag::EndOfFrame;
+        frame.payload.assign(64*64*4,0x80);
+        require(host.publish_media_frame(lease,frame),"publish child info test video frame");
+    };
+    using Kind=axent::MediaStreamEventKind;
+    using Reason=axent::MediaStreamEventReason;
+    event(Kind::Opened,Reason::InitialOpen);
+    require(adapter->queries==0&&!snapshot().nt10SourceInfo,"discovery and initial descriptors do not start a child query");
+    frame(1);
+    wait([&]{hid.Poll();return snapshot().nt10SourceInfo.has_value();},"first accepted video reads child info");
+    const auto first=*snapshot().nt10SourceInfo;
+    require(adapter->queries==1&&first.usbHostOs=="windows"&&first.model=="tailg2"&&first.firmwareVersion=="V1.0.0.R.261209",
+            "only the Tail record becomes the current projection's metadata");
+    event(Kind::Closed,Reason::ParameterReconfigure);
+    ++stream.key.generation;
+    event(Kind::Opened,Reason::ParameterReconfigure);
+    frame(2);
+    hid.Poll();
+    require(adapter->queries==1&&snapshot().nt10SourceInfo->usbHostOs=="windows","video parameter changes keep the existing cast information");
+    event(Kind::Closed,Reason::SourceRecovery);
+    require(!snapshot().nt10SourceInfo,"the ended cast no longer exposes NT10 information");
+    ++stream.key.generation;
+    event(Kind::Opened,Reason::SourceRecovery);
+    require(adapter->queries==1,"source recovery still waits for the new cast's first video");
+    frame(3);
+    wait([&]{hid.Poll();return snapshot().nt10SourceInfo.has_value();},"new cast on the same lease reads fresh NT10 information");
+    require(adapter->queries==2&&snapshot().presentationSession==session&&snapshot().axentSessionId==lease&&
+            snapshot().nt10SourceInfo->usbHostOs=="macos","replug replaces metadata even when the presentation key and lease survive");
+    event(Kind::Closed,Reason::SourceRecovery);
+    ++stream.key.generation;
+    event(Kind::Opened,Reason::SourceRecovery);
+    frame(4);
+    wait([&]{hid.Poll();return adapter->queries>=3;},"older firmware is queried once per cast");
+    frame(5);
+    hid.Poll();
+    require(adapter->queries==3&&!snapshot().nt10SourceInfo,"unsupported firmware leaves the new cast without stale metadata");
+    hid.Stop();runtime->Stop();
+}
+
 void run(){
     axent::testing::InputEndpointFixture endpoint;
     auto runtime=std::make_shared<sources::UnifiedHidReceiverHost::Runtime>();
@@ -215,5 +317,5 @@ int main(){try{
     config.runtimeBinDirectory=root+"/bin";config.pluginPath=config.pluginSystemPath=root+"/lib/gstreamer-1.0";
     config.pluginScanner=root+"/libexec/gstreamer-1.0/gst-plugin-scanner.exe";
     require(media::gstreamer::ConfigureGStreamerRuntime(config),"bootstrap Gst");
-    deviceIdentityPolicy();run();defaultNa20Policy();std::cout<<"HID product input: physical VID/PID, device reports, default NA20 Mouse gestures, same-session typed input, replacement and cleanup passed (simulated endpoint)\n";return 0;
+    deviceIdentityPolicy();tailInfoFollowsActiveCast();run();defaultNa20Policy();std::cout<<"HID product input: child info lifecycle, physical VID/PID, device reports, default NA20 Mouse gestures, same-session typed input, replacement and cleanup passed (simulated endpoint)\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

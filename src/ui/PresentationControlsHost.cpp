@@ -92,11 +92,16 @@ struct PresentationControlsHost::Impl {
     TouchbackInputMode pendingTouchbackMode=TouchbackInputMode::Native;
     TouchMouseSettings pendingGestureSettings;
     std::vector<PresentationTouchbackRequest> touchbackRequests;
-    struct InputNoticeState {std::string signature;bool wanted=false,active=false;};
+    struct InputNoticeState {
+        std::string signature;
+        bool wanted=false,active=false;
+        std::uint64_t announcedActivation=0;
+    };
     std::map<std::string,InputNoticeState> inputNotices;
     std::map<std::string,std::pair<std::string,std::uint64_t>> inputFlashes;
     std::string inputNotice;
     std::uint64_t inputNoticeUntil=0;
+    std::uint64_t inputNoticeActivation=0;
     bool inputDisconnectHeld=false;
     HRGN appliedHitRegion=nullptr;
     ComPtr<ICoreWebView2Environment> environment;
@@ -263,6 +268,13 @@ struct PresentationControlsHost::Impl {
         if(controller)controller->put_IsVisible(FALSE);
         if(main)ShowWindow(main,SW_HIDE);
     }
+    void ShowInputNotice(std::string text, std::uint64_t now, std::uint64_t activation = 0)
+    {
+        inputNotice = std::move(text);
+        inputNoticeActivation = activation;
+        inputNoticeUntil = now + (activation ? 6000 : 4000);
+    }
+
     void Refresh(bool advanceTouchGesture=false){
         if(interactionClosed||!overlay||!window.load())return;
         // ShowWindow/SetWindowRgn can dispatch native messages synchronously.
@@ -445,18 +457,35 @@ struct PresentationControlsHost::Impl {
             const auto key=targetJson(row.target).dump();inputKeys.insert(key);
             const bool wanted=row.touchbackOptIn&&row.touchbackRequested,active=row.touchbackState=="active"&&wanted;
             const std::string signature=row.touchbackState+":"+row.touchbackReason;
-            const auto previous=inputNotices.find(key);
-            if(previous!=inputNotices.end()&&(wanted||previous->second.wanted||previous->second.active)&&previous->second.signature!=signature&&
-                ((row.touchbackState=="faulted"||row.touchbackState=="cleanup_blocked")||(previous->second.active&&!active&&!row.touchbackReason.empty()&&row.touchbackReason!="DISABLED"&&wanted))){
-                inputNotice=InputControlNoticeText(row.touchbackReason,language);
-                inputNoticeUntil=now+4000;inputFlashes[key]={row.touchbackState=="cleanup_blocked"?"warning":"danger",now+4000};
+            auto [entry,inserted]=inputNotices.try_emplace(key);
+            auto& previous=entry->second;
+            if(!inserted&&(wanted||previous.wanted||previous.active)&&previous.signature!=signature&&
+                ((row.touchbackState=="faulted"||row.touchbackState=="cleanup_blocked")||(previous.active&&!active&&!row.touchbackReason.empty()&&row.touchbackReason!="DISABLED"&&wanted))){
+                ShowInputNotice(InputControlNoticeText(row.touchbackReason,language),now);
+                inputFlashes[key]={row.touchbackState=="cleanup_blocked"?"warning":"danger",inputNoticeUntil};
             }
-            inputNotices[key]={signature,wanted,active};
+            previous.signature=signature;previous.wanted=wanted;previous.active=active;
         }
         for(auto it=inputNotices.begin();it!=inputNotices.end();)if(!inputKeys.count(it->first)){
-            if(it->second.active||it->second.wanted){inputNotice=ReceiverText(language,"noticeSourceDisconnected");inputNoticeUntil=now+4000;}
+            if(it->second.active||it->second.wanted)ShowInputNotice(ReceiverText(language,"noticeSourceDisconnected"),now);
             inputFlashes.erase(it->first);it=inputNotices.erase(it);
         }else ++it;
+        if (inputNoticeActivation && std::none_of(latest.regions.begin(), latest.regions.end(), [&](const auto& row) {
+                return row.touchbackActivation == inputNoticeActivation && row.touchbackOptIn && row.touchbackRequested;
+            })) {
+            inputNoticeActivation = 0;
+            inputNoticeUntil = now;
+        }
+        if (now >= inputNoticeUntil) {
+            for (const auto& row : latest.regions) {
+                if (!row.touchbackEffective || !row.touchbackActivation) continue;
+                auto& previous = inputNotices.at(targetJson(row.target).dump());
+                auto notice = TakeTouchbackCompatibilityNotice(row, previous.announcedActivation, language);
+                if (notice.empty()) continue;
+                ShowInputNotice(std::move(notice), now, row.touchbackActivation);
+                break;
+            }
+        }
         if(inputDisconnectHeld&&(now>=inputNoticeUntil||!activity.empty())){
             inputDisconnectHeld=false;if(activity.empty())Hide(false);
         }
@@ -1081,7 +1110,7 @@ struct PresentationControlsHost::Impl {
         if(bytes.size()>4096)return S_OK;
         auto j=nlohmann::json::parse(bytes,nullptr,false);if(!j.is_object())return S_OK;
         if(j.value("type",std::string{})=="touchback-notice"&&j.contains("message")&&j["message"].is_string()){
-            inputNotice=j["message"].get<std::string>().substr(0,240);inputNoticeUntil=GetTickCount64()+4000;
+            ShowInputNotice(j["message"].get<std::string>().substr(0,240),GetTickCount64());
             if(j.contains("target")){auto request=j;request["type"]="control";request["action"]="stop";request["requestId"]="notice";if(const auto target=ParsePresentationControl(request.dump()))inputFlashes[targetJson(target->target).dump()]={"warning",inputNoticeUntil};}
             Refresh();return S_OK;
         }
@@ -1104,7 +1133,7 @@ struct PresentationControlsHost::Impl {
                     accepted=touchbackRequests.size()<32&&CurrentTarget(parsed->target)&&std::any_of(frame.regions.begin(),frame.regions.end(),[&](const auto& region){return region.target==parsed->target&&region.geometry.visible&&(SupportsTouchbackSource(region)||(!modeRequest&&!gestureRequest&&!j["enabled"].get<bool>()));});
                     if(accepted)touchbackRequests.push_back({parsed->target,(modeRequest||gestureRequest)?false:j["enabled"].get<bool>(),parsed->requestId,modeRequest?ParseTouchbackInputMode(j["inputMode"].get<std::string>()):std::nullopt,gestureRequest});
                 }
-                if(!accepted){inputNotice=ReceiverText(SystemUiLanguage(),"noticeSourceUnsupported");inputNoticeUntil=GetTickCount64()+4000;Refresh();Post({{"type","ack"},{"requestId",parsed->requestId},{"accepted",false}});}
+                if(!accepted){ShowInputNotice(ReceiverText(SystemUiLanguage(),"noticeSourceUnsupported"),GetTickCount64());Refresh();Post({{"type","ack"},{"requestId",parsed->requestId},{"accepted",false}});}
             }return S_OK;
         }
         if(j.value("type",nlohmann::json{})=="reveal"&&j.contains("x")&&j.contains("y")&&j["x"].is_number()&&j["y"].is_number()){

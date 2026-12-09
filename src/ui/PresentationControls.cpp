@@ -19,6 +19,17 @@ std::uint64_t ElapsedUs(std::uint64_t time,std::uint64_t start){
 }
 }
 
+std::string TakeTouchbackCompatibilityNotice(const ControlsRegion& region,
+    std::uint64_t& announcedActivation, UiLanguage language)
+{
+    const auto& platform = region.touchbackSourcePlatform;
+    if (!region.touchbackEffective || !region.touchbackActivation ||
+        region.touchbackActivation == announcedActivation || platform.empty() || platform == "windows") return {};
+    if (platform == "macos" && region.protocol != "hid") return {};
+    announcedActivation = region.touchbackActivation;
+    return ReceiverText(language, platform == "macos" ? "noticeMacTailTouchback" : "noticeUnadaptedTouchback");
+}
+
 std::string TouchMouseSettingsJson(const TouchMouseSettings& settings){
     // The control contract requires a right-hold duration even for two-finger tap.
     return nlohmann::json{{"rightClick","two-finger-tap"},{"rightHoldMs",1500},

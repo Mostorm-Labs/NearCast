@@ -54,6 +54,12 @@ struct HidReceiverProviderOptions {
     bool observeSourceRestartAfterRetire = false;
 };
 
+struct Nt10SourceInfo {
+    std::string firmwareVersion;
+    std::string model;
+    std::string usbHostOs;
+};
+
 struct HidReceiverProjectionSnapshot {
     std::string inventoryKey;
     std::string deviceId;
@@ -65,6 +71,8 @@ struct HidReceiverProjectionSnapshot {
     std::uint64_t parkedFramesDropped = 0;
     std::uint64_t sourceRestarts = 0;
     std::uint64_t lifecycleEventsProcessed = 0;
+    std::uint64_t videoCastGeneration = 0;
+    std::optional<Nt10SourceInfo> nt10SourceInfo;
 };
 
 struct HidReceiverProviderSnapshot {

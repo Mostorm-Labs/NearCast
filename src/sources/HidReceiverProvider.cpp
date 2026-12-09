@@ -19,6 +19,7 @@ using nearcast::media::EncodedMediaDescriptor;
 using nearcast::media::EncodedMediaKind;
 using nearcast::media::EncodedStreamKey;
 using nearcast::media::gstreamer::presentation::HidConcurrentPresentationRuntime;
+using nearcast::media::gstreamer::presentation::HidUnifiedRouteStatus;
 using nearcast::presentation::ReceiverBinding;
 using nearcast::presentation::ReceiverFence;
 using nearcast::presentation::RetentionAction;
@@ -158,6 +159,8 @@ struct HidReceiverProvider::Impl {
         std::uint64_t parkedFramesDropped = 0;
         std::uint64_t sourceRestarts = 0;
         std::uint64_t lifecycleEventsProcessed = 0;
+        std::uint64_t videoCastGeneration = 0;
+        bool hasRoutedVideo = false;
         std::optional<EncodedMediaDescriptor> restartVideoClosed;
         std::optional<EncodedMediaDescriptor> retiredAudio;
         std::optional<EncodedMediaDescriptor> restartAudio;
@@ -303,11 +306,13 @@ struct HidReceiverProvider::Impl {
                         session = {};
                         parked = true;
                         retirementPending = false;
+                        hasRoutedVideo = false;
                     }
                     item.completion->set_value(true);
                     continue;
                 }
                 if (item.kind == ItemKind::QuiescePresentation) {
+                    EndVideoCast();
                     videoPresentationQuiesced = true;
                     audioPresentationQuiesced = true;
                     const bool quiesced = runtime->QuiesceReceiverSession(session, fence);
@@ -345,6 +350,13 @@ struct HidReceiverProvider::Impl {
                     session, fence, payload->kind, payload->stream,
                     item.arrivalNs, queueAgeMs,
                     options.observeFrameTiming ? &timing.submission : nullptr);
+                // AXTP may open video before a sender supplies any frames.
+                if (payload->kind == EncodedMediaKind::Video &&
+                    status == HidUnifiedRouteStatus::Routed && !hasRoutedVideo) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    hasRoutedVideo = true;
+                    ++videoCastGeneration;
+                }
                 if (options.observeFrameTiming) {
                     timing.kind = payload->kind;
                     timing.sessionId = session.id;
@@ -369,6 +381,13 @@ struct HidReceiverProvider::Impl {
             }
         }
 
+        void EndVideoCast()
+        {
+            if (!hasRoutedVideo) return;
+            std::lock_guard<std::mutex> lock(mutex);
+            hasRoutedVideo = false;
+        }
+
         void ProcessLifecycle(const axent::MediaStreamEvent& event)
         {
             if (event.descriptor.key.session_id != lease.session_id ||
@@ -379,14 +398,24 @@ struct HidReceiverProvider::Impl {
             auto& quiesced = kind == EncodedMediaKind::Audio ? audioPresentationQuiesced : videoPresentationQuiesced;
             bool isParked;
             { std::lock_guard<std::mutex> lock(mutex); isParked = parked; }
+            const bool videoSourceRecovery = kind == EncodedMediaKind::Video &&
+                event.reason == axent::MediaStreamEventReason::SourceRecovery;
             if (isParked) {
                 ObserveParkedLifecycle(event, kind, descriptor);
             } else if (event.kind == axent::MediaStreamEventKind::Opened) {
-                descriptor = descriptorFor(event.descriptor, options);
+                auto incoming = descriptorFor(event.descriptor, options);
+                // A fresh open also fences the previous cast when its close
+                // was dropped by the bounded lifecycle queue.
+                if (videoSourceRecovery && (!descriptor || freshAfter(incoming, *descriptor))) EndVideoCast();
+                descriptor = std::move(incoming);
                 if (!quiesced) runtime->OpenStream(session, fence, *descriptor);
             } else {
-                runtime->CloseStream(session, fence, kind, streamKey(event.descriptor.key));
-                if (descriptor && sameStreamKey(descriptor->key, streamKey(event.descriptor.key))) descriptor.reset();
+                const auto key = streamKey(event.descriptor.key);
+                runtime->CloseStream(session, fence, kind, key);
+                if (descriptor && sameStreamKey(descriptor->key, key)) {
+                    if (videoSourceRecovery) EndVideoCast();
+                    descriptor.reset();
+                }
             }
         }
 
@@ -523,7 +552,8 @@ struct HidReceiverProvider::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             return {request.inventoryKey, lease.device_id, lease.session_id, session, fence,
-                    droppedLifecycleEvents, parked, parkedFramesDropped, sourceRestarts, lifecycleEventsProcessed};
+                    droppedLifecycleEvents, parked, parkedFramesDropped, sourceRestarts, lifecycleEventsProcessed,
+                    hasRoutedVideo ? videoCastGeneration : 0, std::nullopt};
         }
     };
 

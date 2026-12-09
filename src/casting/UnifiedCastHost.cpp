@@ -115,6 +115,8 @@ struct UnifiedCastHost::Impl {
     struct ConsentRequest {std::string id;std::chrono::steady_clock::time_point started;};
     std::map<std::string,ConsentRequest> consentRequests;
     std::map<std::string,bool> touchbackRequests,touchbackOptIn,touchbackAttempted,touchbackCleanupAttempted;
+    std::map<std::string,std::uint64_t> touchbackActivations;
+    std::uint64_t nextTouchbackActivation=0;
     std::map<std::string,bool> touchbackRebinding;
     std::map<std::string,std::string> touchbackFailures;
     std::map<std::string,ui::TouchbackInputMode> inputModes;
@@ -133,6 +135,12 @@ struct UnifiedCastHost::Impl {
     std::string lastScrollDiagnostic;
     std::chrono::steady_clock::time_point nextScrollDiagnostic{};
     static Json NativeTouchTarget(const presentation::PresentationControlTarget& t){return {{"sessionId",t.session.id},{"sessionGeneration",std::to_string(t.session.generation)},{"slotId",std::to_string(t.slotId)},{"bindingGeneration",std::to_string(t.bindingGeneration)},{"lifecycleGeneration",std::to_string(t.lifecycleGeneration)}};}
+    void SetTouchbackRequest(const std::string& key, bool enabled)
+    {
+        auto& requested = touchbackRequests[key];
+        if (enabled && !requested) touchbackActivations[key] = ++nextTouchbackActivation;
+        requested = enabled;
+    }
     void SyncTouchbackLayoutProtection(const std::optional<presentation::PresentationControlTarget>& arming={}){
         std::vector<presentation::PresentationControlTarget> targets;
         if(touchbackMasterEnabled){
@@ -290,7 +298,7 @@ struct UnifiedCastHost::Impl {
                 SyncTouchbackLayoutProtection(parsed);
                 if(ui->SetTouchbackEnabled(*parsed,true,input->maxContacts,input->limits,InputMode(key),GestureSettings(key))){
                     touchbackFailures.erase(key);inputModeFailed.erase(key);inputModeSwitching.erase(key);
-                    touchbackRequests[key]=true;return true;
+                    SetTouchbackRequest(key,true);return true;
                 }
                 SyncTouchbackLayoutProtection();
             }
@@ -303,7 +311,7 @@ struct UnifiedCastHost::Impl {
         if(enabled&&consentRequests.count(key))return true;
         if(enabled&&current&&(current->state==webcast::TouchbackStreamState::CleanupBlocked||current->state==webcast::TouchbackStreamState::Closing))return false;
         if(enabled){touchbackFailures.erase(key);inputModeFailed.erase(key);}
-        touchbackRequests[key]=enabled;touchbackAttempted[key]=false;touchbackCleanupAttempted[key]=false;
+        SetTouchbackRequest(key,enabled);touchbackAttempted[key]=false;touchbackCleanupAttempted[key]=false;
         SyncTouchbackLayoutProtection();
         if(!enabled){touchbackRebinding.erase(key);inputModeSwitching.erase(key);inputModeFailed.erase(key);}
         if(!enabled){ui->SetTouchbackEnabled(*parsed,false);CloseTouchback(target);return true;}
@@ -311,15 +319,29 @@ struct UnifiedCastHost::Impl {
         if(!b||!b->transportReady)web->RetryTouchback(*parsed);
         TryOpenTouchback(target);return true;
     }
+    Json HidSourceInfo(const presentation::SessionKey& session) const
+    {
+        Json source={{"platform","unknown"},{"clientKind","hardware"},{"product","na20-nt10"},
+                     {"displaySurface","monitor"},{"displayRole","unknown"}};
+        if (const auto nt10 = hid->Nt10SourceFor(session)) {
+            auto platform = nt10->usbHostOs;
+            for (auto& ch : platform) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            if (platform=="windows"||platform=="macos"||platform=="android"||platform=="ios"||platform=="linux")
+                source["platform"] = platform;
+            source["nt10"]={{"firmwareVersion",nt10->firmwareVersion},{"model",nt10->model},{"usbHostOs",nt10->usbHostOs}};
+        }
+        return source;
+    }
     std::optional<Json> ObserveInputMode(const Json& target){
         const auto state=ObserveTouchback(target);if(!state)return {};
-        const auto parsed=ParseTouchTarget(target);const bool hidSource=parsed&&hid&&ObserveHidTouchback(target)&&hid->SupportsDesktopTouchback(*parsed);
-        const auto source=hidSource?Json{{"platform","unknown"},{"clientKind","hardware"},{"product","na20-nt10"},{"displaySurface","monitor"},{"displayRole","unknown"}}:
-            parsed&&web?web->SourceInfoFor(*parsed):webcast::UnknownWebCastSource();
-        const bool supported=ObserveHidTouchback(target)?hid&&hid->SupportsDesktopTouchback(*parsed):webcast::FullScreenWebCastInputSource(source);
+        const auto parsed=ParseTouchTarget(target);if(!parsed)return {};
+        const bool hidTarget=ObserveHidTouchback(target).has_value();
+        const bool hidSource=hidTarget&&hid&&hid->SupportsDesktopTouchback(*parsed);
+        const auto source=hidSource?HidSourceInfo(parsed->session):web?web->SourceInfoFor(*parsed):webcast::UnknownWebCastSource();
+        const bool supported=hidTarget?hidSource:webcast::FullScreenWebCastInputSource(source);
         const auto key=target.dump();return Json{{"target",target},{"inputMode",ui::TouchbackInputModeName(InputMode(key))},
             {"gestureSettings",Json::parse(ui::TouchMouseSettingsJson(GestureSettings(key)))},{"switching",inputModeSwitching.count(key)!=0},
-            {"supported",supported},{"source",source},{"gestureControlSupported",!ObserveHidTouchback(target)||(hid&&hid->SupportsInputMode(*parsed,ui::TouchbackInputMode::TouchToMouse))},{"state",touchback.Snapshot(Json::array({target})).at(0)}};
+            {"supported",supported},{"source",source},{"gestureControlSupported",!hidTarget||(hid&&hid->SupportsInputMode(*parsed,ui::TouchbackInputMode::TouchToMouse))},{"state",touchback.Snapshot(Json::array({target})).at(0)}};
     }
     bool SetInputMode(const Json& target,const std::string& value,std::optional<ui::TouchMouseSettings> settings={},bool explicitSelection=true){
         const auto mode=ui::ParseTouchbackInputMode(value);const auto parsed=ParseTouchTarget(target);const auto state=ObserveTouchback(target);
@@ -1037,16 +1059,24 @@ struct UnifiedCastHost::Impl {
                 auto& region=frame.regions.back();region.touchbackSourceSupported=hid&&hid->SupportsDesktopTouchback(region.target);
                 region.touchbackSupported=region.touchbackSourceSupported&&hid->InputSnapshot(region.target).has_value();
                 region.gestureControlSupported=hid&&hid->SupportsInputMode(region.target,ui::TouchbackInputMode::TouchToMouse);
-                if(region.touchbackSourceSupported)region.sourceInfoJson=Json{{"platform","unknown"},{"clientKind","hardware"},{"product","na20-nt10"},{"displaySurface","monitor"},{"displayRole","unknown"}}.dump();
+                if(region.touchbackSourceSupported){
+                    const auto source=HidSourceInfo(region.target.session);
+                    region.sourceInfoJson=source.dump();
+                    const auto nt10=source.find("nt10");
+                    if(nt10!=source.end()&&!nt10->at("usbHostOs").get_ref<const std::string&>().empty())
+                        region.touchbackSourcePlatform=source.at("platform").get<std::string>();
+                }
             }
             if(frame.regions.back().protocol=="webcast"&&web){
                 auto& region=frame.regions.back();const auto source=web->SourceInfoFor(region.target);
                 region.sourceInfoJson=source.dump();region.desktopSource=webcast::FullScreenWebCastInputSource(source);
+                region.touchbackSourcePlatform=source.value("platform",std::string{});
                 if(const auto binding=web->TouchbackBindingFor(region.target))
                     region.touchbackSupported=binding->desktopSource&&binding->sourceReady&&binding->transportReady;
             }
             if(frame.regions.back().protocol=="webcast"||frame.regions.back().protocol=="hid"){
-                const auto target=NativeTouchTarget(frame.regions.back().target);frame.regions.back().inputMode=InputMode(target.dump());touchback.Refresh(target);
+                const auto target=NativeTouchTarget(frame.regions.back().target);const auto key=target.dump();
+                frame.regions.back().inputMode=InputMode(key);touchback.Refresh(target);
                 const auto states=touchback.Snapshot(Json::array({target}));
                 if(!states.empty()){
                     const auto& input=states.front();auto& region=frame.regions.back();region.touchbackOptIn=input.value("receiverOptIn",false);
@@ -1054,7 +1084,9 @@ struct UnifiedCastHost::Impl {
                     region.touchbackState=input.value("lifecycleState",std::string("inactive"));region.touchbackReason=input.value("diagnosticReason",std::string{});
                     if(input.contains("streamId"))region.touchbackStreamId=input.at("streamId").get<std::uint32_t>();
                     region.touchbackFormat=input.value("format",std::string{});region.touchbackRevision=input.value("revision",std::string("0"));
-                    region.touchbackInputTypes=input.at("acceptedInputTypes").get<std::vector<std::string>>();region.gestureSettings=GestureSettings(NativeTouchTarget(region.target).dump());
+                    region.touchbackInputTypes=input.at("acceptedInputTypes").get<std::vector<std::string>>();region.gestureSettings=GestureSettings(key);
+                    if (const auto activation=touchbackActivations.find(key);activation!=touchbackActivations.end())
+                        region.touchbackActivation=activation->second;
                 }
             }
         }
@@ -1065,7 +1097,7 @@ struct UnifiedCastHost::Impl {
             auto target=NativeTouchTarget(region.target);currentInputKeys.insert(target.dump());currentInputTargets.push_back(std::move(target));
         }
         const auto prune=[&](auto& entries){for(auto it=entries.begin();it!=entries.end();)if(!currentInputKeys.count(it->first))it=entries.erase(it);else ++it;};
-        prune(touchbackRequests);prune(touchbackOptIn);prune(touchbackAttempted);prune(touchbackCleanupAttempted);prune(touchbackFailures);prune(touchbackRebinding);prune(inputModes);prune(gestureSettings);
+        prune(touchbackRequests);prune(touchbackActivations);prune(touchbackOptIn);prune(touchbackAttempted);prune(touchbackCleanupAttempted);prune(touchbackFailures);prune(touchbackRebinding);prune(inputModes);prune(gestureSettings);
         prune(consentRequests);
         for(auto* entries:{&inputModeSwitching,&inputModeFailed})for(auto it=entries->begin();it!=entries->end();)if(!currentInputKeys.count(*it))it=entries->erase(it);else ++it;
         touchback.RetainTargets(currentInputTargets);
@@ -1106,7 +1138,7 @@ UnifiedCastHost::~UnifiedCastHost(){Stop();}
 bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
     auto& s=*impl_;if(!s.stopped){error="host already started";return false;}
     s.options=std::move(options);s.stopped=false;s.receiverObservations.clear();s.uiOperations.clear();s.failedProviders.clear();error.clear();
-    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;s.touchbackRequests.clear();s.touchbackOptIn.clear();s.touchbackAttempted.clear();s.touchbackCleanupAttempted.clear();s.touchbackRebinding.clear();s.touchbackFailures.clear();s.inputModes.clear();s.gestureSettings.clear();s.inputModeSwitching.clear();s.inputModeFailed.clear();s.pendingTouchbackStreams.clear();s.consentRequests.clear();s.touchbackMasterEnabled=false;s.touchbackMasterRevision=0;s.touchback=control::TouchbackControl{};
+    s.authentication.clear();s.legacySignature.clear();s.previousWebCode=nullptr;s.previousAccessCode=nullptr;s.touchbackRequests.clear();s.touchbackActivations.clear();s.nextTouchbackActivation=0;s.touchbackOptIn.clear();s.touchbackAttempted.clear();s.touchbackCleanupAttempted.clear();s.touchbackRebinding.clear();s.touchbackFailures.clear();s.inputModes.clear();s.gestureSettings.clear();s.inputModeSwitching.clear();s.inputModeFailed.clear();s.pendingTouchbackStreams.clear();s.consentRequests.clear();s.touchbackMasterEnabled=false;s.touchbackMasterRevision=0;s.touchback=control::TouchbackControl{};
     {std::lock_guard<std::mutex> lock(s.requestsMutex);s.requests.clear();s.requestsClosed=false;}
     try {
         auto config=control::DefaultUnifiedControlOptions();

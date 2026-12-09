@@ -25,6 +25,8 @@ int main(int argc,char** argv){try{
     check(InputControlNoticeText("INPUT_PERMISSION_DENIED",UiLanguage::ChineseTraditional)==u8"傳送端已拒絕反控。","Traditional Chinese native notice");
     check(InputControlNoticeText("INPUT_PERMISSION_DENIED",UiLanguage::Japanese)==u8"送信側がリモート操作を拒否しました。","Japanese native notice");
     check(InputControlNoticeText("INPUT_PERMISSION_DENIED",UiLanguage::German)=="Der Sender hat die Fernsteuerung abgelehnt.","German native notice");
+    check(ReceiverText(UiLanguage::Chinese,"noticeMacTailTouchback")==u8"macOS 反控建议优先使用 NearHub Cast App，或将 Tail 设为主显示器后再使用反控。","macOS Tail toast names both ways to use remote control");
+    check(ReceiverText(UiLanguage::Chinese,"noticeUnadaptedTouchback")==u8"该设备反控还没有适配，请慎用。","unadapted platform caution");
     check(ReceiverText(UiLanguage::German,"noticeNewSourceJoined","WebCast / AirPlay")=="WebCast / AirPlay ist beigetreten. Doppelklicken Sie, um alle Freigaben anzuzeigen.","source names survive native localized interpolation");
     check(ReceiverText(UiLanguage::English,"unknown-key")=="unknown-key","unknown key remains visible");
     nlohmann::json catalog;std::ifstream(argv[1])>>catalog;

@@ -1,5 +1,13 @@
 # RX Touchback 控制面与界面合同
 
+手势操控中，单指轻点发送左键点击，滑动发送滚轮。单指按住 1 秒即发送左键按下，
+静止或移动时保持按住，可选择内容或拖拽，抬手或取消时释放。双指轻击发送右键点击。
+触控反馈在等待期间显示进度弧，左键按住和双指右键用白色鼠标图标上的黑色按键表示。
+单指滑动开始后，滚动箭头持续跟随触点，在抬手或取消时立即消失。
+`cast.getControlCapabilities` 的 `touchback.selectionHoldMs` 给出选择等待时间。
+接收端读回 `gestureSettings.rightClick` 为 `two-finger-tap`。旧客户端请求中的
+`rightClick` 和 `rightHoldMs` 仍接受原有合法值，滚动和反馈偏好照常应用。
+
 2026-11-18 输入默认值：按当前发送端已上报的平台选择。Windows、macOS、NA20
 默认「手势操控」(`touch-to-mouse`)，Android 默认「原生控制」(`native`)。
 同一路显式选择优先，包括显式选择与当时默认值相同的模式；单独修改手势参数

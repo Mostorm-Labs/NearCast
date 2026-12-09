@@ -425,7 +425,8 @@ struct PresentationControlsHost::Impl {
             {"showMinimize",topBar.showMinimize},{"showMaximize",showMaximize},
             {"bounds",{{"x",top.x/d},{"y",top.y/d},{"width",top.width/d},{"height",top.height/d}}}};
         message["touchback"]={{"available",touchbackAvailable},{"enabled",touchbackEnabled},{"masterEnabled",latest.touchbackMasterEnabled},
-            {"capability",{{"inputTypes",{"touch","mouse"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast","hid"}},{"inputModes",{"native","touch-to-mouse"}}}},
+            {"capability",{{"inputTypes",{"touch","mouse"}},{"formats",{"input-sample-v1"}},{"protocols",{"webcast","hid"}},{"inputModes",{"native","touch-to-mouse"}},
+                {"selectionHoldMs",TouchMouseSelectionHoldMs}}},
             {"targets",nlohmann::json::array()}};
         for(const auto& row:latest.regions)if(row.geometry.visible){
             nlohmann::json state={{"target",targetJson(row.target)},{"protocol",row.protocol},{"supported",SupportsTouchbackSource(row)},{"gestureControlSupported",row.gestureControlSupported},
@@ -917,7 +918,12 @@ struct PresentationControlsHost::Impl {
             if(m==WM_MOUSEMOVE){self->Reveal(hwnd,GET_X_LPARAM(l),GET_Y_LPARAM(l),true);return 0;}
             if(m==WM_POINTERDOWN||m==WM_POINTERUPDATE||m==WM_POINTERUP||m==WM_POINTERCAPTURECHANGED){
                 const auto id=GET_POINTERID_WPARAM(w);POINTER_INFO info{};
-                if(m==WM_POINTERCAPTURECHANGED){std::lock_guard<std::mutex> lock(self->mutex);self->touchbackInput.CancelPointer(id);if(self->sourcePointer==id){self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();}return 0;}
+                if(m==WM_POINTERCAPTURECHANGED){
+                    {std::lock_guard<std::mutex> lock(self->mutex);self->touchbackInput.CancelPointer(id);}
+                    self->UpdateGestureHalo();
+                    if(self->sourcePointer==id){self->sourcePointer=0;self->lastTapSide.reset();self->lastTapTarget.reset();}
+                    return 0;
+                }
                 if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
                 POINT p=info.ptPixelLocation;ScreenToClient(self->window,&p);
                 if(self->TouchbackArmed()){

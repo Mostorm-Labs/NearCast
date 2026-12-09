@@ -65,13 +65,20 @@ view=touchbackView({...active,inputMode:'touch-to-mouse',acceptedInputTypes:['mo
 assert.equal(view.mode.value,'touch-to-mouse');assert.equal(view.mode.enabled,true);assert.match(view.message,/tap|swipe|drag/i);
 assert.equal(touchbackView({...active,lifecycleState:'closing'},{...context,capability:convertible,canSetInputMode:true}).mode.enabled,false,'mode cannot bypass cleanup');
 
-assert.equal(view.gestures.visible,true);assert.equal(view.gestures.value.rightHoldMs,2000);assert.equal(view.gestures.value.rightClick,'both');assert.equal(view.gestures.value.scrollDirection,'reverse');assert.match(view.message,/500 ms/);assert.match(view.message,/2000 ms/);
+assert.equal(view.gestures.visible,true);assert.equal(view.gestures.value.rightHoldMs,1500);assert.equal(view.gestures.value.rightClick,'both');assert.equal(view.gestures.value.scrollDirection,'reverse');assert.match(view.message,/1500 ms/);
+assert.match(view.message,/Hold for 500 ms, then move to hold the left button/);
 assert.equal(touchbackView({...active,inputMode:'native'},{...context,canSetInputMode:true}).gestures.visible,false);
 for(const value of [{rightClick:'both',rightHoldMs:500,scrollDirection:'follow-finger',feedback:true},{rightClick:'bad',rightHoldMs:900,scrollDirection:'follow-finger',feedback:true},{rightClick:'both',rightHoldMs:900,scrollDirection:'reverse',feedback:'yes'}])assert.equal(parseGestureSettings(value),null);
 assert.equal(parseGestureSettings({rightClick:'long-press',rightHoldMs:1000,scrollDirection:'reverse',feedback:false}).feedback,false);
 assert.equal(view.gestures.value.scrollSpeed,1,'default gesture scroll speed is 1x');
 const legacyGestures={rightClick:'both',rightHoldMs:2000,scrollDirection:'reverse',feedback:true};
 assert.equal(parseGestureSettings(legacyGestures).scrollSpeed,1,'old settings get the default 1x speed on readback');
+const fixedSelection=touchbackView({...active,inputMode:'touch-to-mouse',acceptedInputTypes:['mouse'],gestureSettings:legacyGestures},
+  {...context,capability:{...convertible,selectionHoldMs:1000},canSetInputMode:true});
+assert.equal(fixedSelection.gestures.value.rightClick,'two-finger-tap');
+assert.match(fixedSelection.message,/Hold for 1 s to press and hold the left button/);
+assert.match(fixedSelection.message,/Two-finger tap: right click/);
+assert.doesNotMatch(fixedSelection.message,/hold still|2000 ms/i);
 for(const scrollSpeed of [0.5,1,2,2.5,4])assert.equal(parseGestureSettings({...legacyGestures,scrollSpeed}).scrollSpeed,scrollSpeed);
 for(const scrollSpeed of [0.49,4.01,NaN,Infinity,'2',true,null])assert.equal(parseGestureSettings({...legacyGestures,scrollSpeed}),null);
 assert.equal(parseGestureSettings({...legacyGestures,extra:true}),null,'unknown settings remain rejected');

@@ -155,8 +155,8 @@ struct UnifiedCastHost::Impl {
         runtime->SetTouchbackLayoutProtection(std::move(targets));
     }
     Json MasterState()const{return {{"enabled",touchbackMasterEnabled},{"revision",std::to_string(touchbackMasterRevision)},{"runtimeInstanceId",options.webcast.runtimeInstanceId}};}
-    bool SetMaster(bool enabled){
-        if(touchbackMasterEnabled==enabled)return true;
+    void ApplyMaster(bool enabled){
+        if(touchbackMasterEnabled==enabled)return;
         touchbackMasterEnabled=enabled;++touchbackMasterRevision;
         if(ui)ui->SetTouchbackMasterEnabled(enabled);
         if(!enabled){
@@ -165,7 +165,19 @@ struct UnifiedCastHost::Impl {
             for(const auto& target:targets){touchbackOptIn[target.dump()]=false;EnableTouchback(target,false);touchback.Refresh(target);}
         }
         endpoint.PublishUnifiedEvents({{"cast.touchbackMasterChanged",{{"state",MasterState()}}}});
-        return true;
+    }
+    axent::control::ControlResult SetMaster(bool enabled, bool persist)
+    {
+        // Withdrawal disarms input before waiting for the settings store.
+        if (!enabled) ApplyMaster(false);
+        if (persist && store) {
+            const auto revision = control->StoredSettings().revision.value_or(0);
+            auto saved = control->WriteReceiverSettings(
+                {{control::kTouchbackMasterPreference, enabled}}, std::nullopt, revision);
+            if (!saved.status.ok()) return saved;
+        }
+        if (enabled) ApplyMaster(true);
+        return {Status::success(), Json::object()};
     }
     static const char* TouchbackPhase(webcast::TouchbackStreamState state){
         switch(state){case webcast::TouchbackStreamState::Opening:return "opening";case webcast::TouchbackStreamState::Active:return "active";
@@ -932,7 +944,7 @@ struct UnifiedCastHost::Impl {
         }
         if(!ui)return;
         for(const auto& request:ui->TakeTouchbackRequests()){
-            if(request.master){ui->Acknowledge(request.requestId,SetMaster(request.enabled));continue;}
+            if(request.master){ui->Acknowledge(request.requestId,SetMaster(request.enabled,true).status.ok());continue;}
             const auto target=NativeTouchTarget(request.target);const auto key=target.dump();
             const bool current=ObserveTouchback(target).has_value();
             bool accepted=false;
@@ -1147,6 +1159,8 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         s.store=std::move(s.options.settingsStore);
         auto observed=s.options.initialSettings?*s.options.initialSettings:
             s.store?s.store->Read():control::SettingsStoreObservation{};
+        const auto savedMaster=observed.overrides.find(control::kTouchbackMasterPreference);
+        s.touchbackMasterEnabled=savedMaster!=observed.overrides.end() && *savedMaster==true;
         s.activeControlEndpoint=control::ResolveReceiverControlEndpoint(observed,s.options.controlPort,s.options.controlBindAddress);
         if(!s.store)observed.state="unavailable";
         if(s.options.initialSettings) {
@@ -1280,7 +1294,7 @@ bool UnifiedCastHost::Start(UnifiedCastHostOptions options,std::string& error) {
         callbacks.publish=[&s](auto events){return s.endpoint.PublishUnifiedEvents(std::move(events));};
         s.touchback.observe=[&s](const Json& target){return s.ObserveTouchback(target);};
         s.touchback.observeMaster=[&s]{return s.MasterState();};
-        s.touchback.setMasterEnabled=[&s](bool enabled){return s.SetMaster(enabled);};
+        s.touchback.setMasterEnabled=[&s](bool enabled){return s.SetMaster(enabled,s.AllowsWsPreferenceWrites());};
         s.touchback.setEnabled=[&s](const Json& target,bool enabled){return s.EnableTouchback(target,enabled);};
         s.touchback.observeMode=[&s](const Json& target){return s.ObserveInputMode(target);};
         s.touchback.setInputOptions=[&s](const Json& target,const Json& params){

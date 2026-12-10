@@ -9,7 +9,8 @@ int main(){try{
     const std::string epoch="12345678-1234-4234-8234-123456789abc";
     TouchbackControl master;master.runtimeInstanceId=epoch;bool masterEnabled=true;unsigned masterWrites=0;
     master.observeMaster=[&]{return Json{{"enabled",masterEnabled},{"revision",std::to_string(masterWrites)}};};
-    master.setMasterEnabled=[&](bool enabled){masterEnabled=enabled;++masterWrites;return true;};
+    master.setMasterEnabled=[&](bool enabled){masterEnabled=enabled;++masterWrites;
+        return TouchbackControl::Result{axent::control::ControlStatus::success(),Json::object()};};
     check(master.MasterCall("cast.getTouchbackMaster",Json::object()).body.at("enabled")==true,"master query works without a presented target");
     const Json disable={{"enabled",false},{"commandId","master-disable"},{"controlVersion",1},{"runtimeInstanceId",epoch}};
     check(master.MasterCall("cast.setTouchbackMaster",disable).status.ok()&&!masterEnabled&&masterWrites==1,"master can be controlled without route consent");
@@ -75,7 +76,9 @@ int main(){try{
     check(!c.ModeCall("cast.setInputMode",staleRuntime).status.ok()&&settingsWrites==3,"stale runtime cannot mutate new receiver instance");
     auto wrongVersion=settingsRequest;wrongVersion["controlVersion"]=2;check(!c.ModeCall("cast.setInputMode",wrongVersion).status.ok(),"unsupported control version rejected");
     check(!c.ModeCall("nearcast.setInputMode",settingsRequest).status.ok(),"private policy name no longer accepted");
-    c.observeMaster=[&]{return Json{{"enabled",masterEnabled},{"revision","1"},{"runtimeInstanceId",epoch}};};c.setMasterEnabled=[&](bool e){masterEnabled=e;return true;};
+    c.observeMaster=[&]{return Json{{"enabled",masterEnabled},{"revision","1"},{"runtimeInstanceId",epoch}};};
+    c.setMasterEnabled=[&](bool enabled){masterEnabled=enabled;
+        return TouchbackControl::Result{axent::control::ControlStatus::success(),Json::object()};};
     check(!c.MasterCall("cast.setTouchbackMaster",{{"enabled",false},{"commandId","settings-speed"},{"controlVersion",1},{"runtimeInstanceId",epoch}}).status.ok(),"dedup identity includes method across policy and master");
     auto legacy=Json{{"target",a},{"receiverOptIn",true},{"controllerRequested",true},{"effectiveEnabled",true},
         {"requestedMode","touch"},{"negotiatedMode","touch"},{"epoch",1},{"canvasToken",2},{"geometryToken",3},

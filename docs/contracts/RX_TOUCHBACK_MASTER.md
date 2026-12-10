@@ -3,11 +3,16 @@
 NA20/NT10 firmware requirements and interoperability examples:
 [NA20_NT10_TOUCHBACK_INTEGRATION.md](NA20_NT10_TOUCHBACK_INTEGRATION.md).
 
-The receiver master switch starts disabled each time the receiver launches.
-Turning it on allows eligible routes to request control and authorize input for
-the current run. Turning it off immediately disarms local Touch and
-Mouse sampling, discards queued input and closes all route owners. Re-enabling
-it requires a new route request; no held contact or previous enable is replayed.
+The receiver loads the saved master switch at startup and defaults to off when
+the preference is absent. The receiver settings page and `cast.setTouchbackMaster`
+over a loopback-only control listener save the setting. Requests on a LAN
+listener set the switch for the current process.
+
+Turning it on allows eligible routes to request control for the current run.
+Turning it off immediately disarms local Touch and Mouse sampling, discards
+queued input and closes all route owners. Each route requires a fresh request
+after startup or re-enabling the master switch. If a local save fails, the command
+reports a storage error. Turning the switch off still disarms input immediately.
 An outstanding native open is retained only to close a late successful owner.
 
 ## Control API

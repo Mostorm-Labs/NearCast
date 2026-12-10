@@ -171,7 +171,7 @@ export class TouchbackPanel{
       row.gestures.hidden=!view.gestures.visible;
       row.rightClick.closest('label').hidden=row.rightHoldMs.closest('label').hidden=!!selectionHoldMs;
       const legend=selectionHoldMs
-        ? 'A dot flashes on tap. '+selectionHint(selectionHoldMs)+' The mouse icon shows a black left button while held. An arrow marks scrolling. A mouse icon marks a two-finger right click.'
+        ? 'A dot flashes on tap. '+selectionHint(selectionHoldMs)+' The mouse icon shows a black left button while held. An arrow marks one- or two-finger scrolling. A mouse icon marks a two-finger right click.'
         : 'Blue: holding · Green at 500 ms: ready to drag · Bright green: dragging · Amber: scrolling · Purple: two fingers · Pink: right click';
       if(row.legend.textContent!==legend)row.legend.textContent=legend;
       if(row.dirty&&JSON.stringify(row.readGestures())===JSON.stringify(view.gestures.value))row.dirty=false;

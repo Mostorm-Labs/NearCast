@@ -425,12 +425,18 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
                 return true;
             }
             found=g.fingers.emplace(point.pointerId,GestureFinger{point.x,point.y,point.x,point.y,true}).first;
-            if(g.fingers.size()==2)g.kind=GestureKind::TwoTap;
+            if (g.fingers.size() == 2) {
+                const auto& first = g.fingers.begin()->second;
+                const auto& second = g.fingers.rbegin()->second;
+                g.kind = GestureKind::TwoTap;
+                g.anchorX = g.lastX = (first.startX + second.startX) / 2;
+                g.anchorY = g.lastY = (first.startY + second.startY) / 2;
+            }
         }
         touched=true;auto& finger=found->second;
         finger.x=point.x;finger.y=point.y;
         if(std::hypot(point.x-finger.startX,point.y-finger.startY)>slop){
-            if(g.kind==GestureKind::TwoTap)g.kind=GestureKind::Rejected;
+            if(g.kind==GestureKind::TwoTap)g.kind=GestureKind::TwoFingerMotion;
             else if(g.kind==GestureKind::Candidate)g.kind=GestureKind::Scroll;
         }
         if(point.phase==PresentationTouchPhase::Cancel)canceled=true;
@@ -439,7 +445,22 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
     if(!gesture_||!touched)return true;
     if(canceled){CancelGesture();return true;}
     auto& g=*gesture_;const bool active=std::any_of(g.fingers.begin(),g.fingers.end(),[](const auto& e){return e.second.active;});
-    auto& finger=g.fingers.begin()->second;
+    const auto& finger = g.fingers.begin()->second;
+    double scrollX = finger.x, scrollY = finger.y;
+    bool scrollEnded = !active;
+    if (g.fingers.size() == 2) {
+        const auto& second = g.fingers.rbegin()->second;
+        scrollX = (finger.x + second.x) / 2;
+        scrollY = (finger.y + second.y) / 2;
+        scrollEnded = !finger.active || !second.active;
+        if (g.kind == GestureKind::TwoFingerMotion && !scrollEnded) {
+            const double sharedDirection = (finger.x - finger.startX) * (second.x - second.startX)
+                                         + (finger.y - finger.startY) * (second.y - second.startY);
+            // Pointer updates can arrive separately. Wait for the pair to translate together.
+            if (sharedDirection > 0 && std::hypot(scrollX - g.anchorX, scrollY - g.anchorY) > slop)
+                g.kind = GestureKind::Scroll;
+        }
+    }
     if(g.kind==GestureKind::Drag){
         if(finger.x!=g.lastX||finger.y!=g.lastY){
             g.lastX=finger.x;g.lastY=finger.y;
@@ -455,7 +476,7 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
             // Lock a clear 2:1 direction for this gesture, including reversals.
             // Deliberately diagonal gestures retain both axes; physical wheels
             // never pass through this product-owned gesture filter.
-            const auto motionX=finger.x-g.anchorX,motionY=finger.y-g.anchorY;
+            const auto motionX=scrollX-g.anchorX,motionY=scrollY-g.anchorY;
             const auto x=std::abs(motionX),y=std::abs(motionY);
             g.scrollAxis=y>=2*x?ScrollAxis::Vertical:x>=2*y?ScrollAxis::Horizontal:ScrollAxis::Free;
             if(g.scrollAxis==ScrollAxis::Vertical)g.scrollAngleDegrees=90;
@@ -468,16 +489,17 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
         // physical wheel input and sender-side wheel units remain unchanged.
         const auto gain=3*g.settings.scrollSpeed/dpiScale_;
         ++scrollMotion_.samples;scrollLastSpeed_=g.settings.scrollSpeed;scrollLastDpi_=dpiScale_;
-        const auto motionX=(finger.x-g.lastX)/dpiScale_,motionY=(finger.y-g.lastY)/dpiScale_;
+        const double deltaX = scrollX - g.lastX, deltaY = scrollY - g.lastY;
+        const auto motionX=deltaX/dpiScale_,motionY=deltaY/dpiScale_;
         (motionX>=0?scrollMotion_.positiveX:scrollMotion_.negativeX)+=std::abs(motionX);
         (motionY>=0?scrollMotion_.positiveY:scrollMotion_.negativeY)+=std::abs(motionY);
-        if(g.scrollAxis!=ScrollAxis::Vertical)g.remainderX+=direction*(finger.x-g.lastX)*gain;
-        if(g.scrollAxis!=ScrollAxis::Horizontal)g.remainderY+=direction*(finger.y-g.lastY)*gain;
+        if(g.scrollAxis!=ScrollAxis::Vertical)g.remainderX+=direction*deltaX*gain;
+        if(g.scrollAxis!=ScrollAxis::Horizontal)g.remainderY+=direction*deltaY*gain;
         const auto dx=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderX),double(INT32_MIN),double(INT32_MAX)));
         const auto dy=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderY),double(INT32_MIN),double(INT32_MAX)));
-        g.remainderX-=dx;g.remainderY-=dy;g.lastX=finger.x;g.lastY=finger.y;
+        g.remainderX-=dx;g.remainderY-=dy;g.lastX=scrollX;g.lastY=scrollY;
         if(dx||dy)GestureMouse(time,MouseKind::Wheel,g.anchorX,g.anchorY,0,dx,dy);
-        if(!active)gesture_.reset();
+        if (scrollEnded) CancelGesture();
     }else if(!active){
         const auto kind=g.kind;const auto elapsed=time-g.started;
         if((kind==GestureKind::Candidate&&elapsed<=300'000)||(kind==GestureKind::TwoTap&&elapsed<=450'000)){

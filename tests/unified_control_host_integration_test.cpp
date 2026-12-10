@@ -216,6 +216,86 @@ void CheckTouchbackMaster(){
     }
     host.Stop();std::cout<<"Actual AXTP receiver master query, mutation, replay and conflict passed\n";
 }
+void CheckTouchbackMasterPersistence(){
+    const auto path=std::filesystem::temp_directory_path()/
+        ("nearcast-touchback-master-"+control::NewControlUuid())/"receiver-settings.json";
+    {
+        auto existing=control::OpenPresentationSettingsStore(path);
+        require(existing->Save("capacity",4,existing->Read().identity).status==control::SettingsSaveStatus::Stored,
+            "existing receiver preferences are saved before the master field is used");
+    }
+    casting::UnifiedCastHost host;
+    const auto start=[&](std::optional<std::string> bind={}){
+        casting::UnifiedCastHostOptions options;
+        options.syntheticOutput=true;options.controls=false;options.controlPort=0;
+        options.controlBindAddress=std::move(bind);
+        options.startupOverrides={{"enabledProtocols",Json::array()}};
+        options.settingsStore=control::OpenPresentationSettingsStore(path);
+        std::string error;
+        if(!host.Start(std::move(options),error))throw std::runtime_error("master persistence fixture startup: "+error);
+    };
+
+    start();
+    Json firstRuntime;
+    {
+        Rpc rpc(host);
+        const auto initial=rpc.Success("cast.getTouchbackMaster",Json::object());
+        require(initial.at("enabled")==false,"an older settings file defaults the master to off");
+        firstRuntime=initial.at("runtimeInstanceId");
+        const auto on=rpc.Success("cast.setTouchbackMaster",{{"enabled",true},{"commandId","persist-master-on"}});
+        require(on.at("enabled")==true,"local AXTP sets the current master on");
+    }
+    host.Stop();
+    start(std::string("0.0.0.0"));
+    {
+        Rpc rpc(host);
+        const auto initial=rpc.Success("cast.getTouchbackMaster",Json::object());
+        require(initial.at("enabled")==true && initial.at("revision")=="0" && initial.at("runtimeInstanceId")!=firstRuntime,
+            "receiver restart restores the last saved master with a fresh runtime identity and revision");
+        const auto preferences=rpc.Success("cast.getReceiverSettings",Json::object());
+        require(axent::control::validate_payload("cast.getReceiverSettings",axent::control::PayloadRole::Response,preferences) &&
+            preferences.at("persistedOverrides")==Json{{"capacity",4},{"touchbackMasterEnabled",true}},
+            "master persistence preserves other receiver preferences and the existing response schema");
+        const auto temporary=rpc.Success("cast.setTouchbackMaster",{{"enabled",false},{"commandId","temporary-lan-off"}});
+        require(temporary.at("enabled")==false,"LAN listener permits a temporary master change");
+    }
+    host.Stop();
+    {
+        const auto competingWriter=control::OpenPresentationSettingsStore(path);
+        require(competingWriter->Read().writable,"fixture holds the receiver settings writer lease");
+        start();
+        {
+            Rpc rpc(host);
+            const auto off=rpc.Call("cast.setTouchbackMaster",{{"enabled",false},{"commandId","unsaved-master-off"}});
+            require(off.at("status").at("code")==axent::control::ControlStatus::busy().code &&
+                rpc.Success("cast.getTouchbackMaster",Json::object()).at("enabled")==false,
+                "a blocked save reports BUSY while turning off the running master");
+            const auto on=rpc.Call("cast.setTouchbackMaster",{{"enabled",true},{"commandId","unsaved-master-on"}});
+            require(on.at("status").at("code")==axent::control::ControlStatus::busy().code &&
+                rpc.Success("cast.getTouchbackMaster",Json::object()).at("enabled")==false,
+                "a blocked save reports BUSY before turning on the running master");
+        }
+        host.Stop();
+    }
+    start();
+    {
+        Rpc rpc(host);
+        require(rpc.Success("cast.getTouchbackMaster",Json::object()).at("enabled")==true,
+            "temporary LAN changes and failed saves preserve the saved master preference");
+        rpc.Success("cast.setTouchbackMaster",{{"enabled",false},{"commandId","persist-master-off"}});
+    }
+    host.Stop();
+    start();
+    {
+        Rpc rpc(host);
+        require(rpc.Success("cast.getTouchbackMaster",Json::object()).at("enabled")==false,
+            "receiver restart restores the explicitly disabled master");
+        const auto saved=control::ReadPresentationSettingsFile(path);
+        require(saved.overrides==Json{{"capacity",4},{"touchbackMasterEnabled",false}},
+            "both master values are saved alongside existing settings");
+    }
+    host.Stop();
+}
 void CheckStartupSelections(const std::filesystem::path& data) {
     const std::array<Json,6> selections={Json::array(),Json::array({"hid"}),Json::array({"airplay"}),
         Json::array({"webcast"}),Json::array({"airplay","webcast"}),Json::array({"hid","airplay","webcast"})};
@@ -768,7 +848,7 @@ int main(int argc,char** argv){try{
     require(SetEnvironmentVariableW(L"NEARCAST_WEBVIEW_PROFILE_ROOT",webviewProfile.c_str())&&SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER",webviewProfile.c_str()),"process-isolated WebView fixture profile");
     const std::string mode=argc>1?argv[1]:"";
     if(mode=="--receiver-settings-ws-only"){CheckReceiverSettingsWs();return 0;}
-    if(mode=="--touchback-master-only"){CheckTouchbackMaster();return 0;}
+    if(mode=="--touchback-master-only"){CheckTouchbackMaster();CheckTouchbackMasterPersistence();return 0;}
     if(mode=="--touchback-master-peer-only"){CheckTouchbackMasterPeer();return 0;}
     if(mode=="--touchback-presentation-only"){CheckTouchbackMasterPeer(TouchbackPeerCase::Presentation);return 0;}
     if(mode=="--touchback-frame-rate-only"){CheckTouchbackMasterPeer(TouchbackPeerCase::FrameRate);return 0;}

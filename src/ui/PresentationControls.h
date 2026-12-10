@@ -186,7 +186,7 @@ private:
     std::optional<MouseOwner> mouse_;
     std::uint32_t ignoredMouseButtons_=0;
     struct GestureFinger {double startX,startY,x,y;bool active=true;};
-    enum class GestureKind { Candidate, Scroll, Drag, TwoTap, Rejected };
+    enum class GestureKind { Candidate, Scroll, Drag, TwoTap, TwoFingerMotion };
     enum class ScrollAxis { Pending, Horizontal, Vertical, Free };
     struct Gesture {
         nearcast::presentation::PresentationControlTarget target;ControlRect area;axent::input::Limits limits;

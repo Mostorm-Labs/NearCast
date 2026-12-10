@@ -293,8 +293,8 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"!document.querySelector('.touchback-gestures').hidden&&['rightClick','rightHoldMs'].every(key=>document.querySelector('[data-gesture-field='+key+']').closest('label').hidden)&&document.querySelector('[data-gesture-field=scrollDirection]').value==='reverse'")==true;},
         "receiver hides retired right-click settings and retains scroll preferences");
-    check(script(L"['Hold for 1 s to press and hold the left button','arrow','two-finger right click'].every(hint=>document.querySelector('.touchback-gesture-legend').textContent.includes(hint))")==true,
-        "gesture settings explain the stationary left press and the two-finger right click");
+    check(script(L"['Hold for 1 s to press and hold the left button','one- or two-finger scrolling','two-finger right click'].every(hint=>document.querySelector('.touchback-gesture-legend').textContent.includes(hint))")==true,
+        "gesture settings explain the stationary left press, scrolling, and the two-finger right click");
     script(L"document.querySelector('.touchback-gestures summary').click();var speed=document.querySelector('[data-gesture-field=scrollSpeed]');speed.value='2';speed.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-touchback-gestures]').click()");
     wait([&]{return gestureCommands.size()==1;},"gesture Apply reaches native bridge explicitly");
     check(gestureCommands[0]["target"]==target&&gestureCommands[0]["gestureSettings"]["rightClick"]=="two-finger-tap"&&gestureCommands[0]["gestureSettings"]["scrollSpeed"]==2,

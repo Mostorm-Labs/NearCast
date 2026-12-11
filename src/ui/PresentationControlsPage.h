@@ -152,7 +152,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <button type="button" id="layout-grid" class="layout-choice" role="radio" aria-checked="true" aria-labelledby="layout-grid-label"><span class="layout-preview layout-grid-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span id="layout-grid-label">Grid Mode</span></button>
 <button type="button" id="layout-presentation" class="layout-choice" role="radio" aria-checked="false" aria-labelledby="layout-presentation-label"><span class="layout-preview layout-presentation-art" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span id="layout-presentation-label">Presentation Mode</span></button>
 </div>
-<div id="layout-automation">
+)html"+LR"html(<div id="layout-automation">
 <button type="button" id="layout-auto-enter" class="layout-setting-switch" role="switch" aria-checked="false" aria-describedby="layout-auto-enter-help"><span id="layout-auto-enter-label"></span><span class="layout-switch" aria-hidden="true"></span></button>
 <p id="layout-auto-enter-help" class="layout-setting-help"></p>
 <button type="button" id="layout-auto-primary" class="layout-setting-switch" role="switch" aria-checked="false" aria-describedby="layout-auto-primary-help"><span id="layout-auto-primary-label"></span><span class="layout-switch" aria-hidden="true"></span></button>
@@ -262,7 +262,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     for(const mode of ['grid','presentation'])document.getElementById('layout-'+mode+'-label').textContent=labels[mode];
     layoutToggle.title=labels.layout;layoutToggle.setAttribute('aria-label',labels.layout);layoutMenu.setAttribute('aria-label',labels.layout);
     document.getElementById('layout-choices').setAttribute('aria-label',labels.layout);
-    document.getElementById('layout-auto-enter-label').textContent=labels.autoEnterPresentation;
+)html"+LR"html(    document.getElementById('layout-auto-enter-label').textContent=labels.autoEnterPresentation;
     document.getElementById('layout-auto-enter-help').textContent=labels.autoEnterPresentationHelp;
     document.getElementById('layout-auto-primary-label').textContent=labels.autoPrimarySelection;
     document.getElementById('layout-auto-primary-help').textContent=labels.autoPrimarySelectionHelp;

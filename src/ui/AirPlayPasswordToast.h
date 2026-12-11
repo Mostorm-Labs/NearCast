@@ -9,7 +9,8 @@ class AirPlayPasswordToast {
 public:
     explicit AirPlayPasswordToast(bool webcast=false,bool fingerprint=false):webcast_(webcast),fingerprint_(fingerprint){}
     ~AirPlayPasswordToast();
-    void Update(HWND presentation,bool display,const std::vector<PairingCodeEntry>& passwords);
+    void Update(HWND presentation,bool display,const std::vector<PairingCodeEntry>& passwords,
+        UiLanguage language=SystemUiLanguage());
     bool OverlapsStrip(HWND presentation,const ControlRect& banner) const;
     void Hide();
     void Stop();
@@ -21,6 +22,7 @@ private:
     HWND window_=nullptr;
     ULONG_PTR graphicsToken_=0;
     unsigned dpi_=96;
+    UiLanguage language_=UiLanguage::English;
     int offset_=0,visibleEntries_=1;
     std::vector<PairingCodeEntry> passwords_;
     bool webcast_=false;

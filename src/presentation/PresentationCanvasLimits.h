@@ -5,8 +5,8 @@
 
 namespace nearcast::presentation {
 
-inline constexpr std::uint32_t kDefaultCanvasWidth = 1280;
-inline constexpr std::uint32_t kDefaultCanvasHeight = 720;
+inline constexpr std::uint32_t kDefaultCanvasWidth = 1920;
+inline constexpr std::uint32_t kDefaultCanvasHeight = 1080;
 inline constexpr std::uint32_t kCanvasMaxWidth = 1920;
 inline constexpr std::uint32_t kCanvasMaxHeight = 1080;
 

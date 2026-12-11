@@ -12,9 +12,10 @@ cropping are deferred, not silently retained as fallbacks.
 
 1. **Source**: decoder-negotiated video dimensions and pixel aspect ratio.
    Sources may have different resolutions, orientations or change resolution.
-2. **Canvas**: the configured `presentationSurfaceWidth/Height`. The product
-   starts at 1280x720, then increases resolution with a common scale when a
-   larger source is opened. The configured base width/height determine its
+2. **Canvas**: the configured `presentationSurfaceWidth/Height`. The default
+   base size and maximum are both 1920x1080. With a lower configured base,
+   adaptive mode grows the canvas with a common scale up to the configured
+   maximum when a larger source is opened. The base width/height determine its
    aspect ratio. Width and height must not grow independently with source
    orientation. Layout, compositor output and the UI frame
    use exactly the same dimensions and square output pixels. A smaller source
@@ -24,21 +25,16 @@ cropping are deferred, not silently retained as fallbacks.
    this area while preserving aspect ratio. Window resize/maximize/restore does
    not change source ownership, recreate session branches or add timing lead.
 
-The initial 1280x720 canvas remains compatible with existing layouts. When a
-WebCast or HID descriptor advertises a larger frame, the shared video graph is
-rebuilt on its serialized graph lane with an aspect-preserving larger canvas and all current
-branches are reattached. This removes the 720p intermediate bottleneck before
-the sink fits the canvas to the receiver window. The 16,384-pixel per-axis
-limit remains enforced. The common scale is bounded by both configured axis
-limits, and output dimensions round up to even pixels within those limits.
+When a WebCast or HID descriptor grows a custom adaptive canvas, the shared
+video graph rebuilds on its serialized graph lane and reattaches the current
+branches. The common scale is bounded by both configured axis limits, up to
+1920x1080. Adaptive growth rounds up to even pixels within those limits.
 An already-contained source does not trigger another rebuild or rounding step.
 
 The previous independent maxima could retain a 1920x2400 canvas after portrait
 input, leaving a later 1920x1080 desktop small in the center of a wide window.
-With a 1280x720 base, a 2400-pixel source height instead requires a
-4268x2400 canvas (subject to configured limits); the desktop can fill that
-landscape canvas. Source pixels are still contained without cropping or
-stretching. `PresentationAdaptiveCanvasAspectTest` covers portrait-to-desktop
+The canvas keeps its base aspect as it grows within its limits. Source pixels
+are contained without cropping or stretching. `PresentationAdaptiveCanvasAspectTest` covers portrait-to-desktop
 replacement, monotonic growth, limits and unchanged Fixed behavior through the
 real shared runtime and GStreamer graph.
 

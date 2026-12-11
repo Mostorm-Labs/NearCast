@@ -219,7 +219,8 @@ function Test-ReceiverSettingsOverrides {
         'topBarShowLayout', 'topBarShowDebug', 'topBarShowMinimize', 'topBarShowMaximize', 'topBarShowCastCode', 'topBarShowBackground')
     if ($SchemaVersion -ge 3) { $booleans += 'airplayRandomPassword' }
     if ($SchemaVersion -ge 4) { $booleans += 'controlListenOnLan' }
-    $dimensions = @{ baseWidth = 1280; baseHeight = 720; maxWidth = 16384; maxHeight = 16384 }
+    # An omitted base inherits the runtime default within the saved cap.
+    $dimensions = @{ baseWidth = 1; baseHeight = 1; maxWidth = 16384; maxHeight = 16384 }
     foreach ($field in $Overrides.PSObject.Properties) {
         $name = $field.Name
         $value = $field.Value

@@ -2,6 +2,7 @@
 
 #include "media/EncodedMedia.h"
 #include "presentation/GridLayoutEngine.h"
+#include "presentation/PresentationCanvasLimits.h"
 #include "presentation/PresentationTypes.h"
 
 #include <cstddef>
@@ -135,8 +136,8 @@ struct VideoPipelineConfig
     std::size_t ingressBufferCapacity = 4;
     std::size_t ingressByteCapacity = 8U * 1024U * 1024U;
     // The output canvas is independent of source/decoder dimensions.
-    std::uint32_t presentationWidth = 1280;
-    std::uint32_t presentationHeight = 720;
+    std::uint32_t presentationWidth = nearcast::presentation::kDefaultCanvasWidth;
+    std::uint32_t presentationHeight = nearcast::presentation::kDefaultCanvasHeight;
     std::uintptr_t windowHandle = 0;
 };
 

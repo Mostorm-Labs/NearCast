@@ -46,7 +46,7 @@ bool AirPlayPasswordToast::OverlapsStrip(HWND presentation,const ControlRect& ba
         origin.x+static_cast<LONG>(std::ceil(banner.x+banner.width)),origin.y+static_cast<LONG>(std::ceil(banner.y+banner.height))};
     return IntersectRect(&intersection,&popup,&strip)!=FALSE;
 }
-void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vector<PairingCodeEntry>& input){
+void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vector<PairingCodeEntry>& input,UiLanguage language){
     std::vector<PairingCodeEntry> next;
     if(display){
         if(!webcast_)next=AirPlayPasswordEntries(input);
@@ -60,8 +60,8 @@ void AirPlayPasswordToast::Update(HWND presentation,bool display,const std::vect
     MONITORINFO monitor{sizeof(monitor)};
     if(!GetMonitorInfoW(MonitorFromWindow(presentation,MONITOR_DEFAULTTONEAREST),&monitor)){Hide();return;}
     const auto dpi=GetDpiForWindow(presentation);
-    const bool changed=!same(passwords_,next)||dpi_!=dpi;
-    passwords_=std::move(next);dpi_=dpi;
+    const bool changed=!same(passwords_,next)||dpi_!=dpi||(fingerprint_&&language_!=language);
+    passwords_=std::move(next);dpi_=dpi;language_=language;
     const auto px=[&](int value){return MulDiv(value,dpi_,96);};
     const RECT area=monitor.rcWork;
     const int workWidth=static_cast<int>(area.right-area.left),workHeight=static_cast<int>(area.bottom-area.top);
@@ -112,7 +112,7 @@ bool AirPlayPasswordToast::Paint(){
         const auto& entry=passwords_[offset_+column];
         const int left=column*client.right/visibleEntries_+px(8),right=(column+1)*client.right/visibleEntries_-px(8);
         if(fingerprint_){
-            text(wide(ReceiverText(SystemUiLanguage(),"fingerprint")),{left,px(7),right,px(25)},12,RGB(148,163,184),L"Segoe UI",FW_NORMAL);
+            text(wide(ReceiverText(language_,"fingerprint")),{left,px(7),right,px(25)},12,RGB(148,163,184),L"Segoe UI",FW_NORMAL);
             for(unsigned row=0;row<4;++row){
                 auto value=entry.code.substr(row*16,16);value.insert(12," ");value.insert(8," ");value.insert(4," ");
                 text(wide(value),{left,px(29+row*23),right,px(52+row*23)},17,RGB(255,255,255),L"Consolas",FW_SEMIBOLD);

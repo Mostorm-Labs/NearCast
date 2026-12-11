@@ -121,7 +121,8 @@ TouchbackControl::Result TouchbackControl::MasterCall(const std::string& method,
     const Json command={{"method",method},{"params",{{"enabled",params.at("enabled")},{"commandId",params.at("commandId")},{"controlVersion",params.at("controlVersion")},{"runtimeInstanceId",params.at("runtimeInstanceId")}}}};
     if(const auto old=replay_.find(id);old!=replay_.end())return old->second.command==command?Result{old->second.result.status,observeMaster()}:Error(Status::invalid_argument(),"COMMAND_ID_CONFLICT");
     if(replay_.size()>=1024)return Error(Status::busy(),"REPLAY_LIMIT");
-    if(!setMasterEnabled(params.at("enabled").get<bool>()))return Error(Status::unavailable(),"TOUCHBACK_UNAVAILABLE");
+    auto mutation=setMasterEnabled(params.at("enabled").get<bool>());
+    if(!mutation.status.ok())return mutation;
     const Result result{Status::success(),observeMaster()};replay_.emplace(id,Replay{command,result,now});return result;
 }
 TouchbackControl::Result TouchbackControl::Call(const std::string& method,const Json& params){

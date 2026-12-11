@@ -57,19 +57,43 @@ const char* UiLanguageTag(UiLanguage language) {
     default: return "en";
     }
 }
-std::string ReceiverText(UiLanguage language, const std::string& key, std::string_view source) {
+std::string ReceiverText(UiLanguage language, const std::string& key, std::string_view value) {
     const auto& table = catalog().at(UiLanguageTag(language));
     auto text = table.value(key, catalog().at("en").value(key, key));
-    const auto at = text.find("{source}");
-    if (at != std::string::npos) text.replace(at, 8, source);
+    for (const std::string_view field : {"{source}", "{device}"}) {
+        const auto at = text.find(field);
+        if (at != std::string::npos) {
+            text.replace(at, field.size(), value);
+            break;
+        }
+    }
     return text;
 }
-std::string InputControlNoticeText(std::string_view reason, UiLanguage language) {
-    const char* key = reason == "INPUT_PERMISSION_TIMEOUT" ? "noticePermissionTimeout" :
-        reason == "INPUT_PERMISSION_DENIED" ? "noticePermissionDenied" :
-        reason == "LOCAL_INPUT_DISABLED" ? "noticeLocalInputDisabled" :
-        reason == "INPUT_CONNECTION_LOST" ? "noticeInputConnectionLost" : "noticeControlFailed";
-    return ReceiverText(language, key);
+const char* InputControlKnownNoticeKey(std::string_view reason)
+{
+    if (reason == "INPUT_PERMISSION_TIMEOUT") return "noticePermissionTimeout";
+    if (reason == "INPUT_PERMISSION_DENIED") return "noticePermissionDenied";
+    if (reason == "LOCAL_INPUT_DISABLED") return "noticeLocalInputDisabled";
+    if (reason == "INPUT_CONNECTION_LOST") return "noticeInputConnectionLost";
+    return nullptr;
+}
+const char* InputControlNoticeKey(std::string_view reason, InputControlNoticePhase phase)
+{
+    if (const auto* key = InputControlKnownNoticeKey(reason)) return key;
+    switch (phase) {
+        case InputControlNoticePhase::Interrupted: return "noticeControlInterrupted";
+        case InputControlNoticePhase::ReleaseUnconfirmed: return "noticeControlReleaseUnconfirmed";
+        default: return "noticeControlNotStarted";
+    }
+}
+std::string InputControlNoticeText(std::string_view reason, UiLanguage language, InputControlNoticePhase phase)
+{
+    return ReceiverText(language, InputControlNoticeKey(reason, phase));
+}
+std::string TouchbackUnavailableText(UiLanguage language, std::string_view firmwareUpgrade, bool firmwareUnknown)
+{
+    if (!firmwareUpgrade.empty()) return std::string(firmwareUpgrade);
+    return ReceiverText(language, firmwareUnknown ? "noticeTouchbackFirmwareUnknown" : "noticeSourceUnsupported");
 }
 std::wstring ReceiverLocalizationScript() {
     // ASCII JSON escapes keep the wide page literal and UTF-8 native catalog identical.

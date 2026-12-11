@@ -99,5 +99,18 @@ NA20／NT10 当前首次真机开流返回 NOT_SUPPORTED(3)，尚无实机反控
 外部网页／其他发送端需自行实现本声明。升级 RX 不会自动给旧网页补充客户端事实。
 
 HID 的私有呈现来源使用 `clientKind:hardware, product:na20-nt10, displaySurface:monitor`；
-未知 OS 与显示器角色分别标为 `platform:unknown, displayRole:unknown`。
-这是 RX 按产品定义生成的本地分类，不是扩展 WebCast v1 枚举或宣称固件已上报。
+显示器角色标为 `displayRole:unknown`。NA20＋NT10 每路投屏在首个有效视频帧进入呈现后，
+优先通过当前 AXTP 会话调用 `device.getChildInfo`，请求参数为 `{"target":"tail"}`。
+当次投屏保存固件上报的 `firmwareVersion`、`model` 和 `usbHostOs`，并通过私有
+`cast.getInputMode` 的 `source.nt10` 提供这三项。RX 根据上报的 OS 设置 `source.platform`。
+开启反控时，RX 使用当次投屏已知的平台。平台缺失时，等待进行中的 Tail 查询，或在同一路投屏上补查一次，
+最多等待 500 毫秒。固件仍未返回可识别的 OS 时，平台保持为 `unknown`，RX 拒绝开启输入流。两个固件版本都无法识别时，提示使用旧设备的用户检查升级。
+
+RX 使用已知的 NA20 固件版本。缺少版本时，在首个 Tail 查询结束后通过当前 AXTP 会话用 `device.getInfo` 查询一次，并在私有 `source.na20.firmwareVersion` 中提供成功读取的版本。每项查询以 500 毫秒为限。
+尝试开启反控时，NA20 版本小于或等于 `V1.0.0.0.R.261112`，或 NT10 版本小于或等于 `V1.0.0.0.R.261106`，界面点明需升级的是 NA20、Tail 或两者，并提示通过 NearHub 的 USB 口升级。
+
+Tail 上报的 `macos` 也可能来自 iPhone 或 iPad。因此，反控生效后的提示以「Apple 设备」称呼发送端，并提供反控帮助。帮助页说明 iOS 和 iPadOS 暂不支持 Tail 投屏反控。macOS 13 及以上版本的用户可以先在「用途」中确认内建显示器已镜像 Tail，再按需在「适配」中选择 Tail，或在发送端的 Mac 上使用 NearHub Cast App 投屏。
+Tail 上报 `ios` 或 `ipados` 时，RX 提示「当前投屏无法使用反控」，并拒绝开启输入流。
+其他非 Windows 平台若已成功开启反控，RX 提示部分操作可能受限。
+
+反控总开关开启时，已判定不可用的来源以灰色样式显示反控按钮。点击该按钮显示对应原因。

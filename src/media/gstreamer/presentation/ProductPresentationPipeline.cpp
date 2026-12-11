@@ -1391,8 +1391,8 @@ struct ProductPresentationPipeline::Impl
     PresentationOutputMode outputMode = PresentationOutputMode::Product;
     std::uint32_t width = 64;
     std::uint32_t height = 64;
-    std::uint32_t canvasWidth = 1280;
-    std::uint32_t canvasHeight = 720;
+    std::uint32_t canvasWidth = nearcast::presentation::kDefaultCanvasWidth;
+    std::uint32_t canvasHeight = nearcast::presentation::kDefaultCanvasHeight;
     std::size_t bufferCapacity = 1;
     StageProgress mixedProgress, sinkProgress;
     std::shared_ptr<AudioDiagnosticCapture> audioCapture;

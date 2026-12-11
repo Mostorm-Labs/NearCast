@@ -1074,16 +1074,12 @@ target_link_libraries(PresentationAudioPolicyTest PRIVATE nearcast_presentation_
 add_test(NAME PresentationAudioPolicyTest COMMAND PresentationAudioPolicyTest)
 
 add_library(nearcast_presentation_controls STATIC src/ui/PresentationControls.cpp src/ui/ReceiverLocalization.cpp)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/receiver-text.json")
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/receiver-text.json" NEARCAST_RECEIVER_UI_CATALOG)
-configure_file(src/ui/ReceiverUiCatalog.h.in generated/ReceiverUiCatalog.h @ONLY)
 
-# VS 2022 limits each wide literal to about 8 Ki UTF-16 code units.
-function(nearcast_ui_wide_literals output content)
+# Split embedded UI text below the MSVC per-literal size limit.
+function(nearcast_ui_literals output content literal_prefix)
     string(LENGTH "${content}" byte_count)
     set(offset 0)
-    set(literals "L\"\"")
+    set(literals "${literal_prefix}\"\"")
     while(offset LESS byte_count)
         math(EXPR end "${offset} + 4096")
         # Extend the chunk through any UTF-8 continuation bytes at its boundary.
@@ -1097,19 +1093,25 @@ function(nearcast_ui_wide_literals output content)
         endwhile()
         math(EXPR length "${end} - ${offset}")
         string(SUBSTRING "${content}" ${offset} ${length} chunk)
-        string(APPEND literals "\n        LR\"NC_UI_TEXT(${chunk})NC_UI_TEXT\"")
+        string(APPEND literals "\n        ${literal_prefix}R\"NC_UI_TEXT(${chunk})NC_UI_TEXT\"")
         set(offset ${end})
     endwhile()
     set("${output}" "${literals}" PARENT_SCOPE)
 endfunction()
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/receiver-text.json")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/receiver-text.json" NEARCAST_RECEIVER_UI_CATALOG)
+nearcast_ui_literals(NEARCAST_RECEIVER_UI_CATALOG_LITERALS "${NEARCAST_RECEIVER_UI_CATALOG}" "")
+configure_file(src/ui/ReceiverUiCatalog.h.in generated/ReceiverUiCatalog.h @ONLY)
+
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.mjs"
     "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.css")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.mjs" NEARCAST_TOUCHBACK_SCRIPT)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/control-plane-ws-debugger/src/touchback-view.css" NEARCAST_TOUCHBACK_STYLE)
-nearcast_ui_wide_literals(NEARCAST_TOUCHBACK_SCRIPT_LITERALS "${NEARCAST_TOUCHBACK_SCRIPT}")
-nearcast_ui_wide_literals(NEARCAST_TOUCHBACK_STYLE_LITERALS "${NEARCAST_TOUCHBACK_STYLE}")
+nearcast_ui_literals(NEARCAST_TOUCHBACK_SCRIPT_LITERALS "${NEARCAST_TOUCHBACK_SCRIPT}" L)
+nearcast_ui_literals(NEARCAST_TOUCHBACK_STYLE_LITERALS "${NEARCAST_TOUCHBACK_STYLE}" L)
 configure_file(src/ui/TouchbackUiScript.h.in generated/TouchbackUiScript.h @ONLY)
 
 # Embed original Figma SVG bytes as data URLs; no runtime asset paths/network.
@@ -1119,14 +1121,14 @@ foreach(_source_icon IN ITEMS touchback touchback-on audio-on audio-off fullscre
     file(READ "${_source_icon_path}" _source_icon_hex HEX)
     string(REGEX REPLACE "(..)" "%\\1" _source_icon_url "${_source_icon_hex}")
     string(REPLACE "-" "_" _source_icon_name "${_source_icon}")
-    nearcast_ui_wide_literals(NEARCAST_SOURCE_ICON_${_source_icon_name} "data:image/svg+xml,${_source_icon_url}")
+    nearcast_ui_literals(NEARCAST_SOURCE_ICON_${_source_icon_name} "data:image/svg+xml,${_source_icon_url}" L)
 endforeach()
 configure_file(src/ui/SourceControlAssets.h.in generated/SourceControlAssets.h @ONLY)
 set(_layout_icon_path "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/layout-controls/mode-switch-complete.svg")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_layout_icon_path}")
 file(READ "${_layout_icon_path}" _layout_icon_hex HEX)
 string(REGEX REPLACE "(..)" "%\\1" _layout_icon_url "${_layout_icon_hex}")
-nearcast_ui_wide_literals(NEARCAST_LAYOUT_SWITCH_ICON "data:image/svg+xml,${_layout_icon_url}")
+nearcast_ui_literals(NEARCAST_LAYOUT_SWITCH_ICON "data:image/svg+xml,${_layout_icon_url}" L)
 configure_file(src/ui/LayoutControlAssets.h.in generated/LayoutControlAssets.h @ONLY)
 target_include_directories(nearcast_presentation_controls PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(nearcast_presentation_controls PUBLIC cxx_std_17)

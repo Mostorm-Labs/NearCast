@@ -23,7 +23,7 @@ Json Projection() {
         {"receivers",Json::array()},{"sessions",Json::array()},
         {"presentation",{{"started",true},{"lifecycleGeneration","1"},{"configuredCapacity",2},{"validationAvailable",false},
             {"effectiveCapacity",0},{"appliedCapacity",2},{"layoutMode","grid"},{"contentAdaptation","fixed"},
-            {"canvasMode","adaptive"},{"baseWidth",1280},{"baseHeight",720},{"maxWidth",1920},{"maxHeight",1080},
+            {"canvasMode","adaptive"},{"baseWidth",1920},{"baseHeight",1080},{"maxWidth",1920},{"maxHeight",1080},
             {"layoutSettling",false},{"slots",Json::array()}}},
         {"audioPolicy",{{"controlMode","automatic"},{"mixMode","exclusive"},{"masterMuted",false},{"enabledSessions",Json::array({Ref("a")})},{"effectiveAudioSessions",Json::array({Ref("a")})}}},
         {"window",{{"hasWindow",true},{"visible",true},{"mode","normal"},{"fullscreen",false},{"alwaysOnTop",false}}}};
@@ -233,8 +233,8 @@ void CanvasLimits() {
         "RX advertises its 1920x1080 canvas limits");
     const auto defaults = DefaultUnifiedControlOptions().defaults;
     Require(defaults.at("maxWidth") == 1920 && defaults.at("maxHeight") == 1080 &&
-        defaults.at("baseWidth") == 1280 && defaults.at("baseHeight") == 720,
-        "hard limits change independently of the base canvas");
+        defaults.at("baseWidth") == 1920 && defaults.at("baseHeight") == 1080,
+        "RX starts with a Full HD base canvas and Full HD maximum");
     const Json limits={{"baseWidth",1920},{"maxWidth",1920},{"baseHeight",1080},{"maxHeight",1080}};
     for (const auto& [field, limit] : limits.items()) {
         Require(IsPresentationSettingValue(field, limit), "axis endpoint is a valid setting");
@@ -266,6 +266,23 @@ void Files() {
     const auto rewritten = oldCanvas->Save("maxWidth",1920,migrated.identity);
     Require(rewritten.status == SettingsSaveStatus::Stored && rewritten.observation.revision == 7,
         "an explicit save writes normalized canvas dimensions");
+    const auto cappedCanvasPath = root / "capped-canvas.json";
+    {
+        std::ofstream file(cappedCanvasPath);
+        file << R"({"settingsSchemaVersion":5,"storeRevision":"6","overrides":{"maxWidth":1600,"capacity":4}})";
+    }
+    auto cappedCanvas = OpenPresentationSettingsStore(cappedCanvasPath);
+    const auto capped = cappedCanvas->Read();
+    Require(capped.state == "loaded" && capped.overrides.at("maxWidth") == 1600,
+        "an existing maximum width remains valid when the base was inherited");
+    const auto configured = ResolvePresentationSettings(DefaultUnifiedControlOptions().defaults, capped);
+    Require(configured.at("baseWidth") == 1600 && configured.at("baseHeight") == 900 &&
+        configured.at("maxWidth") == 1600 && configured.at("maxHeight") == 1080 && configured.at("capacity") == 4,
+        "a smaller saved cap bounds the inherited Full HD canvas and preserves its aspect ratio");
+    const auto savedCapped = cappedCanvas->Save("capacity",9,capped.identity);
+    Require(savedCapped.status == SettingsSaveStatus::Stored && !savedCapped.observation.overrides.contains("baseWidth") &&
+        savedCapped.observation.overrides.at("maxWidth") == 1600,
+        "saving unrelated settings preserves the explicitly saved canvas cap");
     {std::ofstream file(path);file<<"{\"settingsSchemaVersion\":9,\"storeRevision\":\"2\",\"overrides\":{}}";}
     result=store->Save("capacity",2,saved.identity);
     Require(result.status==SettingsSaveStatus::ExternalChanged && result.observation.state=="invalid","PS08 external newer schema preserved");

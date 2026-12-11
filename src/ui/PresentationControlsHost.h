@@ -31,6 +31,7 @@ public:
     // Explicit control-plane raise remains available.
     bool Start(bool allowDisplay=true,PresentationTopBarOptions topBar={},bool startupFullscreen=false);
     bool SetTopBarOptions(PresentationTopBarOptions);
+    UiLanguage Language() const;
     PresentationWindowState WindowState() const;
     // Visual strip state is separate from its transparent drag input region.
     bool ControlsVisible() const;
@@ -59,7 +60,7 @@ public:
     std::vector<PresentationTouchSample> TakeTouchSamples();
     std::string ScrollDiagnosticsJson()const;
     std::vector<PresentationTouchbackRequest> TakeTouchbackRequests();
-    void Acknowledge(const std::string& requestId,bool accepted);
+    void Acknowledge(const std::string& requestId,bool accepted,std::string noticeText={});
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

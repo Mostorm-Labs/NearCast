@@ -13,6 +13,47 @@ int main() {
         check(DefaultTouchbackInputModeForPlatform("macos")==TouchbackInputMode::TouchToMouse,"macOS defaults to gesture control");
         check(DefaultTouchbackInputModeForPlatform("android")==TouchbackInputMode::Native,"Android defaults to native control");
         check(DefaultTouchbackInputModeForPlatform("unknown")==TouchbackInputMode::TouchToMouse&&ControlsRegion{}.inputMode==TouchbackInputMode::TouchToMouse,"NA20 hardware and unknown sources retain the gesture default");
+        ControlsRegion compatibility;
+        compatibility.protocol="hid";
+        compatibility.touchbackActivation=1;
+        std::uint64_t announced=0;
+        const auto compatibilityNotice=[&]{return TakeTouchbackCompatibilityNotice(compatibility,announced);};
+        compatibility.touchbackSourcePlatform="macos";
+        check(compatibilityNotice().Text(UiLanguage::Chinese).empty()&&announced==0,"starting input has no compatibility toast before becoming effective");
+        compatibility.touchbackEffective=true;
+        compatibility.touchbackSourcePlatform.clear();
+        check(compatibilityNotice().Text(UiLanguage::Chinese).empty()&&announced==0,"missing Tail OS can resolve after remote control starts");
+        compatibility.touchbackSourcePlatform="macos";
+        const auto appleNotice=compatibilityNotice();
+        check(appleNotice.Text(UiLanguage::Chinese)==ReceiverText(UiLanguage::Chinese,"noticeAppleTailTouchback")&&
+            appleNotice.offerHelp&&announced==1&&compatibilityNotice().Text(UiLanguage::Chinese).empty(),"Apple Tail toast offers help once per activation");
+        check(appleNotice.Text(UiLanguage::Japanese)==ReceiverText(UiLanguage::Japanese,"noticeAppleTailTouchback"),
+            "an existing Apple Tail toast follows the new language without another activation");
+        compatibility.touchbackEffective=false;
+        check(compatibilityNotice().Text(UiLanguage::Chinese).empty(),"window pause does not show a compatibility toast");
+        compatibility.touchbackEffective=true;
+        check(compatibilityNotice().Text(UiLanguage::Chinese).empty(),"resuming the same activation does not repeat the toast");
+        ++compatibility.touchbackActivation;
+        check(compatibilityNotice().offerHelp&&announced==2,"a new activation shows the Apple Tail toast again");
+        ++compatibility.touchbackActivation;
+        compatibility.touchbackSourcePlatform="windows";
+        check(compatibilityNotice().Text(UiLanguage::Chinese).empty(),"Windows Tail needs no compatibility toast");
+        compatibility.protocol="webcast";
+        compatibility.touchbackSourcePlatform="macos";
+        check(compatibilityNotice().Text(UiLanguage::Chinese).empty(),"macOS app casting needs no Tail advice");
+        compatibility.touchbackSourcePlatform="android";
+        const auto androidNotice=compatibilityNotice();
+        check(androidNotice.Text(UiLanguage::Chinese)==ReceiverText(UiLanguage::Chinese,"noticeTouchbackLimited")&&!androidNotice.offerHelp,"active Android casting gets the compatibility notice");
+        ++compatibility.touchbackActivation;
+        compatibility.protocol="hid";
+        compatibility.touchbackSourcePlatform="linux";
+        check(compatibilityNotice().Text(UiLanguage::Chinese)==ReceiverText(UiLanguage::Chinese,"noticeTouchbackLimited"),"other active Tail platforms get the compatibility notice");
+        ++compatibility.touchbackActivation;
+        compatibility.touchbackSourcePlatform.clear();
+        compatibility.touchbackFirmwareNotice=ReceiverText(UiLanguage::Chinese,"noticeTouchbackFirmwareOutdated","Tail");
+        const auto firmwareNotice=compatibilityNotice();
+        check(firmwareNotice.Text(UiLanguage::Chinese)==compatibility.touchbackFirmwareNotice&&!firmwareNotice.offerHelp&&
+            compatibilityNotice().Text(UiLanguage::Chinese).empty(),"a known old firmware takes priority once even when the host OS is missing");
         ControlsFrame codes;codes.pairing={{"WebCast","AB12",""}};
         check(PairingDisplayEntries(codes,false).size()==1&&PairingDisplayEntries(codes,false)[0].label=="WebCast","default strip contains only WebCast, no idle AirPlay placeholder");
         codes.airplayPasswords={{"private owner label","1234",""}};
@@ -130,12 +171,14 @@ int main() {
         check(notice.Text(100).empty(),"initial Focus snapshot does not invent a join");
         noticeFrame.regions.push_back({b,{1,0,0,1280,720,false},false,false,false,"webcast",11});notice.Update(noticeFrame,200);
         check(notice.Text(200)=="WebCast joined. Double-click to show all.","hidden committed WebCast admission receives the approved wording");
+        noticeFrame.regions[1].nativeWebCastApp=true;notice.Update(noticeFrame,4300);
+        check(notice.Text(4300)=="NearHub Cast joined. Double-click to show all.","late native app metadata refines the existing WebCast join");
         notice.Update(noticeFrame,5100);check(!notice.Text(5199).empty()&&notice.Text(5200).empty(),"polls cannot extend the five-second notice");
         noticeFrame.regions[1].admissionSequence=12;noticeFrame.regions[1].protocol="hid";notice.Update(noticeFrame,5300);
         noticeFrame.regions.push_back({{{"C",1},2,14,7},{2,0,0,1280,720,false},false,false,false,"airplay",13});notice.Update(noticeFrame,5400);
-        check(notice.Text(5400)=="NearHub Cast / AirPlay joined. Double-click to show all.","rapid admissions coalesce by protocol without unbounded names or identities");
+        check(notice.Text(5400)=="NearHub Cast Device / AirPlay joined. Double-click to show all.","rapid admissions retain the separate hardware product name");
         noticeFrame.regions[1].geometry.visible=true;noticeFrame.regions[1].admissionSequence=14;notice.Update(noticeFrame,5500);
-        check(notice.Text(5500)=="NearHub Cast / AirPlay joined. Double-click to show all.","visible automatic primary does not produce a hidden-source notice");
+        check(notice.Text(5500)=="NearHub Cast Device / AirPlay joined. Double-click to show all.","visible automatic primary does not produce a hidden-source notice");
         noticeFrame.meetingView=MeetingView::Sidebar;notice.Update(noticeFrame,5600);check(notice.Text(5600).empty(),"leaving Focus dismisses notice immediately");
         noticeFrame.meetingView=MeetingView::Focus;notice.Update(noticeFrame,5700);check(notice.Text(5700).empty(),"entering Focus does not announce existing previews");
         for(auto& r:noticeFrame.regions)++r.target.lifecycleGeneration;
@@ -144,6 +187,11 @@ int main() {
         notice.Update(noticeFrame,5900);check(notice.Text(5900).empty(),"only canonical protocol labels enter a notice");
         const auto noticeRect=PresentationViewToastRect(1280,720,96,true),noticeDpi=PresentationViewToastRect(2560,1440,192,true);
         check(noticeRect.width==520&&noticeRect.height==64&&noticeDpi.width==1040&&noticeDpi.x==noticeRect.x*2,"admission notice uses one compact DPI-projected rectangle");
+        const auto helpToast=PresentationViewToastRect(2560,1440,192,true,true);
+        check(helpToast.width==1040&&helpToast.height==208&&helpToast.y+helpToast.height==1384,"the help action adds a scaled row above the same toast inset");
+        check(PresentationViewToastRect(360,720,96,true).height==88,"narrow message toasts support longer translations");
+        const auto help=PresentationTouchbackHelpRect(720,600,192);
+        check(help.x==24&&help.y==24&&help.width==672&&help.height==552,"help fits a narrow high-DPI receiver window");
         ControlsFrame compactCards;compactCards.canvasWidth=1280;compactCards.canvasHeight=720;
         compactCards.regions={{a,{0,1075.2,160,204.8,115.2},false,false},{b,{1,1075.2,291.2,204.8,115.2},false,false}};
         for(const auto dpi:{96U,144U,192U,288U}){

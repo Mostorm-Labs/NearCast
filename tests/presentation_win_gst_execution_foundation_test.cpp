@@ -389,6 +389,8 @@ void verifyNativeWindowAdmission()
     config.windowHandle = reinterpret_cast<std::uintptr_t>(child);
     config.syntheticWidth = 64;
     config.syntheticHeight = 36;
+    const double canvasWidth = config.presentationWidth;
+    const double canvasHeight = config.presentationHeight;
     require(video.Start(clock, config), "native D3D11 output must start");
     SendMessageW(parent, WM_APP, 1920, 1080);
     std::vector<PresentationBranchHandle> handles;
@@ -430,7 +432,7 @@ void verifyNativeWindowAdmission()
         std::vector<VideoBranchLayout> layout;
         for (std::size_t i = 0; i < handles.size(); ++i)
             layout.push_back({handles[i], 1, {static_cast<nearcast::presentation::SlotId>(i),
-                i * 1280.0 / handles.size(), 0, 1280.0 / handles.size(), 720}});
+                i * canvasWidth / handles.size(), 0, canvasWidth / handles.size(), canvasHeight}});
         auto committed = video.ApplyLayout(layout).get();
         require(committed.applied, "admission layout must commit");
         handles = committed.handles;
@@ -440,10 +442,10 @@ void verifyNativeWindowAdmission()
             nativeWindowFrame = {};
             before = nativePresentedFrames;
         }
-        const double scale = std::min(width / 1280.0, height / 720.0);
-        const double left = (width - 1280 * scale) / 2;
-        const double top = (height - 720 * scale) / 2 +
-                           (handles.size() == 1 ? 0 : 180 * scale);
+        const double scale = std::min(width / canvasWidth, height / canvasHeight);
+        const double left = (width - canvasWidth * scale) / 2;
+        const double top = (height - canvasHeight * scale) / 2 +
+                           (handles.size() == 1 ? 0 : canvasHeight * scale / 4);
         LayoutFrame frame;
         auto stableSince = std::chrono::steady_clock::time_point{};
         const bool correct = waitUntil([&]() {
@@ -1122,6 +1124,10 @@ void verifyAdaptiveRuntimeCanvasAspect()
     fullHd.outputMode = PresentationOutputMode::SyntheticTest;
     fullHd.enableAudio = false;
     require(runtime.Start(fullHd), "RX canvas must start with its default limits");
+    snapshot = runtime.Snapshot();
+    require(snapshot.presentationSurfaceWidth == 1920 && snapshot.presentationSurfaceHeight == 1080 &&
+            snapshot.canvasMaxWidth == 1920 && snapshot.canvasMaxHeight == 1080,
+            "RX compositor starts at Full HD before receiving any source");
     require(!runtime.SetCanvasDimension("maxWidth", 1921) && !runtime.SetCanvasDimension("maxHeight", 1081),
             "canvas setters reject sizes beyond the product ceiling");
     const auto largeSource = runtime.OpenReceiverSession({"webcast", "webcast", "canvas-4k", 1, "desktop"}, fence);
@@ -1132,7 +1138,7 @@ void verifyAdaptiveRuntimeCanvasAspect()
     require(runtime.OpenStream(*largeSource, fence, descriptor), "4K input must stay admissible");
     snapshot = runtime.Snapshot();
     require(snapshot.presentationSurfaceWidth == 1920 && snapshot.presentationSurfaceHeight == 1080,
-            "large inputs grow the output canvas exactly to the Full HD limit");
+            "large inputs keep the output canvas at the Full HD limit");
     runtime.Stop();
 #endif
 }

@@ -18,13 +18,13 @@ export function sourceSummary(source){
 const reasons={
   RECEIVER_INPUT_DISABLED:'接收端反控总开关已关闭。',
   DESKTOP_INPUT_ONLY:'反控仅支持 NearHub Cast Windows／macOS／Android 原生客户端分享整个屏幕，或 NA20＋NT10 的桌面采集。网页、窗口、标签页及未知来源仅支持投屏。',
-  INPUT_PERMISSION_PENDING:'等待发送端允许反控；8 秒无响应将自动拒绝。',
-  INPUT_PERMISSION_TIMEOUT:'发送端 8 秒未响应，反控请求已拒绝。',
-  INPUT_PERMISSION_DENIED:'发送端已拒绝反控请求。',
+  INPUT_PERMISSION_PENDING:'正在等待发送端授权反控。',
+  INPUT_PERMISSION_TIMEOUT:'反控授权超时，请重新发起请求。',
+  INPUT_PERMISSION_DENIED:'发送端已拒绝本次反控请求。',
   INPUT_PREVIOUS_CONTEXT_CLEANUP_PENDING:'上一次反控上下文尚未释放，已停止发送。请先停止投屏并重新连接 NA20/NT10。',
   INPUT_MODE_UNSUPPORTED:'Gesture Control needs left/right buttons and scrolling on the sender. Choose Native Input or update the sender.',
   RECEIVER_OPT_IN_REQUIRED:'Allow control on the receiver screen first.',
-  LOCAL_INPUT_DISABLED:'Allow control on the sender to continue.',
+  LOCAL_INPUT_DISABLED:'发送端已关闭反控权限。',
   NATIVE_INPUT_UNSUPPORTED:'The sender does not support a compatible input type.',
   NATIVE_TOUCH_UNSUPPORTED:'The sender does not support native Touch input.',
   NATIVE_GEOMETRY_UNAVAILABLE:'The sender capture geometry is not ready. Check the shared window and display settings.',
@@ -37,7 +37,7 @@ const reasons={
   CAPTURE_UNAVAILABLE:'Sharing has stopped. Share a screen on the sender; enabled control will resume automatically.',CAPTURE_MUTED:'The sender share is paused.',
   CAPTURE_CHANGED:'The sender share changed. Wait for its input settings to update.',
   SOURCE_PREPARING:'Waiting for the sender input to become ready.',APP_NOT_READY:'Connecting to the sender input.',
-  INPUT_CONNECTION_LOST:'The input connection was lost. Enable control again to reconnect.',
+  INPUT_CONNECTION_LOST:'反控连接已断开，请重新开启反控。',
   INPUT_OPEN_REJECTED:'The input request could not start. Check the sender and try again.',
   REMOTE_INPUT_REJECTED:'The sender rejected the input request. Check its permissions and display sharing settings.',
   INPUT_SAMPLE_REJECTED:'Input stopped after an invalid sample. Enable control again to reconnect.',
@@ -62,7 +62,8 @@ export function touchbackView(state,context={}){
   if(phase==='active'&&!validActive&&!paused)phase='faulted';
   const blocked=phase==='cleanup_blocked',wanted=requested||(local&&permission),canWrite=synced&&!busy&&exists&&context.canSetEnabled===true;
   let label=labels[phase]??'Waiting',tone=phase==='active'?'success':phase==='faulted'?'danger':blocked||phase==='opening'||phase==='closing'?'warning':'neutral';
-  let message=reasons[state?.diagnosticReason]??(phase==='active'?(types?.includes('mouse')?'Use the mouse'+(types.includes('touch')?' or touch':'')+' on the shared picture to control the sender.':'Touch the shared picture to control the sender.'):phase==='opening'?'Waiting for the sender to confirm input is ready.':phase==='closing'?'Input is stopped here. Waiting for the sender to release it.':phase==='faulted'?'Input is unavailable. Check the sender and try again.':'Enable control for this share when you are ready.');
+  const reasonNotice=local&&typeof state?.reasonNotice==='string'?state.reasonNotice:undefined;
+  let message=reasonNotice??reasons[state?.diagnosticReason]??(phase==='active'?(types?.includes('mouse')?'Use the mouse'+(types.includes('touch')?' or touch':'')+' on the shared picture to control the sender.':'Touch the shared picture to control the sender.'):phase==='opening'?'Waiting for the sender to confirm input is ready.':phase==='closing'?'Input is stopped here. Waiting for the sender to release it.':phase==='faulted'?'Input is unavailable. Check the sender and try again.':'Enable control for this share when you are ready.');
   const gestureSettings=parseGestureSettings(state?.gestureSettings)??{...defaultGestureSettings};
   const selectionHoldMs=Number.isSafeInteger(cap?.selectionHoldMs)&&cap.selectionHoldMs>0?cap.selectionHoldMs:0;
   if(selectionHoldMs){
@@ -81,7 +82,11 @@ export function touchbackView(state,context={}){
   if(state?.diagnosticReason==='INPUT_SOURCE_BINDING_UNAVAILABLE'&&!wanted)action.enabled=false;
   else if(!permission&&!local&&!wanted&&!blocked){message=reasons.RECEIVER_OPT_IN_REQUIRED;}
   if(!exists){label='Waiting';tone='neutral';message='Waiting for current input state.';action.enabled=false;}
-  if(state?.supported===false){message=reasons.DESKTOP_INPUT_ONLY;action={label:'反控不可用',enabled:false,enable:false};}
+  if(state?.supported===false&&(!local||action.enable)){
+    const explainUnavailable=local&&context.masterEnabled===true&&canWrite;
+    message=local&&typeof state.unavailableNotice==='string'?state.unavailableNotice:reasons.DESKTOP_INPUT_ONLY;
+    action={label:'反控不可用',enabled:explainUnavailable,enable:explainUnavailable,unavailable:explainUnavailable};
+  }
   if(context.inputModeKnown===false&&state?.supported!==false&&!wanted){
     message='输入策略尚未读到，暂不能启用反控。可点击“重新读取反控设置”。';
     action={label:'等待反控设置',enabled:false,enable:false};
@@ -163,6 +168,8 @@ export class TouchbackPanel{
       row.source.textContent=sourceSummary(entry.state?.source);row.source.hidden=!row.source.textContent;
       for(const name of ['permission','request','input'])row.values[name].textContent=view[name];
       row.button.textContent=settings.busy?'Applying...':view.action.label;row.button.disabled=!view.action.enabled;
+      if(view.action.unavailable)row.button.setAttribute('aria-disabled','true');
+      else row.button.removeAttribute('aria-disabled');
       row.button.dataset.target=entry.key;row.button.dataset.enabled=String(view.action.enable);row.button.setAttribute('aria-pressed',String(entry.state?.controllerRequested===true));
       row.modeField.hidden=!view.mode.visible;row.modeSelect.disabled=!view.mode.enabled;row.modeSelect.dataset.target=entry.key;if(row.modeSelect.value!==view.mode.value)row.modeSelect.value=view.mode.value;
       row.modeSelect.querySelector('option[value="touch-to-mouse"]').disabled=!view.mode.gestureSupported;
@@ -171,7 +178,7 @@ export class TouchbackPanel{
       row.gestures.hidden=!view.gestures.visible;
       row.rightClick.closest('label').hidden=row.rightHoldMs.closest('label').hidden=!!selectionHoldMs;
       const legend=selectionHoldMs
-        ? 'A dot flashes on tap. '+selectionHint(selectionHoldMs)+' The mouse icon shows a black left button while held. An arrow marks scrolling. A mouse icon marks a two-finger right click.'
+        ? 'A dot flashes on tap. '+selectionHint(selectionHoldMs)+' The mouse icon shows a black left button while held. An arrow marks one- or two-finger scrolling. A mouse icon marks a two-finger right click.'
         : 'Blue: holding · Green at 500 ms: ready to drag · Bright green: dragging · Amber: scrolling · Purple: two fingers · Pink: right click';
       if(row.legend.textContent!==legend)row.legend.textContent=legend;
       if(row.dirty&&JSON.stringify(row.readGestures())===JSON.stringify(view.gestures.value))row.dirty=false;

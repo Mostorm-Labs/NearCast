@@ -727,7 +727,10 @@ void Run() {
     rpc.Success("cast.setPresentationFocus",staleFocus);require(rpc.Done(staleFocus)["state"]=="rejected","old meeting revision rejected on actual owner");
     auto changed=host.Runtime()->Snapshot();
     require(changed.slots==mediaIdentity.slots&&changed.videoPipeline.pipelineEpoch==mediaIdentity.videoPipeline.pipelineEpoch&&changed.videoPipeline.baseTimeNs==mediaIdentity.videoPipeline.baseTimeNs,"focus preserves slots and real video graph identity");
-    require(std::any_of(changed.slotGeometry.begin(),changed.slotGeometry.end(),[&](const auto& g){return g.slotId==webTarget["slotId"].get<unsigned>()&&std::abs(g.width-1075.2)<.01;}),"actual video owner applies fixed 84 percent geometry");
+    const double expectedPrimaryWidth=changed.presentationSurfaceWidth*.84;
+    require(std::any_of(changed.slotGeometry.begin(),changed.slotGeometry.end(),[&](const auto& g){
+        return g.slotId==webTarget["slotId"].get<unsigned>()&&std::abs(g.width-expectedPrimaryWidth)<.01;
+    }),"actual video owner applies fixed 84 percent geometry");
     auto expand=rpc.Params();expand["target"]=webTarget;expand["display"]="focus";
     expand["expectedMeetingRevision"]=rpc.Snapshot()["presentation"]["meeting"]["revision"];
     const auto beforeExpand=host.Runtime()->Snapshot();rpc.Success("cast.setPresentationFocus",expand);

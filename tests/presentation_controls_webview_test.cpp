@@ -989,6 +989,11 @@ void captionDragHost(){
         wait([&]{return !host.WindowState().fullscreen&&!fullscreenButtonVisible();},
             "a non-drag restore respects the hidden fullscreen button setting");
     };
+    const auto maximize=[&]{
+        check(ShowWindowAsync(parent,SW_MAXIMIZE)!=FALSE,"queue native maximize on the presentation thread");
+        wait([&]{const auto state=host.WindowState();return state.maximized&&!state.fullscreen;},
+            "maximized drag starting state");
+    };
     drag("normal WebView immediate press-and-drag moves the actual native window");
     check(host.SetTopBarOptions({TopBarTrigger::CanvasClick,false})&&!fullscreenButtonVisible(),
         "ordinary window starts with the fullscreen button hidden");
@@ -996,7 +1001,7 @@ void captionDragHost(){
     check(!fullscreenButtonVisible(),"fullscreen respects the hidden button setting before dragging");
     drag("fullscreen immediate press-and-drag restores and moves the actual native window");
     returnToFullscreen();
-    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);check(host.WindowState().maximized,"maximized drag starting state");
+    maximize();
     drag("maximized immediate press-and-drag restores and moves the actual native window");
     check(!fullscreenButtonVisible(),"a drag from native maximized bounds respects the hidden fullscreen button setting");
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"isolated native touch injection available");
@@ -1040,12 +1045,12 @@ void captionDragHost(){
     SendMessageW(video,WM_KEYDOWN,VK_F11,0);
     touchDrag("fullscreen touch immediate press-and-drag restores and moves the actual native window");
     returnToFullscreen();
-    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+    maximize();
     touchDrag("maximized touch immediate press-and-drag restores and moves the actual native window");
     touchDrag("queued touch input is inspected only after native completion",false,true);
     drag("faded title first mouse press moves without a reveal tap",true);
     touchDrag("faded title first touch moves without a reveal tap",true);
-    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+    maximize();
     POINT tap{MulDiv(180,GetDpiForWindow(parent),96),MulDiv(24,GetDpiForWindow(parent),96)};ClientToScreen(parent,&tap);
     SetCursorPos(tap.x,tap.y);std::this_thread::sleep_for(std::chrono::milliseconds(50));
     INPUT click{};click.type=INPUT_MOUSE;click.mi.dwFlags=MOUSEEVENTF_LEFTDOWN;SendInput(1,&click,sizeof(click));
@@ -2357,7 +2362,11 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
     const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
     SetWindowPos(parent,HWND_TOPMOST,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);
-    ControlsFrame frame;frame.regions={{{{"source-material",1},0,1,1},{0,0,0,1280,720},false,false}};
+    ControlsFrame frame;
+    frame.regions={{{{"source-material",1},0,1,1},{0,0,0,frame.canvasWidth,frame.canvasHeight},false,false}};
+    // The matte faces below are sampled with all four buttons available.
+    frame.regions.front().protocol="hid";
+    frame.regions.front().touchbackSupported=true;
     host.Update(frame);check(host.RaiseWindow(),"native source-material fixture raised");
     SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     RECT client{};GetClientRect(video,&client);const auto dpi=GetDpiForWindow(parent);
@@ -2488,6 +2497,8 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         }
         VideoPipelineConfig config;
         config.windowHandle=host.VideoWindowHandle();config.syntheticHeight=36;
+        config.presentationWidth=static_cast<std::uint32_t>(frame.canvasWidth);
+        config.presentationHeight=static_cast<std::uint32_t>(frame.canvasHeight);
         check(pipeline.Start(clock,config),"source material uses the product D3D11 sink");
         nearcast::media::EncodedMediaDescriptor descriptor;descriptor.key={"source-material",1,1};descriptor.codec="h264";descriptor.transportFormat="byte-stream";descriptor.alignment="au";descriptor.width=640;descriptor.height=360;descriptor.frameRate=30;
         const auto prepared=encoded&&!softwareDecoded?pipeline.PrepareEncodedBranch(frame.regions[0].target.session,descriptor,1).get():pipeline.PrepareSyntheticBranch(frame.regions[0].target.session,1,1).get();
@@ -2496,7 +2507,7 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         check(pipeline.Prime(*branch).get(),"source material primes video ingress");
         wait([&]{paint(RGB(32,48,64));const auto state=pipeline.Branch(*branch);return state&&state->state==BranchLifecycleState::Ready;},"source material reaches its decoded frame boundary");
         check(pipeline.Activate(*branch).get(),"source material activates its video branch");
-        const auto layout=pipeline.ApplyLayout({{*branch,1,{0,0,0,1280,720}}}).get();check(layout.applied&&!layout.handles.empty(),"source material commits its full canvas");branch=layout.handles.front();
+        const auto layout=pipeline.ApplyLayout({{*branch,1,frame.regions.front().geometry}}).get();check(layout.applied&&!layout.handles.empty(),"source material commits its full canvas");branch=layout.handles.front();
         if(encoded){
             // Render probes can stall in the compositor. Keep the encoded
             // source cadence independent of UI messages and screen reads.

@@ -20,7 +20,7 @@ public:
     std::function<bool(const Json&,const std::string&)> setInputMode;
     std::function<bool(const Json&,const Json&)> setInputOptions;
     std::function<Json()> observeMaster;
-    std::function<bool(bool)> setMasterEnabled;
+    std::function<Result(bool)> setMasterEnabled;
     Result MasterCall(const std::string& method,const Json& params);
     Result ModeCall(const std::string& method,const Json& params);
     std::string runtimeInstanceId;

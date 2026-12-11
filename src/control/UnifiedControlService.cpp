@@ -671,6 +671,25 @@ Json ResolvePresentationSettings(const Json& defaults,const SettingsStoreObserva
             throw std::invalid_argument("invalid startup setting");
         values[field]=value;
     }
+    if (values.contains("baseWidth") && values.contains("baseHeight") &&
+        values.contains("maxWidth") && values.contains("maxHeight")) {
+        const bool inheritWidth = !stored.overrides.contains("baseWidth") && !startupOverrides.contains("baseWidth");
+        const bool inheritHeight = !stored.overrides.contains("baseHeight") && !startupOverrides.contains("baseHeight");
+        const auto width = values.at("baseWidth").get<std::uint32_t>();
+        const auto height = values.at("baseHeight").get<std::uint32_t>();
+        const auto boundedWidth = std::min(width, values.at("maxWidth").get<std::uint32_t>());
+        const auto boundedHeight = std::min(height, values.at("maxHeight").get<std::uint32_t>());
+        if (inheritWidth && inheritHeight && width && height) {
+            // Keep the inherited aspect ratio when a saved cap limits one axis.
+            values["baseWidth"] = std::min<std::uint64_t>(boundedWidth,
+                std::max<std::uint64_t>(1, std::uint64_t(width) * boundedHeight / height));
+            values["baseHeight"] = std::min<std::uint64_t>(boundedHeight,
+                std::max<std::uint64_t>(1, std::uint64_t(height) * boundedWidth / width));
+        } else {
+            if (inheritWidth) values["baseWidth"] = boundedWidth;
+            if (inheritHeight) values["baseHeight"] = boundedHeight;
+        }
+    }
     if(values.contains("enabledProtocols"))std::sort(values["enabledProtocols"].begin(),values["enabledProtocols"].end());
     return values;
 }

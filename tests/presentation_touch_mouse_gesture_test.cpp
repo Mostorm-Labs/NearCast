@@ -35,6 +35,15 @@ int main(){try{
     check(scrollFeedback&&scrollFeedback->stage==TouchMouseFeedbackStage::Scrolling&&scrollFeedback->scrollAngleDegrees==90,"a quick vertical swipe shows a vertical arrow while active");
     out=sample(470000,{{3,PresentationTouchPhase::Up,640,400}});check(out.empty(),"scroll release emits no click");
     check(!input.GestureFeedback(470000),"scroll feedback disappears as soon as the finger lifts");
+    check(sample(471000,{{40,PresentationTouchPhase::Down,600,360},{41,PresentationTouchPhase::Down,680,360}}).empty(),"two contacts wait for movement before scrolling");
+    check(sample(472000,{{40,PresentationTouchPhase::Move,602,400}}).empty(),"a staggered update waits for the second finger to move");
+    out=sample(473000,{{41,PresentationTouchPhase::Move,682,400}});
+    check(out.size()==1&&out[0].mouse.kind==MouseKind::Wheel&&out[0].mouse.buttons==0&&out[0].mouse.wheel_y==120&&out[0].mouse.wheel_x==0,"two-finger swipe emits the same wheel input as one finger");
+    const auto pairFeedback=input.GestureFeedback(473000);
+    check(pairFeedback&&pairFeedback->stage==TouchMouseFeedbackStage::Scrolling&&pairFeedback->x==642&&pairFeedback->y==400&&pairFeedback->scrollAngleDegrees==90,"two-finger scroll feedback follows the midpoint");
+    check(sample(474000,{{41,PresentationTouchPhase::Up,682,400}}).empty()&&!input.GestureFeedback(474000),"lifting either finger ends the two-finger scroll without a click");
+    check(sample(475000,{{40,PresentationTouchPhase::Move,602,460}}).empty(),"the remaining finger cannot continue a two-finger scroll");
+    check(sample(476000,{{40,PresentationTouchPhase::Up,602,460}}).empty(),"the remaining finger releases without a click");
     input.Mouse(480000,MouseKind::Wheel,640,360,0,0,120,-240);out=input.TakeSamples();
     check(out.size()==1&&out[0].mouse.wheel_x==120&&out[0].mouse.wheel_y==-240,"physical wheel keeps its direction in gesture mode");
     sample(500000,{{4,PresentationTouchPhase::Down,640,360}});
@@ -66,8 +75,9 @@ int main(){try{
     input.Mouse(3250000,MouseKind::Buttons,900,360,0);input.TakeSamples();
     check(sample(3260000,{{5,PresentationTouchPhase::Up,640,360}}).empty(),"blocked touch does not replay click after mouse release");
     sample(3300000,{{6,PresentationTouchPhase::Down,600,360},{7,PresentationTouchPhase::Down,680,360}});
-    sample(3350000,{{6,PresentationTouchPhase::Move,550,360},{7,PresentationTouchPhase::Move,730,360}});
-    check(sample(3400000,{{6,PresentationTouchPhase::Up,550,360},{7,PresentationTouchPhase::Up,730,360}}).empty(),"pinch emits neither click nor unsupported zoom");
+    check(sample(3330000,{{6,PresentationTouchPhase::Move,550,360}}).empty(),"a staggered pinch starts without scrolling");
+    check(sample(3350000,{{7,PresentationTouchPhase::Move,760,360}}).empty(),"opposing finger movement cannot scroll even when the midpoint moves");
+    check(sample(3400000,{{6,PresentationTouchPhase::Up,550,360},{7,PresentationTouchPhase::Up,760,360}}).empty(),"pinch emits neither click nor unsupported zoom");
     check(sample(3410000,{{20,PresentationTouchPhase::Down,600,360},{21,PresentationTouchPhase::Down,640,360},{22,PresentationTouchPhase::Down,680,360},{23,PresentationTouchPhase::Down,720,360}}).empty(),"four fingers reject whole gesture");
     check(sample(3450000,{{20,PresentationTouchPhase::Up,600,360},{21,PresentationTouchPhase::Up,640,360},{22,PresentationTouchPhase::Up,680,360},{23,PresentationTouchPhase::Up,720,360}}).empty(),"extra fingers cannot restart a tap in the same frame");
     sample(3500000,{{8,PresentationTouchPhase::Down,640,360}});out=sample(4550000,{{8,PresentationTouchPhase::Move,700,360}});
@@ -143,26 +153,31 @@ int main(){try{
 
     // The same swipe must retain its full distance across sparse callbacks,
     // high-frequency native history, receiver DPI and polling boundaries.
-    auto swipe=[&](double dpi,double speed,bool reverse,bool dense,bool drain){
+    auto swipe=[&](double dpi,double speed,bool reverse,bool dense,bool drain,bool twoFingers){
         PresentationTouchbackInput scroll;scroll.Update(frame,1280*dpi,720*dpi,0,dpi);
         TouchMouseSettings config;config.scrollSpeed=speed;config.reverseScroll=reverse;
         check(scroll.SetTargetEnabled(target,true,0,0,limits,TouchbackInputMode::TouchToMouse,config),"arm scroll regression");
         std::int64_t totalX=0,totalY=0;std::size_t wheels=0;std::uint64_t seq=0;
         auto collect=[&]{for(const auto& s:scroll.TakeSamples()){check(s.inputType==Type::Mouse&&s.mouse.kind==MouseKind::Wheel&&s.mouse.buttons==0&&s.mouse.wheel_unit==WheelUnit::Detent120,"swipe only emits negotiated wheels");totalX+=s.mouse.wheel_x;totalY+=s.mouse.wheel_y;++wheels;}};
-        scroll.Sample(++seq,1000,{{1,PresentationTouchPhase::Down,200*dpi,150*dpi}});
+        const auto send=[&](std::uint64_t time,PresentationTouchPhase phase,double x,double y){
+            std::vector<PresentationTouchPoint> points{{1,phase,(x-(twoFingers?30:0))*dpi,y*dpi}};
+            if(twoFingers)points.push_back({2,phase,(x+30)*dpi,y*dpi});
+            scroll.Sample(++seq,time,points);
+        };
+        send(1000,PresentationTouchPhase::Down,200,150);
         const unsigned count=dense?1600:1;
         for(unsigned i=1;i<=count;++i){
-            scroll.Sample(++seq,1000+i*100,{{1,PresentationTouchPhase::Move,(200+100.0*i/count)*dpi,(150+400.0*i/count)*dpi}});
+            send(1000+i*100,PresentationTouchPhase::Move,200+100.0*i/count,150+400.0*i/count);
             if(drain)collect();
         }
         // Include a fractional final movement on Up, beyond the last Move.
-        scroll.Sample(++seq,200000,{{1,PresentationTouchPhase::Up,300.5*dpi,550.5*dpi}});collect();
+        send(200000,PresentationTouchPhase::Up,300.5,550.5);collect();
         check(scroll.Armed()&&!scroll.GestureFeedback(200000),"dense history does not disable control or leave scroll feedback after release");
         const auto direction=reverse?1:-1;
         check(totalX==0&&totalY==direction*static_cast<std::int64_t>(std::trunc(400.5*3*speed)),"vertical lock filters cross-axis drift and conserves full main-axis distance, gain, direction and sub-unit remainder");
         if(!drain)check(wheels==1,"adjacent same-direction wheels form one bounded sample");
     };
-    for(double dpi:{1.0,1.5,2.0})for(double speed:{0.5,1.0,2.0,4.0})for(bool reverse:{false,true})for(bool dense:{false,true})for(bool drain:{false,true})swipe(dpi,speed,reverse,dense,drain);
+    for(double dpi:{1.0,1.5,2.0})for(double speed:{0.5,1.0,2.0,4.0})for(bool reverse:{false,true})for(bool dense:{false,true})for(bool drain:{false,true})for(bool twoFingers:{false,true})swipe(dpi,speed,reverse,dense,drain,twoFingers);
 
     // Once a clear direction is chosen, jitter, reversals and a curved tail
     // cannot start a second native wheel axis inside the same gesture.

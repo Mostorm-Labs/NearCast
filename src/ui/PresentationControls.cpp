@@ -19,6 +19,24 @@ std::uint64_t ElapsedUs(std::uint64_t time,std::uint64_t start){
 }
 }
 
+PresentationInputNotice TakeTouchbackCompatibilityNotice(const ControlsRegion& region, std::uint64_t& announcedActivation)
+{
+    const auto& platform = region.touchbackSourcePlatform;
+    if (!region.touchbackEffective || !region.touchbackActivation ||
+        region.touchbackActivation == announcedActivation) return {};
+    if (!region.touchbackFirmwareNotice.empty()) {
+        announcedActivation = region.touchbackActivation;
+        return {region.touchbackFirmwareNotice};
+    }
+    if (platform.empty() || platform == "windows" || (platform == "macos" && region.protocol != "hid")) return {};
+    announcedActivation = region.touchbackActivation;
+    if (platform == "macos") {
+        // Tail can report this value for Macs, iPhones, and iPads.
+        return {{}, "noticeAppleTailTouchback", true};
+    }
+    return {{}, "noticeTouchbackLimited"};
+}
+
 std::string TouchMouseSettingsJson(const TouchMouseSettings& settings){
     // The control contract requires a right-hold duration even for two-finger tap.
     return nlohmann::json{{"rightClick","two-finger-tap"},{"rightHoldMs",1500},
@@ -414,12 +432,18 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
                 return true;
             }
             found=g.fingers.emplace(point.pointerId,GestureFinger{point.x,point.y,point.x,point.y,true}).first;
-            if(g.fingers.size()==2)g.kind=GestureKind::TwoTap;
+            if (g.fingers.size() == 2) {
+                const auto& first = g.fingers.begin()->second;
+                const auto& second = g.fingers.rbegin()->second;
+                g.kind = GestureKind::TwoTap;
+                g.anchorX = g.lastX = (first.startX + second.startX) / 2;
+                g.anchorY = g.lastY = (first.startY + second.startY) / 2;
+            }
         }
         touched=true;auto& finger=found->second;
         finger.x=point.x;finger.y=point.y;
         if(std::hypot(point.x-finger.startX,point.y-finger.startY)>slop){
-            if(g.kind==GestureKind::TwoTap)g.kind=GestureKind::Rejected;
+            if(g.kind==GestureKind::TwoTap)g.kind=GestureKind::TwoFingerMotion;
             else if(g.kind==GestureKind::Candidate)g.kind=GestureKind::Scroll;
         }
         if(point.phase==PresentationTouchPhase::Cancel)canceled=true;
@@ -428,7 +452,22 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
     if(!gesture_||!touched)return true;
     if(canceled){CancelGesture();return true;}
     auto& g=*gesture_;const bool active=std::any_of(g.fingers.begin(),g.fingers.end(),[](const auto& e){return e.second.active;});
-    auto& finger=g.fingers.begin()->second;
+    const auto& finger = g.fingers.begin()->second;
+    double scrollX = finger.x, scrollY = finger.y;
+    bool scrollEnded = !active;
+    if (g.fingers.size() == 2) {
+        const auto& second = g.fingers.rbegin()->second;
+        scrollX = (finger.x + second.x) / 2;
+        scrollY = (finger.y + second.y) / 2;
+        scrollEnded = !finger.active || !second.active;
+        if (g.kind == GestureKind::TwoFingerMotion && !scrollEnded) {
+            const double sharedDirection = (finger.x - finger.startX) * (second.x - second.startX)
+                                         + (finger.y - finger.startY) * (second.y - second.startY);
+            // Pointer updates can arrive separately. Wait for the pair to translate together.
+            if (sharedDirection > 0 && std::hypot(scrollX - g.anchorX, scrollY - g.anchorY) > slop)
+                g.kind = GestureKind::Scroll;
+        }
+    }
     if(g.kind==GestureKind::Drag){
         if(finger.x!=g.lastX||finger.y!=g.lastY){
             g.lastX=finger.x;g.lastY=finger.y;
@@ -444,7 +483,7 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
             // Lock a clear 2:1 direction for this gesture, including reversals.
             // Deliberately diagonal gestures retain both axes; physical wheels
             // never pass through this product-owned gesture filter.
-            const auto motionX=finger.x-g.anchorX,motionY=finger.y-g.anchorY;
+            const auto motionX=scrollX-g.anchorX,motionY=scrollY-g.anchorY;
             const auto x=std::abs(motionX),y=std::abs(motionY);
             g.scrollAxis=y>=2*x?ScrollAxis::Vertical:x>=2*y?ScrollAxis::Horizontal:ScrollAxis::Free;
             if(g.scrollAxis==ScrollAxis::Vertical)g.scrollAngleDegrees=90;
@@ -457,16 +496,17 @@ bool PresentationTouchbackInput::ConvertSample(std::uint64_t time,const std::vec
         // physical wheel input and sender-side wheel units remain unchanged.
         const auto gain=3*g.settings.scrollSpeed/dpiScale_;
         ++scrollMotion_.samples;scrollLastSpeed_=g.settings.scrollSpeed;scrollLastDpi_=dpiScale_;
-        const auto motionX=(finger.x-g.lastX)/dpiScale_,motionY=(finger.y-g.lastY)/dpiScale_;
+        const double deltaX = scrollX - g.lastX, deltaY = scrollY - g.lastY;
+        const auto motionX=deltaX/dpiScale_,motionY=deltaY/dpiScale_;
         (motionX>=0?scrollMotion_.positiveX:scrollMotion_.negativeX)+=std::abs(motionX);
         (motionY>=0?scrollMotion_.positiveY:scrollMotion_.negativeY)+=std::abs(motionY);
-        if(g.scrollAxis!=ScrollAxis::Vertical)g.remainderX+=direction*(finger.x-g.lastX)*gain;
-        if(g.scrollAxis!=ScrollAxis::Horizontal)g.remainderY+=direction*(finger.y-g.lastY)*gain;
+        if(g.scrollAxis!=ScrollAxis::Vertical)g.remainderX+=direction*deltaX*gain;
+        if(g.scrollAxis!=ScrollAxis::Horizontal)g.remainderY+=direction*deltaY*gain;
         const auto dx=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderX),double(INT32_MIN),double(INT32_MAX)));
         const auto dy=static_cast<std::int32_t>(std::clamp(std::trunc(g.remainderY),double(INT32_MIN),double(INT32_MAX)));
-        g.remainderX-=dx;g.remainderY-=dy;g.lastX=finger.x;g.lastY=finger.y;
+        g.remainderX-=dx;g.remainderY-=dy;g.lastX=scrollX;g.lastY=scrollY;
         if(dx||dy)GestureMouse(time,MouseKind::Wheel,g.anchorX,g.anchorY,0,dx,dy);
-        if(!active)gesture_.reset();
+        if (scrollEnded) CancelGesture();
     }else if(!active){
         const auto kind=g.kind;const auto elapsed=time-g.started;
         if((kind==GestureKind::Candidate&&elapsed<=300'000)||(kind==GestureKind::TwoTap&&elapsed<=450'000)){
@@ -542,10 +582,20 @@ ControlRect WebCastWaitingRect(bool hasMedia,std::size_t,double width,double hei
     const double h=hasMedia?std::min(240*d,available):available;
     return {hasMedia?width-margin-w:margin,hasMedia?height-margin-h:top,w,h};
 }
-ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice){
+ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool hasMessage,bool helpAction){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
-    const double d=std::max(1U,dpi)/96.0,w=std::min((admissionNotice?520:320)*d,width),h=std::min(64*d,height);
+    const double d=std::max(1U,dpi)/96.0,w=std::min((hasMessage?520:320)*d,width);
+    const double messageHeight=hasMessage&&w<420*d?88:64;
+    const double h=std::min((messageHeight+(helpAction?TouchbackHelpActionHeightDip:0))*d,height);
     return {(width-w)/2,std::max(0.0,height-28*d-h),w,h};
+}
+ControlRect PresentationTouchbackHelpRect(double width,double height,unsigned dpi)
+{
+    const double d=std::max(1U,dpi)/96.0;
+    const double margin=12*d;
+    if(!std::isfinite(width)||!std::isfinite(height)||width<=2*margin||height<=2*margin)return {};
+    const double w=std::min(500*d,width-2*margin),h=std::min(440*d,height-2*margin);
+    return {(width-w)/2,(height-h)/2,w,h};
 }
 ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi,double requestedHeightDip){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
@@ -565,25 +615,39 @@ void FocusAdmissionNotice::Update(const ControlsFrame& frame,std::uint64_t now){
     const bool focus=frame.supportsMeeting&&frame.meeting.enabled&&frame.primary&&frame.meetingView==MeetingView::Focus;
     const auto lifecycle=frame.regions.empty()?lifecycle_:frame.regions.front().target.lifecycleGeneration;
     const bool baseline=!initialized_||lifecycle!=lifecycle_;
-    if(baseline){admissionFloor_=0;protocols_.clear();until_=0;}
-    if(!focus||!wasFocus_||now>=until_){protocols_.clear();until_=0;}
+    if(baseline){admissionFloor_=0;admissions_.clear();until_=0;}
+    if(!focus||!wasFocus_||now>=until_){admissions_.clear();until_=0;}
     auto floor=admissionFloor_;
     for(const auto& region:frame.regions)if(region.admissionSequence){
         floor=std::max(floor,*region.admissionSequence);
+        const auto existing=std::find_if(admissions_.begin(),admissions_.end(),[&](const auto& admission){
+            return admission.session==region.target.session;
+        });
+        // Some WebCast senders declare their app identity after their first frame.
+        if(existing!=admissions_.end()&&region.protocol=="webcast"&&region.nativeWebCastApp)
+            existing->name="NearHub Cast";
         if(!baseline&&wasFocus_&&focus&&*region.admissionSequence>admissionFloor_&&
            region.target.session!=*frame.primary&&!region.geometry.visible){
-            const std::string protocol=region.protocol=="hid"?"NearHub Cast":region.protocol=="airplay"?"AirPlay":region.protocol=="webcast"?"WebCast":"";
-            if(!protocol.empty()){
-                if(std::find(protocols_.begin(),protocols_.end(),protocol)==protocols_.end())protocols_.push_back(protocol);
-                until_=now+5000;
-            }
+            const char* name=region.protocol=="hid"?"NearHub Cast Device":region.protocol=="airplay"?"AirPlay":
+                region.protocol=="webcast"?(region.nativeWebCastApp?"NearHub Cast":"WebCast"):nullptr;
+            if(!name)continue;
+            if(existing==admissions_.end())admissions_.push_back({region.target.session,name});
+            else existing->name=name;
+            until_=now+5000;
         }
     }
     admissionFloor_=floor;lifecycle_=lifecycle;initialized_=true;wasFocus_=focus;
 }
 std::string FocusAdmissionNotice::Text(std::uint64_t now,UiLanguage language)const{
-    if(now>=until_||protocols_.empty())return {};
-    std::string text;for(const auto& protocol:protocols_){if(!text.empty())text+=" / ";text+=protocol;}
+    if(now>=until_||admissions_.empty())return {};
+    std::vector<std::string_view> names;
+    std::string text;
+    for(const auto& admission:admissions_){
+        if(std::find(names.begin(),names.end(),admission.name)!=names.end())continue;
+        names.push_back(admission.name);
+        if(!text.empty())text+=" / ";
+        text+=admission.name;
+    }
     return ReceiverText(language,"noticeNewSourceJoined",text);
 }
 std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& text){

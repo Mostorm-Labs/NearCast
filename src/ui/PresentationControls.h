@@ -17,7 +17,7 @@ namespace nearcast::ui {
 enum class TouchbackInputMode { Native, TouchToMouse };
 inline constexpr auto DefaultTouchbackInputMode=TouchbackInputMode::TouchToMouse;
 // Product preference only; source eligibility and input authorization remain
-// independent. NA20 reports hardware/unknown and retains the gesture default.
+// independent. NA20 retains the gesture default.
 inline TouchbackInputMode DefaultTouchbackInputModeForPlatform(const std::string& platform){return platform=="android"?TouchbackInputMode::Native:DefaultTouchbackInputMode;}
 inline const char* TouchbackInputModeName(TouchbackInputMode mode){return mode==TouchbackInputMode::TouchToMouse?"touch-to-mouse":"native";}
 inline std::optional<TouchbackInputMode> ParseTouchbackInputMode(const std::string& mode){if(mode=="native")return TouchbackInputMode::Native;if(mode=="touch-to-mouse")return TouchbackInputMode::TouchToMouse;return {};}
@@ -61,7 +61,20 @@ struct ControlsRegion {
     std::string sourceInfoJson;
     bool touchbackSourceSupported=false;
     bool gestureControlSupported=true;
+    std::string touchbackSourcePlatform;
+    std::uint64_t touchbackActivation=0;
+    std::string touchbackFirmwareNotice;
+    bool touchbackFirmwareUnknown=false;
+    bool nativeWebCastApp=false;
 };
+struct PresentationInputNotice {
+    std::string text;
+    const char* localizationKey=nullptr;
+    bool offerHelp=false;
+    bool Empty() const { return !localizationKey && text.empty(); }
+    std::string Text(UiLanguage language) const { return localizationKey ? ReceiverText(language, localizationKey) : text; }
+};
+PresentationInputNotice TakeTouchbackCompatibilityNotice(const ControlsRegion&, std::uint64_t& announcedActivation);
 inline bool SupportsTouchbackSource(const ControlsRegion& region){
     return (region.protocol=="webcast"&&region.desktopSource)||(region.protocol=="hid"&&(region.touchbackSourceSupported||region.touchbackSupported));
 }
@@ -183,7 +196,7 @@ private:
     std::optional<MouseOwner> mouse_;
     std::uint32_t ignoredMouseButtons_=0;
     struct GestureFinger {double startX,startY,x,y;bool active=true;};
-    enum class GestureKind { Candidate, Scroll, Drag, TwoTap, Rejected };
+    enum class GestureKind { Candidate, Scroll, Drag, TwoTap, TwoFingerMotion };
     enum class ScrollAxis { Pending, Horizontal, Vertical, Free };
     struct Gesture {
         nearcast::presentation::PresentationControlTarget target;ControlRect area;axent::input::Limits limits;
@@ -214,7 +227,9 @@ std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&,bool ai
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
 ControlRect AirPlayPasswordBannerRect(std::size_t count,double width,double height,unsigned dpi);
-ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice=false);
+inline constexpr double TouchbackHelpActionHeightDip=40;
+ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool hasMessage=false,bool helpAction=false);
+ControlRect PresentationTouchbackHelpRect(double width,double height,unsigned dpi);
 ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi,double requestedHeightDip=0);
 ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi);
 // Observes committed admissions, independent of resize/layout/lifecycle recovery.
@@ -223,9 +238,13 @@ public:
     void Update(const ControlsFrame&,std::uint64_t now);
     std::string Text(std::uint64_t now,UiLanguage language=UiLanguage::English) const;
 private:
+    struct Admission {
+        nearcast::presentation::SessionKey session;
+        std::string name;
+    };
     bool initialized_=false,wasFocus_=false;
     std::uint64_t lifecycle_=0,admissionFloor_=0,until_=0;
-    std::vector<std::string> protocols_;
+    std::vector<Admission> admissions_;
 };
 ControlRect WebCastWaitingRect(bool hasMedia,std::size_t pairingCount,double width,double height,unsigned dpi);
 struct SidebarShortcut {

@@ -65,6 +65,7 @@ bool ValidCanvasDimension(const Json& value, std::uint32_t limit) {
 }
 
 constexpr int kControlEndpointSettingsSchema = 4;
+constexpr int kTouchbackMasterSettingsSchema = 5;
 
 bool ValidSettings(const Json& settings, int schema, bool readLegacyCanvas=false) {
     if(!settings.is_object())return false;
@@ -75,12 +76,14 @@ bool ValidSettings(const Json& settings, int schema, bool readLegacyCanvas=false
         }
         if(!IsPresentationSettingValue(field,value) &&
            !(schema>=3 && IsAirPlayPreferenceValue(field,value)) &&
-           !(schema>=kControlEndpointSettingsSchema && IsReceiverControlPreferenceValue(field,value)))return false;
+           !(schema>=kControlEndpointSettingsSchema && IsReceiverControlPreferenceValue(field,value)) &&
+           !(schema>=kTouchbackMasterSettingsSchema && field==kTouchbackMasterPreference && value.is_boolean()))return false;
     }
     const auto maxWidth=readLegacyCanvas?kLegacyCanvasDimensionLimit:presentation::kCanvasMaxWidth;
     const auto maxHeight=readLegacyCanvas?kLegacyCanvasDimensionLimit:presentation::kCanvasMaxHeight;
-    return settings.value("baseWidth",presentation::kDefaultCanvasWidth)<=settings.value("maxWidth",maxWidth) &&
-        settings.value("baseHeight",presentation::kDefaultCanvasHeight)<=settings.value("maxHeight",maxHeight);
+    // The runtime fits inherited base dimensions within any saved limits.
+    return settings.value("baseWidth",1u)<=settings.value("maxWidth",maxWidth) &&
+        settings.value("baseHeight",1u)<=settings.value("maxHeight",maxHeight);
 }
 
 FileSnapshot ReadFileSnapshot(const std::filesystem::path& path) {
@@ -113,7 +116,7 @@ FileSnapshot ReadFileSnapshot(const std::filesystem::path& path) {
         if(!json.is_object() || !json.contains("settingsSchemaVersion") ||
             !json["settingsSchemaVersion"].is_number_integer())return snapshot;
         auto schema=json.at("settingsSchemaVersion");
-        if(schema>kControlEndpointSettingsSchema){snapshot.newerSchema=true;return snapshot;}
+        if(schema>kTouchbackMasterSettingsSchema){snapshot.newerSchema=true;return snapshot;}
         if(schema<1 || json.size()!=3 ||
            !json.contains("storeRevision") || !json["storeRevision"].is_string() ||
            !json.contains("overrides") || !ValidSettings(json["overrides"],schema.get<int>(),true))return snapshot;
@@ -221,10 +224,10 @@ private:
         if(restore==SettingsRestoreSource::Defaults)overrides=Json::object();
         else if(restore==SettingsRestoreSource::Backup)overrides=files.backup.observation.overrides;
         else overrides.update(patch);
-        // Continue writing v3 until the store has a control endpoint override.
-        // Older RX builds treat v4 as newer instead of replacing it as corrupt.
-        const auto schema=overrides.contains("controlPort") || overrides.contains("controlListenOnLan")
-            ? kControlEndpointSettingsSchema : 3;
+        // Write the oldest schema that supports every saved preference.
+        const bool hasControlEndpoint=overrides.contains("controlPort") || overrides.contains("controlListenOnLan");
+        const auto schema=overrides.contains(kTouchbackMasterPreference) ? kTouchbackMasterSettingsSchema :
+            hasControlEndpoint ? kControlEndpointSettingsSchema : 3;
         if(!ValidSettings(overrides,schema))return {SettingsSaveStatus::Failed,observed};
         if(overrides==observed.overrides && !observed.recoveredFromBackup && !files.primary.canvasNormalized &&
            (observed.state=="loaded" || observed.state=="absent"))

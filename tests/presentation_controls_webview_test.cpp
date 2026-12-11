@@ -200,7 +200,7 @@ void pageBehavior(){
         L"--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2")),
         "configure the DOM fixture for a fine, hover-capable pointer");
     bool initialized=false,ready=false;HRESULT status=E_FAIL;
-    std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds,touchbackCommands,modeCommands,gestureCommands,expandCommands;
+    std::vector<PresentationControlCommand> commands;std::vector<nlohmann::json> holds,touchbackCommands,modeCommands,gestureCommands,expandCommands,inputNotices,helpCommands;
     std::vector<PresentationWindowAction> windowCommands;
     check(SUCCEEDED(create(nullptr,profile.c_str(),mouseEnvironment.Get(),Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [&](HRESULT hr,ICoreWebView2Environment* e)->HRESULT{
@@ -225,6 +225,8 @@ void pageBehavior(){
                                 else if(j.is_object()&&j.value("type","")=="touchback-input-mode")modeCommands.push_back(j);
                                 else if(j.is_object()&&j.value("type","")=="touchback-gesture-settings")gestureCommands.push_back(j);
                                 else if(j.is_object()&&j.value("type","")=="touchback-opt-in")touchbackCommands.push_back(j);
+                                else if(j.is_object()&&j.value("type","")=="touchback-notice")inputNotices.push_back(j);
+                                else if(j.is_object()&&j.value("type","")=="touchback-help")helpCommands.push_back(j);
                                 return S_OK;
                             }).Get(),&token);
                         view->NavigateToString(PresentationControlsPage());
@@ -293,8 +295,8 @@ void pageBehavior(){
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"!document.querySelector('.touchback-gestures').hidden&&['rightClick','rightHoldMs'].every(key=>document.querySelector('[data-gesture-field='+key+']').closest('label').hidden)&&document.querySelector('[data-gesture-field=scrollDirection]').value==='reverse'")==true;},
         "receiver hides retired right-click settings and retains scroll preferences");
-    check(script(L"['Hold for 1 s to press and hold the left button','arrow','two-finger right click'].every(hint=>document.querySelector('.touchback-gesture-legend').textContent.includes(hint))")==true,
-        "gesture settings explain the stationary left press and the two-finger right click");
+    check(script(L"['Hold for 1 s to press and hold the left button','one- or two-finger scrolling','two-finger right click'].every(hint=>document.querySelector('.touchback-gesture-legend').textContent.includes(hint))")==true,
+        "gesture settings explain the stationary left press, scrolling, and the two-finger right click");
     script(L"document.querySelector('.touchback-gestures summary').click();var speed=document.querySelector('[data-gesture-field=scrollSpeed]');speed.value='2';speed.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-touchback-gestures]').click()");
     wait([&]{return gestureCommands.size()==1;},"gesture Apply reaches native bridge explicitly");
     check(gestureCommands[0]["target"]==target&&gestureCommands[0]["gestureSettings"]["rightClick"]=="two-finger-tap"&&gestureCommands[0]["gestureSettings"]["scrollSpeed"]==2,
@@ -340,6 +342,81 @@ void pageBehavior(){
     check(script(L"document.querySelector('[data-touchback-toggle]').disabled")==true,"late acknowledgement cannot release a newer pending request");
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",touchbackCommands[2]["requestId"]},{"accepted",false}}.dump()).c_str());
     wait([&]{return script(L"document.querySelector('[data-touchback-toggle]').disabled")==false;},"matching acknowledgement releases the new pending intent");
+    wait([&]{return inputNotices.size()==2;},"the timeout and the rejected retry each send one toast");
+    check(inputNotices.back().at("message")==ReceiverText(UiLanguage::English,"noticeControlNotStarted"),"a rejected start uses the start-specific notice");
+    auto outdatedFrame=frame;
+    const auto tailUpgrade=ReceiverText(UiLanguage::English,"noticeTouchbackFirmwareOutdated","Tail");
+    outdatedFrame["touchback"]["targets"][0]["firmwareNotice"]=tailUpgrade;
+    view->PostWebMessageAsJson(wide(outdatedFrame.dump()).c_str());
+    script(L"document.querySelector('.source-input-toggle').click()");
+    wait([&]{return touchbackCommands.size()==4;},"the old firmware fixture attempts to enable the current source");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",touchbackCommands.back()["requestId"]},{"accepted",false}}.dump()).c_str());
+    wait([&]{return inputNotices.size()==3;},"the failed start produces one notice for old firmware");
+    check(inputNotices.back().at("message")==tailUpgrade,"known firmware age identifies the device and takes precedence over the generic failure");
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    script(L"document.querySelector('.source-input-toggle').click()");
+    wait([&]{return touchbackCommands.size()==5;},"an unresolved sender can request touchback before its platform is known");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",touchbackCommands.back()["requestId"]},
+        {"accepted",false},{"noticeText",ReceiverText(UiLanguage::English,"noticeSourceUnsupported")}}.dump()).c_str());
+    wait([&]{return inputNotices.size()==4;},"a sender rejected by the platform check gets one notice");
+    check(inputNotices.back().at("message")==ReceiverText(UiLanguage::English,"noticeSourceUnsupported"),
+          "a platform rejection says the sender is unsupported");
+    const auto unknownFirmware=ReceiverText(UiLanguage::English,"noticeTouchbackFirmwareUnknown");
+    script(L"document.querySelector('.source-input-toggle').click()");
+    wait([&]{return touchbackCommands.size()==6;},"an unknown Tail sender requests a platform check");
+    view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",touchbackCommands.back()["requestId"]},
+        {"accepted",false},{"noticeText",unknownFirmware}}.dump()).c_str());
+    wait([&]{return inputNotices.size()==5;},"an unknown sender gets one notice");
+    check(inputNotices.back().at("message")==unknownFirmware,"unknown firmware receives conditional upgrade guidance");
+    check(script(L"document.querySelector('[data-touchback-phase]').textContent")=="Off",
+          "a rejected request leaves remote control off");
+    auto unavailableFrame=frame;
+    unavailableFrame["rows"][0]["inputControl"]["supported"]=false;
+    unavailableFrame["touchback"]["targets"][0]["supported"]=false;
+    unavailableFrame["touchback"]["targets"][0]["unavailableNotice"]=unknownFirmware;
+    view->PostWebMessageAsJson(wide(unavailableFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-input-toggle').getAttribute('aria-disabled')")=="true";},
+         "an unavailable sender is identified on the source toolbar");
+    check(script(L"(()=>{const b=document.querySelector('.source-input-toggle');return !b.hidden&&!b.disabled&&Number(getComputedStyle(b).opacity)<1})()")==true,
+          "the unavailable toolbar button is visibly muted and still clickable");
+    script(L"document.querySelector('.source-input-toggle').click()");
+    wait([&]{return inputNotices.size()==6;},"clicking the muted source control shows one notice");
+    check(inputNotices.back().at("message")==unknownFirmware&&
+          touchbackCommands.size()==6,"the source control explains the unknown sender without requesting input");
+    check(script(L"(()=>{const b=document.querySelector('[data-touchback-toggle]');return b.getAttribute('aria-disabled')==='true'&&!b.disabled&&Number(getComputedStyle(b).opacity)<1})()")==true,
+          "the unavailable settings button also keeps its notice action");
+    script(L"document.querySelector('[data-touchback-toggle]').click()");
+    wait([&]{return inputNotices.size()==7;},"clicking the muted settings control shows one notice");
+    check(inputNotices.back().at("message")==unknownFirmware&&
+          touchbackCommands.size()==6,"the settings control explains the unknown sender without requesting input");
+    const auto checkRejectedInput=[&](const nlohmann::json& command,const char* noticeKey){
+        const auto count=inputNotices.size();
+        view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",command.at("requestId")},{"accepted",false}}.dump()).c_str());
+        wait([&]{return inputNotices.size()==count+1;},"the rejected operation emits one toast");
+        check(inputNotices.back().at("message")==ReceiverText(UiLanguage::English,noticeKey),"toast identifies the rejected operation");
+    };
+    view->PostWebMessageAsJson(wide(activeFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('[data-touchback-toggle]').textContent")=="Stop control";},"active input can be stopped");
+    script(L"document.querySelector('[data-touchback-toggle]').click()");
+    wait([&]{return touchbackCommands.size()==7;},"stop reaches the native bridge");
+    check(touchbackCommands.back().at("enabled")==false,"stop sends a disable request");
+    checkRejectedInput(touchbackCommands.back(),"noticeControlStopIncomplete");
+    auto timeoutFrame=frame;
+    auto& timeout=timeoutFrame["touchback"]["targets"][0];
+    timeout["lifecycleState"]="faulted";
+    timeout["diagnosticReason"]="INPUT_PERMISSION_TIMEOUT";
+    const auto timeoutMessage=ReceiverText(UiLanguage::English,"noticePermissionTimeout");
+    timeout["reasonNotice"]=timeoutMessage;
+    view->PostWebMessageAsJson(wide(timeoutFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.touchback-guidance').textContent")==timeoutMessage;},"settings and toast use the same localized authorization timeout");
+    view->PostWebMessageAsJson(wide(frame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('[data-touchback-phase]').textContent")=="Off";},"settled receiver state is restored");
+    script(L"var failedMode=document.querySelector('[data-touchback-input-mode]');failedMode.value='native';failedMode.dispatchEvent(new Event('change',{bubbles:true}))");
+    wait([&]{return modeCommands.size()==2;},"changing mode reaches the native bridge");
+    checkRejectedInput(modeCommands.back(),"noticeInputModeChangeFailed");
+    script(L"var failedSpeed=document.querySelector('[data-gesture-field=scrollSpeed]');failedSpeed.value='3';failedSpeed.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-touchback-gestures]').click()");
+    wait([&]{return gestureCommands.size()==2;},"saving gestures reaches the native bridge");
+    checkRejectedInput(gestureCommands.back(),"noticeGestureSettingsSaveFailed");
     wait([&]{return script(L"document.querySelector('#window-toolbar').classList.contains('visible')")==true;},"real transparent title controls are revealed by host state");
     check(script(L"getComputedStyle(document.querySelector('#window-toolbar')).backgroundColor")=="rgba(28, 30, 34, 0.86)","title material shares the source-control slate matte");
     check(script(L"document.querySelector('#window-close')===null")==true,"window close is absent; route stop remains independent");
@@ -457,8 +534,41 @@ void pageBehavior(){
     wait([&]{return script(L"document.querySelector('#view-toast').hidden")==true;},"host expiry removes toast and canceled guide");
     auto noticeVisuals=frame;noticeVisuals["viewToast"]={{"visible",true},{"text","NearHub Cast joined. Double-click to show all."},{"bounds",{{"x",380},{"y",628},{"width",520},{"height",64}}}};
     view->PostWebMessageAsJson(wide(noticeVisuals.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('#view-toast').textContent")=="NearHub Cast joined. Double-click to show all.";},"approved arrival text appears in the actual production DOM");
+    wait([&]{return script(L"document.querySelector('#toast-layout').textContent")=="NearHub Cast joined. Double-click to show all.";},"approved arrival text appears in the actual production DOM");
     check(script(L"(()=>{const t=document.querySelector('#view-toast'),s=getComputedStyle(t);return !t.hidden&&s.width==='520px'&&s.height==='64px'&&s.borderRadius==='16px'&&s.pointerEvents==='none'})()")==true,"arrival and control notices share the rounded material without capturing input");
+    check(script(L"document.querySelector('#toast-touchback-help').hidden")==true,"ordinary notices have no help action");
+    auto macHelpFrame=frame;
+    macHelpFrame["viewToast"]={{"visible",true},{"text",ReceiverText(UiLanguage::English,"noticeAppleTailTouchback")},
+        {"helpAction",true},{"helpActionHeight",40},{"bounds",{{"x",380},{"y",588},{"width",520},{"height",104}}}};
+    view->PostWebMessageAsJson(wide(macHelpFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#toast-touchback-help').hidden")==false;},"Apple Tail toast reveals the help action");
+    check(script(L"getComputedStyle(document.querySelector('#toast-touchback-help')).pointerEvents")=="auto","the help action receives clicks inside a passive toast");
+    script(L"document.querySelector('#toast-touchback-help').click()");
+    wait([&]{return helpCommands.size()==1;},"toast action asks the host to open help");
+    check(helpCommands.back().at("open")==true,"toast opens the help page");
+    macHelpFrame["touchbackHelp"]={{"visible",true},{"bounds",{{"x",390},{"y",140},{"width",500},{"height",440}}}};
+    view->PostWebMessageAsJson(wide(macHelpFrame.dump()).c_str());
+    wait([&]{return script(L"document.activeElement.id")=="touchback-help-close";},"help opens and receives keyboard focus");
+    check(script(L"document.querySelector('#touchback-help-ios-unavailable').textContent")==ReceiverText(UiLanguage::English,"touchbackHelpIosUnavailable"),"help displays the iOS and iPadOS support limitation");
+    check(script(L"[...document.querySelectorAll('#touchback-help li')].map(item=>[...item.querySelectorAll('strong')].map(term=>term.textContent))")==
+        nlohmann::json::array({nlohmann::json::array({"System Settings","Displays","built-in display"}),
+            nlohmann::json::array({"Use as","Mirror for Tail"}),nlohmann::json::array({"built-in display","Tail","Optimize for"})}),
+        "Mac help emphasizes the system controls in display setup order");
+    check(script(L"document.querySelector('#touchback-help-app-steps').textContent.includes('NearHub Cast App')")==true,
+        "help includes the App alternative");
+    check(script(L"document.querySelector('#touchback-help a')===null")==true &&
+        script(L"document.querySelector('#touchback-help-download-url').textContent")==utf8(TouchbackHelpDownloadUrl),
+        "receiver help shows the download address as plain text");
+    check(script(L"document.querySelector('#touchback-help-download').textContent")==
+        ReceiverText(UiLanguage::English,"touchbackHelpDownload"),"help tells the sender to open the address on their Mac");
+    script(L"document.querySelector('#touchback-help-close').click()");
+    wait([&]{return helpCommands.size()==2;},"close reaches the native bridge");
+    check(helpCommands.back().at("open")==false,"help can be closed without acting on the share");
+    macHelpFrame.erase("touchbackHelp");view->PostWebMessageAsJson(wide(macHelpFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('#touchback-help').hidden&&document.activeElement.id==='toast-touchback-help'")==true;},"closing help restores the visible opener's focus");
+    script(L"document.querySelector('#input-help').click()");
+    wait([&]{return helpCommands.size()==3;},"the remote control settings also open help");
+    check(helpCommands.back().at("open")==true,"settings opens the same help page");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('#view-toast').hidden")==true;},"expired arrival notice is removed");
     check(script(L"getComputedStyle(document.querySelector('#pairing .code-value')).color")=="rgb(255, 255, 255)","requested white code rather than brand-blue text");
@@ -879,6 +989,11 @@ void captionDragHost(){
         wait([&]{return !host.WindowState().fullscreen&&!fullscreenButtonVisible();},
             "a non-drag restore respects the hidden fullscreen button setting");
     };
+    const auto maximize=[&]{
+        check(ShowWindowAsync(parent,SW_MAXIMIZE)!=FALSE,"queue native maximize on the presentation thread");
+        wait([&]{const auto state=host.WindowState();return state.maximized&&!state.fullscreen;},
+            "maximized drag starting state");
+    };
     drag("normal WebView immediate press-and-drag moves the actual native window");
     check(host.SetTopBarOptions({TopBarTrigger::CanvasClick,false})&&!fullscreenButtonVisible(),
         "ordinary window starts with the fullscreen button hidden");
@@ -886,7 +1001,7 @@ void captionDragHost(){
     check(!fullscreenButtonVisible(),"fullscreen respects the hidden button setting before dragging");
     drag("fullscreen immediate press-and-drag restores and moves the actual native window");
     returnToFullscreen();
-    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);check(host.WindowState().maximized,"maximized drag starting state");
+    maximize();
     drag("maximized immediate press-and-drag restores and moves the actual native window");
     check(!fullscreenButtonVisible(),"a drag from native maximized bounds respects the hidden fullscreen button setting");
     check(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"isolated native touch injection available");
@@ -930,12 +1045,12 @@ void captionDragHost(){
     SendMessageW(video,WM_KEYDOWN,VK_F11,0);
     touchDrag("fullscreen touch immediate press-and-drag restores and moves the actual native window");
     returnToFullscreen();
-    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+    maximize();
     touchDrag("maximized touch immediate press-and-drag restores and moves the actual native window");
     touchDrag("queued touch input is inspected only after native completion",false,true);
     drag("faded title first mouse press moves without a reveal tap",true);
     touchDrag("faded title first touch moves without a reveal tap",true);
-    SendMessageW(parent,WM_SYSCOMMAND,SC_MAXIMIZE,0);
+    maximize();
     POINT tap{MulDiv(180,GetDpiForWindow(parent),96),MulDiv(24,GetDpiForWindow(parent),96)};ClientToScreen(parent,&tap);
     SetCursorPos(tap.x,tap.y);std::this_thread::sleep_for(std::chrono::milliseconds(50));
     INPUT click{};click.type=INPUT_MOUSE;click.mi.dwFlags=MOUSEEVENTF_LEFTDOWN;SendInput(1,&click,sizeof(click));
@@ -1748,6 +1863,38 @@ void touchbackWindowOrderHost(){
     ClientToScreen(parent, &body);
     check(WindowFromPoint(body) == source, "after a video reorder the gesture window still receives picture input");
     verifySteadyOrder();
+
+    row.protocol = "hid";
+    row.touchbackSourcePlatform = "macos";
+    row.touchbackActivation = 1;
+    host.Update(frame);
+    SendMessageW(parent, WM_TIMER, 1, 0);
+    const auto dpi = GetDpiForWindow(parent);
+    const auto toast = PresentationViewToastRect(client.right, client.bottom, dpi, true, true);
+    const auto overlay = controlsWindow(parent);
+    const auto toastInput = FindWindowExW(overlay, nullptr, L"NearCastPresentationToastInput", nullptr);
+    POINT toastBody{client.right / 2, static_cast<LONG>(toast.y + MulDiv(20, dpi, 96))};
+    POINT helpAction{client.right / 2, static_cast<LONG>(toast.y + toast.height - MulDiv(20, dpi, 96))};
+    ClientToScreen(parent, &toastBody);
+    ClientToScreen(parent, &helpAction);
+    wait([&] { return WindowFromPoint(toastBody) == toastInput; }, "Mac advice body keeps existing pass-through input");
+    const auto hit = WindowFromPoint(helpAction);
+    check(hit != toastInput && (hit == overlay || IsChild(overlay, hit)), "the Help action reaches the WebView above active input");
+    struct RestoreCursor {
+        POINT point{};
+        RestoreCursor() { GetCursorPos(&point); }
+        ~RestoreCursor() { SetCursorPos(point.x, point.y); }
+    } restore;
+    check(SetCursorPos(helpAction.x, helpAction.y), "place the cursor over the owned Help button");
+    INPUT click[2]{};
+    click[0].type = click[1].type = INPUT_MOUSE;
+    click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    check(SendInput(2, click, sizeof(INPUT)) == 2, "click the actual Help button");
+    wait([&] { const auto window = WindowFromPoint(body); return window == overlay || IsChild(overlay, window); },
+        "the help page receives input in its area");
+    SendMessageW(parent, WM_KEYDOWN, VK_ESCAPE, 0);
+    check(WindowFromPoint(body) == source && host.TouchbackEnabled(target), "Escape closes help and returns picture input to the still-active session");
 }
 
 void touchbackModeHost(){
@@ -2215,7 +2362,11 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
     const auto video=reinterpret_cast<HWND>(host.VideoWindowHandle()),parent=GetParent(video);
     const auto bounds=nearcast::test::PresentationFixtureBounds(parent,1000,700);
     SetWindowPos(parent,HWND_TOPMOST,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOACTIVATE);
-    ControlsFrame frame;frame.regions={{{{"source-material",1},0,1,1},{0,0,0,1280,720},false,false}};
+    ControlsFrame frame;
+    frame.regions={{{{"source-material",1},0,1,1},{0,0,0,frame.canvasWidth,frame.canvasHeight},false,false}};
+    // The matte faces below are sampled with all four buttons available.
+    frame.regions.front().protocol="hid";
+    frame.regions.front().touchbackSupported=true;
     host.Update(frame);check(host.RaiseWindow(),"native source-material fixture raised");
     SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     RECT client{};GetClientRect(video,&client);const auto dpi=GetDpiForWindow(parent);
@@ -2346,6 +2497,8 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         }
         VideoPipelineConfig config;
         config.windowHandle=host.VideoWindowHandle();config.syntheticHeight=36;
+        config.presentationWidth=static_cast<std::uint32_t>(frame.canvasWidth);
+        config.presentationHeight=static_cast<std::uint32_t>(frame.canvasHeight);
         check(pipeline.Start(clock,config),"source material uses the product D3D11 sink");
         nearcast::media::EncodedMediaDescriptor descriptor;descriptor.key={"source-material",1,1};descriptor.codec="h264";descriptor.transportFormat="byte-stream";descriptor.alignment="au";descriptor.width=640;descriptor.height=360;descriptor.frameRate=30;
         const auto prepared=encoded&&!softwareDecoded?pipeline.PrepareEncodedBranch(frame.regions[0].target.session,descriptor,1).get():pipeline.PrepareSyntheticBranch(frame.regions[0].target.session,1,1).get();
@@ -2354,7 +2507,7 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
         check(pipeline.Prime(*branch).get(),"source material primes video ingress");
         wait([&]{paint(RGB(32,48,64));const auto state=pipeline.Branch(*branch);return state&&state->state==BranchLifecycleState::Ready;},"source material reaches its decoded frame boundary");
         check(pipeline.Activate(*branch).get(),"source material activates its video branch");
-        const auto layout=pipeline.ApplyLayout({{*branch,1,{0,0,0,1280,720}}}).get();check(layout.applied&&!layout.handles.empty(),"source material commits its full canvas");branch=layout.handles.front();
+        const auto layout=pipeline.ApplyLayout({{*branch,1,frame.regions.front().geometry}}).get();check(layout.applied&&!layout.handles.empty(),"source material commits its full canvas");branch=layout.handles.front();
         if(encoded){
             // Render probes can stall in the compositor. Keep the encoded
             // source cadence independent of UI messages and screen reads.

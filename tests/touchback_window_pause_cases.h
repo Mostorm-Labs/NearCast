@@ -63,38 +63,53 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     auto activate=[&]{require(host.Controls()->RaiseWindow(),"raise owned input window");if(GetAncestor(GetForegroundWindow(),GA_ROOT)!=parent){const auto d=GetDpiForWindow(parent)/96.0;POINT p{LONG(400*d),LONG(28*d)};ClientToScreen(parent,&p);click(p);}wait([&]{return GetAncestor(GetForegroundWindow(),GA_ROOT)==parent;},"owned window is actually foreground");SendMessageW(parent,WM_TIMER,1,0);Sleep(100);SendMessageW(parent,WM_TIMER,1,0);};
     activate();
     Microsoft::WRL::ComPtr<IUIAutomation> automation;require(SUCCEEDED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&automation))),"real UI Automation client");
-    auto clickNamed=[&](const wchar_t* name){
-        Microsoft::WRL::ComPtr<IUIAutomationElement> root;automation->ElementFromHandle(nearcast::test::PresentationControlsWindow(parent),&root);if(!root)return false;
-        VARIANT value{};value.vt=VT_BSTR;value.bstrVal=SysAllocString(name);Microsoft::WRL::ComPtr<IUIAutomationCondition> condition;
-        const auto hr=automation->CreatePropertyCondition(UIA_NamePropertyId,value,&condition);VariantClear(&value);if(FAILED(hr))return false;
+    RECT inputBounds{};
+    require(GetClientRect(parent,&inputBounds)!=FALSE,"read the owned client area for input");
+    const auto controlLabel=ui::ReceiverText(host.Controls()->Language(),"controlToggle");
+    const auto labelLength=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,controlLabel.c_str(),-1,nullptr,0);
+    require(labelLength>0,"measure the localized control button name");
+    std::wstring controlName(labelLength,L'\0');
+    require(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,controlLabel.c_str(),-1,controlName.data(),labelLength)==labelLength,
+        "convert the localized control button name");
+    const auto clickSourceControl=[&]{
+        Microsoft::WRL::ComPtr<IUIAutomationElement> root;
+        automation->ElementFromHandle(nearcast::test::PresentationControlsWindow(parent),&root);if(!root)return false;
+        VARIANT match{};match.vt=VT_BSTR;match.bstrVal=SysAllocString(controlName.c_str());
+        Microsoft::WRL::ComPtr<IUIAutomationCondition> condition;
+        const auto hr=automation->CreatePropertyCondition(UIA_NamePropertyId,match,&condition);VariantClear(&match);if(FAILED(hr))return false;
         Microsoft::WRL::ComPtr<IUIAutomationElementArray> elements;if(FAILED(root->FindAll(TreeScope_Descendants,condition.Get(),&elements)))return false;
         int count=0;elements->get_Length(&count);
-        for(int i=0;i<count;++i){Microsoft::WRL::ComPtr<IUIAutomationElement> element;elements->GetElement(i,&element);CONTROLTYPEID type=0;element->get_CurrentControlType(&type);if(type!=UIA_ButtonControlTypeId&&type!=UIA_TabItemControlTypeId)continue;
-            BOOL available=FALSE;element->get_CurrentIsEnabled(&available);POINT point{};BOOL clickable=FALSE;if(available&&SUCCEEDED(element->GetClickablePoint(&point,&clickable))&&clickable){
-                require(GetAncestor(WindowFromPoint(point),GA_ROOTOWNER)==parent,"accessible action belongs only to the fixture");
-                Microsoft::WRL::ComPtr<IUIAutomationInvokePattern> invoke;
-                if(SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(&invoke)))&&invoke)return SUCCEEDED(invoke->Invoke());
-                click(point);return true;}}
+        for(int i=0;i<count;++i){
+            Microsoft::WRL::ComPtr<IUIAutomationElement> element;
+            if(FAILED(elements->GetElement(i,&element))||!element)continue;
+            CONTROLTYPEID type=0;element->get_CurrentControlType(&type);if(type!=UIA_ButtonControlTypeId)continue;
+            BOOL available=FALSE;element->get_CurrentIsEnabled(&available);if(!available)continue;
+            POINT point{};BOOL clickable=FALSE;
+            if(FAILED(element->GetClickablePoint(&point,&clickable))||!clickable)continue;
+            require(GetAncestor(WindowFromPoint(point),GA_ROOTOWNER)==parent,"accessible action belongs only to the fixture");
+            Microsoft::WRL::ComPtr<IUIAutomationInvokePattern> invoke;
+            if(SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(&invoke)))&&invoke)return SUCCEEDED(invoke->Invoke());
+            click(point);return true;
+        }
         return false;
     };
-    wait([&]{return clickNamed(L"Receiver settings");},"open real receiver settings");
-    wait([&]{return clickNamed(L"Remote control");},"select real Remote control tab");
-    // UI Automation can accept an Invoke before the WebView handles that click.
+    // Reveal the bound source's toolbar. These cases test the input session
+    // after local consent, independent of the debug panel's scroll position.
     ULONGLONG nextConsentClick=0;
+    unsigned revealPulse=0;
     wait([&]{
         if(state().at("controllerRequested").get<bool>())return true;
         const auto now=GetTickCount64();
-        if(now>=nextConsentClick&&clickNamed(L"Enable control"))nextConsentClick=now+500;
+        if(now>=nextConsentClick){
+            SendMessageW(parent,WM_MOUSEMOVE,0,MAKELPARAM(inputBounds.right/2+(++revealPulse%7),inputBounds.bottom/2));
+            if(clickSourceControl())nextConsentClick=now+500;
+        }
         return false;
     },"local user consent reaches the product owner");
     try{wait([&]{const auto s=state();return s.at("controllerRequested").get<bool>()&&s.at("lifecycleState")=="active";},"actual R2 input context opens after local consent");}
     catch(...){std::cerr<<"consent state="<<state().dump()<<'\n';throw;}
     activate();
     wait([&]{return state().at("effectiveEnabled").get<bool>();},"foreground R2 input context becomes effective");
-    // The product hides settings when control becomes active. If they remain
-    // visible, close them through the real toggle before picture input.
-    wait([&]{return !host.Controls()->ControlsVisible()||clickNamed(L"Receiver settings");},"receiver settings leave the picture before physical input");
-    activate();
     Sleep(30);pump();
     const auto stream=endpoint.activeStream,opened=endpoint.nextStream;
     require(stream!=0,"nonzero real stream");
@@ -109,7 +124,8 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
         host.Stop();return;
     }
     require(InitializeTouchInjection(10,TOUCH_FEEDBACK_NONE)!=FALSE,"owned native Touch injection fixture");
-    const auto d=GetDpiForWindow(parent)/96.0;POINT touch{LONG(480*d),LONG(220*d)};ClientToScreen(parent,&touch);
+    POINT touch{inputBounds.right/2,inputBounds.bottom/2};
+    require(ClientToScreen(parent,&touch)!=FALSE,"map the owned Touch point to the desktop");
     NativeTouchInjector touchDevice;
     auto inject=[&](UINT32 id,DWORD flags){require(GetAncestor(WindowFromPoint(touch),GA_ROOT)==parent,"Touch point remains inside owned window");POINTER_TOUCH_INFO info{};info.pointerInfo.pointerType=PT_TOUCH;info.pointerInfo.pointerId=id;info.pointerInfo.ptPixelLocation=touch;info.pointerInfo.pointerFlags=flags;LARGE_INTEGER now{};require(QueryPerformanceCounter(&now)!=FALSE,"fixture current Touch timestamp");info.pointerInfo.PerformanceCount=now.QuadPart;touchDevice.Send({info});};
     if(inputModeOnly){

@@ -6,6 +6,8 @@
 #include "ui/ReceiverLocalization.h"
 #include <string>
 namespace nearcast::ui {
+inline constexpr wchar_t TouchbackHelpDownloadUrl[]=L"https://nearhub.us/castapp";
+
 // Keep each wide literal below the VS 2022 limit; runtime concatenation
 // preserves the page bytes without a single oversized compiler literal.
 inline const wchar_t* PresentationControlsPage() { static const auto page=std::wstring(LR"html(<!doctype html>
@@ -24,6 +26,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 .toolbar .source-button{position:relative;isolation:isolate;width:40px;height:40px;flex:0 0 40px;padding:4px calc(32px / 3);gap:calc(16px / 3);border:1px solid var(--rx-matte-stroke);border-radius:12px;background:var(--rx-matte-fill);color:#fff;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2);outline:none;transition:background-color .12s,border-color .12s,box-shadow .12s;cursor:pointer}
 .toolbar .source-button:after{content:"";position:absolute;inset:0;border-radius:inherit;background:#fff;opacity:0;pointer-events:none;z-index:0;transition:opacity .12s}
 .toolbar .source-button:disabled{cursor:wait;opacity:.45}.toolbar .source-action[hidden],.toolbar .source-expand[hidden]{display:grid;visibility:hidden;pointer-events:none}
+.toolbar .source-input-toggle[aria-disabled="true"],#meeting-menu .touchback-toggle[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
 .toolbar .source-button:focus-visible{outline:2px solid var(--ds-primary);outline-offset:-2px;border-color:rgba(255,255,255,.65)}
 .toolbar .source-input-toggle[data-tone="success"]{background-image:radial-gradient(circle closest-side,rgba(67,155,252,.5),rgba(67,155,252,.2));border-color:#439bfc}
 .toolbar .source-input-toggle[data-tone="warning"]{background-image:linear-gradient(rgba(255,200,87,.2),rgba(255,200,87,.2));border-color:#ffc857}
@@ -31,8 +34,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 .toolbar .source-button.waiting{border-style:dashed}.toolbar .source-stop{border-radius:calc(40px / 3);padding:calc(20px / 3);gap:calc(8px / 3)}
 .source-icon{display:block;position:relative;z-index:1;pointer-events:none;width:16px;height:16px}.source-icon-art{display:block;width:48px;height:48px;transform:scale(calc(1 / 3));transform-origin:0 0}.source-icon-art img{display:block}
 .source-close{position:relative}.source-close:before,.source-close:after{content:"";position:absolute;left:6px;top:22px;width:36px;height:4px;border-radius:4px;background:#fff;transform:rotate(45deg)}.source-close:after{transform:rotate(-45deg)}
-@media(hover:hover) and (pointer:fine){.toolbar .source-button:hover:not(:disabled){border-color:rgba(255,255,255,.4)}.toolbar .source-button:hover:not(:disabled):after{opacity:.1}.toolbar .source-input-toggle[data-tone="success"]:hover:not(:disabled){border-color:#8cc5ff}.toolbar .source-stop:hover:not(:disabled){border-color:rgba(255,130,130,.75)}.toolbar .source-stop:hover:not(:disabled):after{background:#f44336;opacity:.22}}
-.toolbar .source-button:active:not(:disabled):after{opacity:.18}
+@media(hover:hover) and (pointer:fine){.toolbar .source-button:hover:not(:disabled):not([aria-disabled="true"]){border-color:rgba(255,255,255,.4)}.toolbar .source-button:hover:not(:disabled):not([aria-disabled="true"]):after{opacity:.1}.toolbar .source-input-toggle[data-tone="success"]:hover:not(:disabled){border-color:#8cc5ff}.toolbar .source-stop:hover:not(:disabled){border-color:rgba(255,130,130,.75)}.toolbar .source-stop:hover:not(:disabled):after{background:#f44336;opacity:.22}}
+.toolbar .source-button:active:not(:disabled):not([aria-disabled="true"]):after{opacity:.18}
 @media(prefers-reduced-motion:reduce){.toolbar .source-button,.toolbar .source-button:after{transition:none}}
 #pairing{position:absolute;display:flex;align-items:center;gap:12px;padding:0 8px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;background:transparent;color:#fff;cursor:default;touch-action:none}
 #pairing[hidden]{display:none}
@@ -94,7 +97,11 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #view-toast{position:absolute;left:50%;transform:translateX(-50%);height:64px;max-width:100%;display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;color:#fff;font-size:18px;font-weight:600;letter-spacing:.2px;text-align:center;padding:0 20px;line-height:24px;border:1px solid var(--rx-matte-stroke);border-radius:var(--rx-chrome-radius);background:var(--rx-matte-fill);backdrop-filter:none;-webkit-backdrop-filter:none;pointer-events:none;user-select:none;z-index:8;bottom:28px;width:320px}
 #toast-layout{display:block;font-size:18px;line-height:23px;font-weight:650}#toast-view{display:block;font-size:13px;line-height:18px;font-weight:400;color:#ffffffb8}#toast-view[hidden]{display:none}
 #view-toast[data-notice="true"] #toast-layout{font-size:15px;line-height:19px;font-weight:600;max-width:100%;overflow-wrap:anywhere}
-#view-toast[hidden]{display:none}
+#toast-message{display:flex;flex-direction:column;gap:3px;max-width:100%}
+#view-toast[data-help-action="true"]{padding-bottom:var(--touchback-help-action-height,40px)}
+#toast-touchback-help{position:absolute;bottom:0;left:0;width:100%;height:var(--touchback-help-action-height,40px);border:0;border-top:1px solid var(--rx-matte-stroke);border-radius:0 0 var(--rx-chrome-radius) var(--rx-chrome-radius);background:transparent;color:#d4eaff;font:inherit;font-size:14px;pointer-events:auto;backdrop-filter:none}
+#toast-touchback-help:hover,#toast-touchback-help:focus-visible{background:#ffffff18}
+#view-toast[hidden],#toast-touchback-help[hidden]{display:none}
 /* Only the settings menu retains a native backdrop. Title, toast and source
    actions use one matte surface without a second native blur pass. */
 .native-material #window-toolbar,.native-material #meeting-menu,.native-material #view-toast,.native-material #meeting-menu button{backdrop-filter:none;-webkit-backdrop-filter:none}
@@ -118,8 +125,23 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 )html"+TouchbackUiStyle()+LR"html(
 #meeting-menu{color-scheme:dark;scrollbar-width:thin;--touchback-border:#ffffff20;--touchback-surface:#ffffff09;--touchback-foreground:#f1f5fa;--touchback-muted:#bac5d4;--touchback-neutral:#ffffff12;--touchback-button:#429bfc30;--touchback-success-bg:#1e704144;--touchback-success:#97e1b6;--touchback-warning-bg:#8a580d44;--touchback-warning:#ffd28c;--touchback-danger-bg:#a72b3644;--touchback-danger:#ffafb7}
 #meeting-menu [hidden]{display:none}#settings-tabs{display:flex;gap:6px;margin-bottom:12px;border-bottom:1px solid var(--ds-glass);padding-bottom:8px}#meeting-menu [role=tab]{justify-content:center;flex:1;width:auto}#meeting-menu [role=tab][aria-selected=true]{background:var(--ds-primary-glass);color:var(--ds-primary)}
+.receiver-language-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;margin-bottom:8px;font-size:13px}
+#receiver-language{min-width:0;max-width:60%;min-height:32px;padding:4px 8px;border:1px solid var(--ds-glass);border-radius:8px;background:#2b2d32;color:inherit;font:inherit}
+#receiver-language:focus-visible{outline:2px solid var(--ds-primary);outline-offset:1px}
 #input-control-targets{display:grid;gap:12px}#meeting-menu .touchback-toggle{flex:1 1 100%;height:auto;min-height:44px;justify-content:center;margin:0}#input-control-options>small{display:block;font-size:11px;line-height:1.6;color:var(--ds-content-secondary);margin-top:12px}
-</style></head><body><div id="view-toast" class="glass-panel" hidden role="status" aria-live="polite"><strong id="toast-layout"></strong><span id="toast-view" hidden></span></div><header id="window-toolbar" class="glass-panel" aria-label="Pairing and window controls" aria-hidden="true" inert>
+#meeting-menu #input-help{justify-content:center;margin-bottom:12px}
+#touchback-help{position:absolute;z-index:9;padding:20px;border:1px solid var(--rx-matte-stroke);border-radius:var(--rx-chrome-radius);background:var(--rx-matte-fill);color:#fff;color-scheme:dark;overflow:auto;scrollbar-width:thin;touch-action:pan-y;font-size:15px;line-height:1.5}
+#touchback-help[hidden]{display:none}
+#touchback-help header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
+#touchback-help h2{font-size:21px;line-height:1.25;margin:0}
+#touchback-help h3{font-size:16px;margin:18px 0 6px}
+#touchback-help ol{margin:0;padding-inline-start:24px}
+#touchback-help li+li{margin-top:7px}
+#touchback-help p{margin:0}
+#touchback-help #touchback-help-download{margin-top:12px}
+#touchback-help-download-url{display:block;margin-top:4px;color:#d4eaff;overflow-wrap:anywhere;user-select:text}
+#touchback-help-close{flex:0 0 auto;width:auto;min-width:44px;border-radius:8px;padding:0 12px;font:inherit;font-size:13px;backdrop-filter:none}
+</style></head><body><div id="view-toast" class="glass-panel" hidden><div id="toast-message" role="status" aria-live="polite"><strong id="toast-layout"></strong><span id="toast-view" hidden></span></div><button type="button" id="toast-touchback-help" aria-haspopup="dialog" aria-controls="touchback-help" hidden></button></div><header id="window-toolbar" class="glass-panel" aria-label="Pairing and window controls" aria-hidden="true" inert>
 <button type="button" id="meeting-toggle" aria-label="Receiver settings" title="Receiver settings" hidden><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM17 4v16M17 10h4m-4 5h4"/></svg></button>
 <button type="button" id="layout-toggle" aria-label="Layout mode" title="Layout mode" aria-haspopup="dialog" aria-controls="layout-menu" aria-expanded="false" hidden><span class="layout-symbol" aria-hidden="true"><span class="layout-symbol-art"><img alt=""></span></span></button>
 <section id="pairing" aria-label="Pairing code" hidden></section>
@@ -137,6 +159,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <p id="layout-auto-primary-help" class="layout-setting-help"></p>
 </div><span id="layout-result" role="status" aria-live="polite"></span></section>
 <section id="meeting-menu" class="glass-panel" aria-label="Receiver settings" hidden>
+<div class="receiver-language-row"><label id="receiver-language-label" for="receiver-language"></label><select id="receiver-language">
+<option value="system"></option><option value="zh" lang="zh-Hans">简体中文</option><option value="en" lang="en">English</option><option value="ja" lang="ja">日本語</option><option value="de" lang="de">Deutsch</option><option value="zh-Hant" lang="zh-Hant">繁體中文</option>
+</select></div>
 <div id="settings-tabs" role="tablist" aria-label="Receiver settings"><button type="button" role="tab" id="settings-layout" aria-controls="layout-control-options" aria-selected="false">Layout</button><button type="button" role="tab" id="settings-input" aria-controls="input-control-options" aria-selected="true">Remote control</button></div>
 <div id="layout-control-options" role="tabpanel" aria-labelledby="settings-layout"><div class="menu-heading">Layout</div>
 <div class="segments" role="group" aria-label="Layout"><button type="button" id="meeting-grid" aria-pressed="true">Grid</button><button type="button" id="meeting-presentation" aria-pressed="false">Presentation</button></div>
@@ -152,7 +177,14 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <button type="button" id="meeting-cycle-grid" aria-pressed="false">Double-click cycle includes Grid: Off</button>
 <div class="pages"><button type="button" id="meeting-prev">Previous</button><button type="button" id="meeting-next">Next</button></div>
 </div><span id="meeting-result" role="status" aria-live="polite"></span></div>
-<div id="input-control-options" role="tabpanel" aria-labelledby="settings-input" hidden><button type="button" id="input-master" aria-pressed="false">Remote control master: Off</button><div id="input-control-targets"></div><small>Remote control requires a native client or NA20 desktop source. Esc stops control.</small></div>
+<div id="input-control-options" role="tabpanel" aria-labelledby="settings-input" hidden><button type="button" id="input-master" aria-pressed="false">Remote control master: Off</button><button type="button" id="input-help" aria-haspopup="dialog" aria-controls="touchback-help"></button><div id="input-control-targets"></div><small id="input-control-hint"></small></div>
+</section>
+<section id="touchback-help" role="dialog" aria-labelledby="touchback-help-title" hidden>
+<header><h2 id="touchback-help-title"></h2><button type="button" id="touchback-help-close"></button></header>
+<h3 id="touchback-help-ios-devices"></h3><p id="touchback-help-ios-unavailable"></p>
+<h3 id="touchback-help-mac"></h3><ol><li id="touchback-help-displays"></li><li id="touchback-help-mirror-built-in"></li><li id="touchback-help-optimize-for-tail"></li></ol>
+<h3 id="touchback-help-app"></h3><p id="touchback-help-app-steps"></p>
+<p id="touchback-help-download"></p><code id="touchback-help-download-url" dir="ltr">)html"+TouchbackHelpDownloadUrl+LR"html(</code>
 </section>
 <section id="waiting-share" class="glass-panel" role="status" aria-live="polite" hidden>
 <!-- Launcher WaitingShare.vue artwork, exact source and hashes in resources/webcast/README.md. -->
@@ -187,13 +219,46 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   maximize.addEventListener('click',()=>{if(!maximize.hidden)windowAction('toggle-fullscreen');});
   let meeting=null,meetingPending=null,closeLayoutOnAccept=false,settingsSection="input",internalDebug=false;
   const meetingMenu=document.getElementById('meeting-menu'),meetingToggle=document.getElementById('meeting-toggle');
+  const receiverLanguage=document.getElementById('receiver-language');
+  receiverLanguage.addEventListener('change',()=>{
+    if(internalDebug&&!meetingMenu.hidden)send({type:'receiver-language',language:receiverLanguage.value});
+  });
   const layoutMenu=document.getElementById('layout-menu'),layoutToggle=document.getElementById('layout-toggle'),layoutResult=document.getElementById('layout-result');
   const layoutAutoEnter=document.getElementById('layout-auto-enter');
   const layoutAutoPrimary=document.getElementById('layout-auto-primary');
   const layoutButton=mode=>document.getElementById('layout-'+mode);
+  const help=document.getElementById('touchback-help'),helpClose=document.getElementById('touchback-help-close');
+  const toastHelp=document.getElementById('toast-touchback-help'),inputHelp=document.getElementById('input-help');
+  let helpOpener=null;
+  for(const button of [toastHelp,inputHelp])button.addEventListener('click',()=>{
+    helpOpener=button;send({type:'touchback-help',open:true});
+  });
+  helpClose.addEventListener('click',()=>send({type:'touchback-help',open:false}));
+  function updateTouchbackHelp(value){
+    const r=value?.bounds;
+    const visible=value?.visible===true&&r&&['x','y','width','height'].every(k=>Number.isFinite(r[k]))&&r.width>0&&r.height>0;
+    const wasOpen=!help.hidden;
+    help.hidden=!visible;
+    if(visible){
+      Object.assign(help.style,{left:r.x+'px',top:r.y+'px',width:r.width+'px',height:r.height+'px'});
+      if(!wasOpen){help.scrollTop=0;helpClose.focus();}
+    }else if(wasOpen){
+      if(helpOpener?.getClientRects().length)helpOpener.focus();
+      helpOpener=null;
+    }
+  }
   let labels;
   const applyLocale=language=>{
-    rxLocale=rxLanguageFor(language);labels=receiverUiCatalog[rxLocale];document.documentElement.lang=rxLocale;
+    const locale=rxLanguageFor(language);
+    if(labels&&rxLocale===locale)return;
+    rxLocale=locale;labels=receiverUiCatalog[rxLocale];document.documentElement.lang=rxLocale;
+    meetingToggle.title=labels.receiverSettings;
+    for(const element of [meetingToggle,meetingMenu,document.getElementById('settings-tabs')])element.setAttribute('aria-label',labels.receiverSettings);
+    document.getElementById('receiver-language-label').textContent=labels.interfaceLanguage;
+    receiverLanguage.options[0].textContent=labels.followSystemLanguage;
+    document.getElementById('settings-layout').textContent=labels.layout;
+    document.getElementById('settings-input').textContent=labels.controlToggle;
+    document.getElementById('input-control-hint').textContent=labels.inputControlHint;
     for(const mode of ['grid','presentation'])document.getElementById('layout-'+mode+'-label').textContent=labels[mode];
     layoutToggle.title=labels.layout;layoutToggle.setAttribute('aria-label',labels.layout);layoutMenu.setAttribute('aria-label',labels.layout);
     document.getElementById('layout-choices').setAttribute('aria-label',labels.layout);
@@ -201,6 +266,19 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     document.getElementById('layout-auto-enter-help').textContent=labels.autoEnterPresentationHelp;
     document.getElementById('layout-auto-primary-label').textContent=labels.autoPrimarySelection;
     document.getElementById('layout-auto-primary-help').textContent=labels.autoPrimarySelectionHelp;
+    toastHelp.textContent=inputHelp.textContent=labels.touchbackHelp;
+    for(const [id,label] of Object.entries({title:'touchbackHelp','ios-devices':'touchbackHelpIosDevices','ios-unavailable':'touchbackHelpIosUnavailable',
+      mac:'touchbackHelpMac',displays:'touchbackHelpDisplays',
+      'mirror-built-in':'touchbackHelpMirrorBuiltIn','optimize-for-tail':'touchbackHelpOptimizeForTail',app:'touchbackHelpApp',
+      'app-steps':'touchbackHelpAppSteps',download:'touchbackHelpDownload',close:'touchbackHelpClose'})){
+      const content=labels[label].split('**').map((part,index)=>{
+        if(index%2===0)return part;
+        const strong=document.createElement('strong');
+        strong.textContent=part;
+        return strong;
+      });
+      document.getElementById('touchback-help-'+id).replaceChildren(...content);
+    }
   };
   applyLocale(rxLocale);
   layoutToggle.querySelector('img').src=layoutSwitchIcon;
@@ -219,7 +297,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!layoutMenu.hidden){event.preventDefault();layoutOpen(false);layoutToggle.focus();}});
   document.addEventListener('pointerdown',event=>{if(!layoutMenu.hidden&&!event.target.closest('#layout-menu,#layout-toggle'))layoutOpen(false);});
   const meetingButton=id=>document.getElementById('meeting-'+id);
-  meetingToggle.addEventListener('click',()=>{if(internalDebug&&windowBar.classList.contains('visible')&&(meeting?.supported||inputTargets.length))send({type:'meeting-menu',open:meetingMenu.hidden,section:settingsSection});});
+  meetingToggle.addEventListener('click',()=>{if(internalDebug&&windowBar.classList.contains('visible'))send({type:'meeting-menu',open:meetingMenu.hidden,section:settingsSection});});
   function setting(field,value,fromLayout=false){
     if(!meeting?.supported||meetingPending)return;
     if(fromLayout?layoutMenu.hidden:(!internalDebug||meetingMenu.hidden))return;
@@ -307,18 +385,17 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   document.getElementById('settings-layout').addEventListener('click',()=>selectSection('layout'));
   document.getElementById('settings-input').addEventListener('click',()=>selectSection('input'));
 )html" LR"html(  function updateSettings(){
-    const hasInput=true,hasLayout=!!meeting?.supported;
-    if(settingsSection==='input'&&!hasInput)settingsSection='layout';
+    const hasLayout=!!meeting?.supported;
     if(settingsSection==='layout'&&!hasLayout)settingsSection='input';
-    meetingToggle.hidden=!internalDebug||!(hasInput||hasLayout);
+    meetingToggle.hidden=!internalDebug;
     meetingToggle.style.left=layoutToggle.hidden?'8px':'60px';
-    meetingMenu.hidden=!(internalDebug&&meeting?.menuOpen&&(hasInput||hasLayout)&&windowBar.classList.contains('visible'));
+    meetingMenu.hidden=!(internalDebug&&meeting?.menuOpen&&windowBar.classList.contains('visible'));
     meetingToggle.setAttribute('aria-expanded',String(!meetingMenu.hidden));
-    for(const [section,available]of [['layout',hasLayout],['input',hasInput]]){
+    for(const [section,available]of [['layout',hasLayout],['input',true]]){
       const tab=document.getElementById('settings-'+section);tab.hidden=!available;tab.setAttribute('aria-selected',String(section===settingsSection));tab.tabIndex=section===settingsSection?0:-1;
       document.getElementById(section==='layout'?'layout-control-options':'input-control-options').hidden=section!==settingsSection||!available;
     }
-    const height=meeting?.menuHeight??(settingsSection==='input'?Math.min(540,160+inputTargets.length*340):(meeting?.view==='split'?264:532));
+    const height=meeting?.menuHeight??(44+(settingsSection==='input'?Math.min(540,160+inputTargets.length*340):(meeting?.view==='split'?264:532)));
     meetingMenu.style.height=height+'px';
   }
   document.getElementById('settings-tabs').addEventListener('keydown',event=>{
@@ -330,13 +407,19 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   });
   function inputRequest(entry,payload){
     if([...inputPending.values()].some(pending=>pending.key===entry.key))return;
-    const requestId='local-input-'+String(++request),pending={key:entry.key,target:entry.target,timer:null};inputFeedback.delete(entry.key);
+    const enabling=payload.type==='touchback-opt-in'&&payload.enabled===true;
+    const failureKey=payload.type==='touchback-input-mode'?'noticeInputModeChangeFailed':payload.type==='touchback-gesture-settings'?'noticeGestureSettingsSaveFailed':
+      enabling?'noticeControlNotStarted':'noticeControlStopIncomplete';
+    const requestId='local-input-'+String(++request),pending={key:entry.key,target:entry.target,timer:null,enabling,failureKey};inputFeedback.delete(entry.key);
     pending.timer=setTimeout(()=>{if(inputPending.get(requestId)!==pending)return;inputPending.delete(requestId);inputFeedback.set(entry.key,rxText('controlUnconfirmed'));send({type:'touchback-notice',target:pending.target,message:rxText('controlUnconfirmed')});updateTouchback(inputState);},10000);
     inputPending.set(requestId,pending);updateTouchback(inputState);send({requestId,target:entry.target,...payload});
   }
   const inputPanel=new TouchbackPanel(document.getElementById('input-control-targets'),{
     onToggle:(entry,enabled)=>{
-      if(enabled&&(entry.state?.supported===false||inputState?.masterEnabled===false)){send({type:'touchback-notice',message:rxText(inputState?.masterEnabled===false?'noticeMasterOff':'noticeSourceUnsupported')});return;}
+      if(enabled&&(entry.state?.supported===false||inputState?.masterEnabled===false)){
+        const message=inputState.masterEnabled===false?rxText('noticeMasterOff'):entry.state?.unavailableNotice||rxText('noticeSourceUnsupported');
+        send({type:'touchback-notice',target:entry.target,message});return;
+      }
       inputRequest(entry,{type:'touchback-opt-in',enabled});
     },
     onInputMode:(entry,inputMode)=>inputRequest(entry,{type:'touchback-input-mode',inputMode}),
@@ -351,7 +434,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     for(const key of inputFeedback.keys())if(!keys.has(key))inputFeedback.delete(key);
     inputPanel.update(inputTargets.map(target=>({key:inputKey(target.target),title:'Slot '+(Number(target.target?.slotId)+1)+' · '+(target.protocol==='hid'?'NA20':target.protocol==='webcast'?rxText('clientSource'):target.protocol),state:target,target:target.target,
       context:{busy:[...inputPending.values()].some(pending=>pending.key===inputKey(target.target)),feedback:inputFeedback.get(inputKey(target.target))}})),
-      {surface:'receiver',synchronized:true,canSetEnabled:true,canSetResolution:false,canSetInputMode:true,capability:value?.capability});
+      {surface:'receiver',synchronized:true,masterEnabled,canSetEnabled:true,canSetResolution:false,canSetInputMode:true,capability:value?.capability});
     for(const v of views.values())updateSourceControl(v);
     updateSettings();
   }
@@ -379,7 +462,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     waiting.querySelector('.waiting-label').textContent=count>1?'Waiting for sharing · '+count+' devices':'Waiting for sharing';
   }
 )html"+LR"html(  function updatePairing(value){
-    const signature=JSON.stringify(value||null);if(signature===lastPairing)return;lastPairing=signature;
+    const signature=JSON.stringify([rxLocale,value]);if(signature===lastPairing)return;lastPairing=signature;
     pairing.replaceChildren();pairing.hidden=true;
     if(!value||!value.bounds||!Array.isArray(value.entries))return;
     const r=value.bounds;if(!['x','y','width','height'].every(k=>Number.isFinite(r[k]))||r.width<=0||r.height<=0)return;
@@ -402,11 +485,14 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   function updateSourceControl(v){
     const c=v.row.inputControl,busy=[...inputPending.values()].some(p=>p.key===inputKey(v.row.target));
     const controlVisible = c?.visible === true && c.masterEnabled !== false;
-    v.control.hidden=!controlVisible;v.control.dataset.tone=c?.tone??'neutral';v.control.setAttribute('aria-pressed',String(!!c?.enabled));
-    const controlIcon=c?.tone==='success'?sourceTouchOnIcon:sourceTouchIcon;
+    const unavailable=controlVisible&&c.supported===false&&!c.enabled;
+    if(unavailable)v.control.setAttribute('aria-disabled','true');else v.control.removeAttribute('aria-disabled');
+    const tone=unavailable?'neutral':c?.tone??'neutral';
+    v.control.hidden=!controlVisible;v.control.dataset.tone=tone;v.control.setAttribute('aria-pressed',String(!!c?.enabled));
+    const controlIcon=tone==='success'?sourceTouchOnIcon:sourceTouchIcon;
     const image=v.control.querySelector('img');if(image.getAttribute('src')!==controlIcon)image.src=controlIcon;
-    v.control.setAttribute('aria-busy',String(busy||c?.tone==='warning'));v.control.disabled=busy;
-    v.control.title=rxText(c?.tone==='success'?'controlEnabled':c?.tone==='warning'?'controlWaiting':c?.enabled?'controlDisable':'controlEnable');
+    v.control.setAttribute('aria-busy',String(busy||tone==='warning'));v.control.disabled=busy;
+    v.control.title=rxText(unavailable?'controlToggle':tone==='success'?'controlEnabled':tone==='warning'?'controlWaiting':c?.enabled?'controlDisable':'controlEnable');
     v.control.setAttribute('aria-label',rxText('controlToggle'));
     v.node.classList.toggle('visible',v.row.visible||controlVisible);
   }
@@ -430,7 +516,12 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const v={node,expand,audio,stop,control,row,pending:null};
     control.addEventListener('click',()=>{
       const state=v.row.inputControl;if(v.control.hidden||!state)return;
-      if(!state.enabled&&(!state.supported||!state.masterEnabled)){send({type:'touchback-notice',target:v.row.target,message:rxText(!state.masterEnabled?'noticeMasterOff':'noticeSourceUnsupported')});return;}
+      if(!state.enabled&&(!state.supported||!state.masterEnabled)){
+        const key=inputKey(v.row.target);
+        const target=inputTargets.find(item=>inputKey(item.target)===key);
+        const message=!state.masterEnabled?rxText('noticeMasterOff'):target?.unavailableNotice||rxText('noticeSourceUnsupported');
+        send({type:'touchback-notice',target:v.row.target,message});return;
+      }
       inputRequest({key:inputKey(v.row.target),target:v.row.target},{type:'touchback-opt-in',enabled:!state.enabled});
     });
     // Activation uses click only: pointerdown/up never issue duplicate touch commands.
@@ -446,7 +537,18 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const m=e.data;if(!m||typeof m!=='object')return;
     if(m.type==='ack'){
       if(masterPending===m.requestId){masterPending=null;updateTouchback(inputState);}
-      const pending=inputPending.get(m.requestId);if(pending){clearTimeout(pending.timer);inputPending.delete(m.requestId);inputFeedback.set(pending.key,m.accepted?'Request accepted. Status follows sender confirmation.':labels.failed);if(!m.accepted)send({type:'touchback-notice',target:pending.target,message:rxText('noticeControlNotStarted')});updateTouchback(inputState);}
+      const pending=inputPending.get(m.requestId);
+      if(pending){
+        clearTimeout(pending.timer);inputPending.delete(m.requestId);
+        if(m.accepted)inputFeedback.set(pending.key,'Request accepted. Status follows sender confirmation.');
+        else{
+          const firmware=pending.enabling&&inputTargets.find(state=>inputKey(state.target)===pending.key)?.firmwareNotice;
+          const message=firmware||m.noticeText||rxText(pending.failureKey);
+          inputFeedback.set(pending.key,message);
+          send({type:'touchback-notice',target:pending.target,message});
+        }
+        updateTouchback(inputState);
+      }
       if(meetingPending===m.requestId){
         const closeLayout=closeLayoutOnAccept&&m.accepted;meetingPending=null;closeLayoutOnAccept=false;
         meetingButton('result').textContent=m.accepted?(meeting?.canPersist?'Applied':'Applied for this run'):labels.failed;
@@ -459,6 +561,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     }
     if(m.type!=='frame'||!Array.isArray(m.rows))return;
     if(Object.hasOwn(m,'locale'))applyLocale(m.locale);
+    if(Object.hasOwn(m,'languagePreference')&&receiverLanguage.value!==m.languagePreference)receiverLanguage.value=m.languagePreference;
     document.documentElement.classList.toggle('native-material',m.nativeMaterial===true);
     internalDebug=m.internalDebug===true;
     const toast=document.getElementById('view-toast');toast.hidden=!m.viewToast?.visible;
@@ -468,10 +571,14 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     const notice=m.viewToast?.text||'',title=document.getElementById('toast-layout'),detail=document.getElementById('toast-view');
     const modeLabel=m.viewToast?.layout==='Grid layout'?labels.grid:m.viewToast?.layout==='Presentation layout'?labels.presentation:m.viewToast?.layout;
     toast.dataset.notice=String(!!notice);
+    toastHelp.hidden=toast.hidden||m.viewToast?.helpAction!==true;
+    toast.dataset.helpAction=String(!toastHelp.hidden);
+    if(Number.isFinite(m.viewToast?.helpActionHeight))toast.style.setProperty('--touchback-help-action-height',m.viewToast.helpActionHeight+'px');
     title.textContent=notice||modeLabel||'';detail.textContent=notice?'':m.viewToast?.view==='Focus view'?rxText('focusView'):m.viewToast?.view==='Sidebar view'?rxText('sidebarView'):m.viewToast?.view||'';detail.hidden=!detail.textContent;
     updateWindow(m.window);
     updateMeeting(m.meeting);
     updateTouchback(m.touchback);
+    updateTouchbackHelp(m.touchbackHelp);
     updatePairing(m.pairing);
     updateWaiting(m.waitingShare);
     const live=new Set();

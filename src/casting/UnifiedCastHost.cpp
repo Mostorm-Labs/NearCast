@@ -5,6 +5,7 @@
 #include "control/TouchbackControl.h"
 #include "control/LegacyUnifiedProjection.h"
 #include "media/gstreamer/GStreamerRuntime.h"
+#include "sources/Na20TouchbackPolicy.h"
 #include <windows.h>
 #include <algorithm>
 #include <array>
@@ -23,6 +24,8 @@ using Json=control::ControlJson;
 using Status=axent::control::ControlStatus;
 namespace gst=media::gstreamer::presentation;
 constexpr std::uint32_t kFullscreenTouchbackMaxFps = 30;
+constexpr char kTouchbackPlatformUnsupported[] = "INPUT_SOURCE_PLATFORM_UNSUPPORTED";
+constexpr char kTouchbackPlatformUnknown[] = "INPUT_SOURCE_PLATFORM_UNKNOWN";
 ui::PresentationTopBarOptions TopBarOptions(const Json& settings){
     const auto& trigger=settings.at("topBarTrigger");
     auto timing=ui::TopBarTrigger::CanvasClick;
@@ -299,6 +302,15 @@ struct UnifiedCastHost::Impl {
                 touchbackFailures.erase(key);inputModeFailed.erase(key);inputModeSwitching.erase(key);
                 return hid->SetTouchbackEnabled(*parsed,false);
             }
+            const auto platform = hid->ResolveNa20TouchbackPlatform(parsed->session);
+            if (!platform || !ObserveHidTouchback(target)) {
+                touchbackFailures[key] = "INPUT_CONTEXT_CHANGED";
+                return false;
+            }
+            if (platform->empty() || *platform == "ios") {
+                touchbackFailures[key] = platform->empty() ? kTouchbackPlatformUnknown : kTouchbackPlatformUnsupported;
+                return false;
+            }
             if(!hid->SupportsInputMode(*parsed,InputMode(key))){touchbackFailures[key]="INPUT_MODE_UNSUPPORTED";return false;}
             if(!hid->SetTouchbackEnabled(*parsed,true,InputMode(key))){
                 const auto failed=hid->InputSnapshot(*parsed);touchbackFailures[key]=failed&&!failed->diagnosticReason.empty()?failed->diagnosticReason:"INPUT_OPEN_REJECTED";
@@ -331,26 +343,46 @@ struct UnifiedCastHost::Impl {
         if(!b||!b->transportReady)web->RetryTouchback(*parsed);
         TryOpenTouchback(target);return true;
     }
-    Json HidSourceInfo(const presentation::SessionKey& session) const
+    static Json HidSourceInfo(const std::optional<sources::Na20CastSourceInfo>& info)
     {
         Json source={{"platform","unknown"},{"clientKind","hardware"},{"product","na20-nt10"},
                      {"displaySurface","monitor"},{"displayRole","unknown"}};
-        if (const auto nt10 = hid->Nt10SourceFor(session)) {
-            auto platform = nt10->usbHostOs;
-            for (auto& ch : platform) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-            if (platform=="windows"||platform=="macos"||platform=="android"||platform=="ios"||platform=="linux")
-                source["platform"] = platform;
-            source["nt10"]={{"firmwareVersion",nt10->firmwareVersion},{"model",nt10->model},{"usbHostOs",nt10->usbHostOs}};
-        }
+        if (!info) return source;
+        if (!info->firmwareVersion.empty()) source["na20"] = {{"firmwareVersion", info->firmwareVersion}};
+        if (!info->nt10) return source;
+        const auto& nt10 = *info->nt10;
+        if (auto platform = sources::NormalizeNa20UsbHostOs(nt10.usbHostOs); !platform.empty())
+            source["platform"] = std::move(platform);
+        source["nt10"]={{"firmwareVersion",nt10.firmwareVersion},{"model",nt10.model},{"usbHostOs",nt10.usbHostOs}};
         return source;
+    }
+    static sources::Na20TouchbackFirmwareStatus HidTouchbackFirmware(const std::optional<sources::Na20CastSourceInfo>& info)
+    {
+        if (!info) return {};
+        const auto tailVersion = info->nt10 ? std::string_view{info->nt10->firmwareVersion} : std::string_view{};
+        return sources::CheckNa20TouchbackFirmware(info->firmwareVersion, tailVersion);
+    }
+    static std::string HidTouchbackFirmwareNotice(const sources::Na20TouchbackFirmwareStatus& firmware, ui::UiLanguage language)
+    {
+        if (!firmware.na20Outdated && !firmware.tailOutdated) return {};
+        const std::string device = firmware.na20Outdated
+            ? (firmware.tailOutdated ? ui::ReceiverText(language, "touchbackFirmwareBoth") : "NA20")
+            : "Tail";
+        return ui::ReceiverText(language, "noticeTouchbackFirmwareOutdated", device);
+    }
+    static bool HidTouchbackPlatformUnknown(const std::optional<sources::Na20CastSourceInfo>& info, const Json& source)
+    {
+        return info && info->platformCheckedForTouchback && source.at("platform") == "unknown";
     }
     std::optional<Json> ObserveInputMode(const Json& target){
         const auto state=ObserveTouchback(target);if(!state)return {};
         const auto parsed=ParseTouchTarget(target);if(!parsed)return {};
         const bool hidTarget=ObserveHidTouchback(target).has_value();
         const bool hidSource=hidTarget&&hid&&hid->SupportsDesktopTouchback(*parsed);
-        const auto source=hidSource?HidSourceInfo(parsed->session):web?web->SourceInfoFor(*parsed):webcast::UnknownWebCastSource();
-        const bool supported=hidTarget?hidSource:webcast::FullScreenWebCastInputSource(source);
+        const auto info=hidSource?hid->Na20SourceFor(parsed->session):std::nullopt;
+        const auto source=hidSource?HidSourceInfo(info):web?web->SourceInfoFor(*parsed):webcast::UnknownWebCastSource();
+        const bool supported=hidTarget?(hidSource&&source.at("platform")!="ios"&&!HidTouchbackPlatformUnknown(info,source)):
+            webcast::FullScreenWebCastInputSource(source);
         const auto key=target.dump();return Json{{"target",target},{"inputMode",ui::TouchbackInputModeName(InputMode(key))},
             {"gestureSettings",Json::parse(ui::TouchMouseSettingsJson(GestureSettings(key)))},{"switching",inputModeSwitching.count(key)!=0},
             {"supported",supported},{"source",source},{"gestureControlSupported",!hidTarget||(hid&&hid->SupportsInputMode(*parsed,ui::TouchbackInputMode::TouchToMouse))},{"state",touchback.Snapshot(Json::array({target})).at(0)}};
@@ -943,6 +975,7 @@ struct UnifiedCastHost::Impl {
             }
         }
         if(!ui)return;
+        const auto language = ui->Language();
         for(const auto& request:ui->TakeTouchbackRequests()){
             if(request.master){ui->Acknowledge(request.requestId,SetMaster(request.enabled,true).status.ok());continue;}
             const auto target=NativeTouchTarget(request.target);const auto key=target.dump();
@@ -950,7 +983,15 @@ struct UnifiedCastHost::Impl {
             bool accepted=false;
             if(current&&(request.inputMode||request.gestureSettings)){accepted=SetInputMode(target,ui::TouchbackInputModeName(request.inputMode.value_or(InputMode(key))),request.gestureSettings,request.inputMode.has_value());}
             else if(current){const bool previous=touchbackOptIn[key];touchbackOptIn[key]=request.enabled;accepted=EnableTouchback(target,request.enabled);if(!accepted)touchbackOptIn[key]=previous;}
-            ui->Acknowledge(request.requestId,accepted);
+            const auto failure = touchbackFailures.find(key);
+            std::string noticeText;
+            if (current && request.enabled && !accepted && hid && failure != touchbackFailures.end() &&
+                (failure->second == kTouchbackPlatformUnknown || failure->second == kTouchbackPlatformUnsupported)) {
+                const auto firmware = HidTouchbackFirmware(hid->Na20SourceFor(request.target.session));
+                noticeText = ui::TouchbackUnavailableText(language, HidTouchbackFirmwareNotice(firmware, language),
+                    failure->second == kTouchbackPlatformUnknown && !firmware.versionKnown);
+            }
+            ui->Acknowledge(request.requestId, accepted, std::move(noticeText));
         }
         for(auto it=consentRequests.begin();it!=consentRequests.end();){
             if(std::chrono::steady_clock::now()-it->second.started<std::chrono::seconds(9)){++it;continue;}
@@ -1068,20 +1109,26 @@ struct UnifiedCastHost::Impl {
             frame.regions.back().sourceAspectRatio=sourceAspectRatio;
             frame.regions.back().admissionSequence=slot.admissionSequence;
             if(frame.regions.back().protocol=="hid"){
-                auto& region=frame.regions.back();region.touchbackSourceSupported=hid&&hid->SupportsDesktopTouchback(region.target);
-                region.touchbackSupported=region.touchbackSourceSupported&&hid->InputSnapshot(region.target).has_value();
+                auto& region=frame.regions.back();
                 region.gestureControlSupported=hid&&hid->SupportsInputMode(region.target,ui::TouchbackInputMode::TouchToMouse);
-                if(region.touchbackSourceSupported){
-                    const auto source=HidSourceInfo(region.target.session);
+                if(hid&&hid->SupportsDesktopTouchback(region.target)){
+                    const auto info = hid->Na20SourceFor(region.target.session);
+                    const auto source = HidSourceInfo(info);
                     region.sourceInfoJson=source.dump();
-                    const auto nt10=source.find("nt10");
-                    if(nt10!=source.end()&&!nt10->at("usbHostOs").get_ref<const std::string&>().empty())
+                    const bool platformUnknown = HidTouchbackPlatformUnknown(info, source);
+                    region.touchbackSourceSupported = source.at("platform") != "ios" && !platformUnknown;
+                    region.touchbackSupported = region.touchbackSourceSupported && hid->InputSnapshot(region.target).has_value();
+                    if(info && info->nt10 && !info->nt10->usbHostOs.empty())
                         region.touchbackSourcePlatform=source.at("platform").get<std::string>();
+                    const auto firmware = HidTouchbackFirmware(info);
+                    region.touchbackFirmwareNotice = HidTouchbackFirmwareNotice(firmware, language);
+                    region.touchbackFirmwareUnknown = platformUnknown && !firmware.versionKnown;
                 }
             }
             if(frame.regions.back().protocol=="webcast"&&web){
                 auto& region=frame.regions.back();const auto source=web->SourceInfoFor(region.target);
                 region.sourceInfoJson=source.dump();region.desktopSource=webcast::FullScreenWebCastInputSource(source);
+                region.nativeWebCastApp=webcast::NativeWebCastClient(source);
                 region.touchbackSourcePlatform=source.value("platform",std::string{});
                 if(const auto binding=web->TouchbackBindingFor(region.target))
                     region.touchbackSupported=binding->desktopSource&&binding->sourceReady&&binding->transportReady;

@@ -73,6 +73,7 @@ struct HidReceiverProjectionSnapshot {
     std::uint64_t lifecycleEventsProcessed = 0;
     std::uint64_t videoCastGeneration = 0;
     std::optional<Nt10SourceInfo> nt10SourceInfo;
+    std::string na20FirmwareVersion;
 };
 
 struct HidReceiverProviderSnapshot {

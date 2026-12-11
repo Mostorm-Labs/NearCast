@@ -28,6 +28,18 @@ void deviceIdentityPolicy(){
     require(!sources::IsNa20DesktopInputDevice(device),"offline descriptor cannot grant source eligibility");
     device.connection.online=true;device.adapter="mock";require(!sources::IsNa20DesktopInputDevice(device),"non-AXTP descriptor cannot grant source eligibility");
     device.adapter="axtp";device.connection.transport="tcp";require(!sources::IsNa20DesktopInputDevice(device),"non-HID descriptor cannot grant source eligibility");
+    const auto oldNa20=sources::CheckNa20TouchbackFirmware("V1.0.0.0.R.261112",{});
+    require(oldNa20.versionKnown&&oldNa20.na20Outdated&&!oldNa20.tailOutdated,"NA20 cutoff is inclusive without a Tail report");
+    const auto oldTail=sources::CheckNa20TouchbackFirmware("V1.0.0.0.R.261130","V1.0.0.R.261106");
+    require(oldTail.versionKnown&&!oldTail.na20Outdated&&oldTail.tailOutdated,"NT10 cutoff is inclusive for the three-component firmware format");
+    const auto bothOld=sources::CheckNa20TouchbackFirmware("V1.0.0.0.R.261111","V1.0.0.0.R.261105");
+    require(bothOld.na20Outdated&&bothOld.tailOutdated,"each known lower version is reported independently");
+    const auto supported=sources::CheckNa20TouchbackFirmware("V1.0.0.0.R.261113","V1.0.0.0.R.261107");
+    require(supported.versionKnown&&!supported.na20Outdated&&!supported.tailOutdated,"a build after either cutoff is supported");
+    const auto unknown=sources::CheckNa20TouchbackFirmware({},"unknown");
+    require(!unknown.versionKnown&&!unknown.na20Outdated&&!unknown.tailOutdated,"missing and unrecognized firmware never imply an old device");
+    const auto partiallyKnown=sources::CheckNa20TouchbackFirmware("V1.0.0.0.R.261112-invalid","V1.0.1.0.R.251001");
+    require(partiallyKnown.versionKnown&&!partiallyKnown.na20Outdated&&!partiallyKnown.tailOutdated,"malformed metadata is ignored and product version precedes the build date");
 }
 template<class Predicate> void wait(Predicate condition,const char* message){
     const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -48,21 +60,32 @@ public:
     }
     axent::ControlResult call(const std::string& device, const std::string& method,
                               const nlohmann::json& params) override {
-        require(device=="hid:0581:2582:CHILD-INFO-FIXTURE"&&method=="device.getChildInfo"&&
-                params==nlohmann::json{{"target","tail"}},"query targets the Tail on the media lease's NA20");
-        const auto cast=++queries;
-        if(cast>=3)return {axent::ControlStatus::NotSupported,{}};
+        require(device=="hid:0581:2582:CHILD-INFO-FIXTURE","both queries use the media lease's NA20");
+        if(method=="device.getInfo"){
+            require(params==nlohmann::json{{"includeCapabilitySummary",false}},"request the lightweight NA20 information snapshot");
+            const auto cast=++deviceQueries;
+            if(queries<cast)++mainQueriesBeforeTail;
+            if(cast==1)return {axent::ControlStatus::Ok,{{"firmwareVersion","V1.0.0.0.R.261112"}}};
+            if(cast==2)return {axent::ControlStatus::Ok,nlohmann::json::parse(R"({"software":{"components":[{"id":"firmware","version":"V1.0.0.0.R.261113"}]}})")};
+            return {axent::ControlStatus::NotSupported,{}};
+        }
+        require(method=="device.getChildInfo"&&params==nlohmann::json{{"target","tail"}},"query targets the Tail on the media lease's NA20");
+        const auto query=++queries;
+        if(query>=6)return {axent::ControlStatus::NotSupported,{}};
+        nlohmann::json tail={{"childId","tail"},{"type","tail"},{"online",true}};
+        if(query<=3){
+            tail["model"]="tailg2";
+            tail["firmwareVersion"]=query==1?"V1.0.0.R.261209":"V1.0.0.R.261210";
+        }
+        if(query!=3)tail["usbHostOs"]=query==1?"windows":query==2?"macos":query==4?"iPadOS":"unknown";
         return {axent::ControlStatus::Ok,{{"state",{{"target","tail"},{"children",nlohmann::json::array({
-            {{"childId","camera"},{"usbHostOs","linux"}},
-            {{"childId","tail"},{"type","tail"},{"online",true},{"model","tailg2"},
-             {"firmwareVersion",cast==1?"V1.0.0.R.261209":"V1.0.0.R.261210"},
-             {"usbHostOs",cast==1?"windows":"macos"}}
+            {{"childId","camera"},{"usbHostOs","linux"}},tail
         })}}}}};
     }
     axent::ControlResult start_firmware_update(const std::string&,const std::string&) override {
         return {axent::ControlStatus::NotSupported,{}};
     }
-    std::atomic<unsigned> queries{0};
+    std::atomic<unsigned> queries{0},deviceQueries{0},mainQueriesBeforeTail{0};
 };
 
 void tailInfoFollowsActiveCast(){
@@ -103,35 +126,68 @@ void tailInfoFollowsActiveCast(){
     using Kind=axent::MediaStreamEventKind;
     using Reason=axent::MediaStreamEventReason;
     event(Kind::Opened,Reason::InitialOpen);
-    require(adapter->queries==0&&!snapshot().nt10SourceInfo,"discovery and initial descriptors do not start a child query");
+    require(adapter->queries==0&&adapter->deviceQueries==0&&!snapshot().nt10SourceInfo&&snapshot().na20FirmwareVersion.empty(),"discovery and initial descriptors do not start cast metadata queries");
     frame(1);
-    wait([&]{hid.Poll();return snapshot().nt10SourceInfo.has_value();},"first accepted video reads child info");
+    wait([&]{hid.Poll();const auto state=snapshot();return state.nt10SourceInfo&&!state.na20FirmwareVersion.empty();},
+         "first accepted video reads both device snapshots");
     const auto first=*snapshot().nt10SourceInfo;
     require(adapter->queries==1&&first.usbHostOs=="windows"&&first.model=="tailg2"&&first.firmwareVersion=="V1.0.0.R.261209",
             "only the Tail record becomes the current projection's metadata");
+    require(adapter->deviceQueries==1&&snapshot().na20FirmwareVersion=="V1.0.0.0.R.261112","the active cast also keeps the main NA20 firmware version");
+    require(adapter->mainQueriesBeforeTail==0,"the Tail platform query runs before the optional NA20 firmware query");
     event(Kind::Closed,Reason::ParameterReconfigure);
     ++stream.key.generation;
     event(Kind::Opened,Reason::ParameterReconfigure);
     frame(2);
     hid.Poll();
-    require(adapter->queries==1&&snapshot().nt10SourceInfo->usbHostOs=="windows","video parameter changes keep the existing cast information");
+    require(adapter->queries==1&&adapter->deviceQueries==1&&snapshot().nt10SourceInfo->usbHostOs=="windows","video parameter changes keep the existing cast information");
     event(Kind::Closed,Reason::SourceRecovery);
-    require(!snapshot().nt10SourceInfo,"the ended cast no longer exposes NT10 information");
+    require(!snapshot().nt10SourceInfo&&snapshot().na20FirmwareVersion.empty(),"ended cast metadata is retired for both devices");
     ++stream.key.generation;
     event(Kind::Opened,Reason::SourceRecovery);
     require(adapter->queries==1,"source recovery still waits for the new cast's first video");
     frame(3);
-    wait([&]{hid.Poll();return snapshot().nt10SourceInfo.has_value();},"new cast on the same lease reads fresh NT10 information");
+    wait([&]{hid.Poll();const auto state=snapshot();return state.nt10SourceInfo&&!state.na20FirmwareVersion.empty();},
+         "new cast on the same lease reads fresh device snapshots");
     require(adapter->queries==2&&snapshot().presentationSession==session&&snapshot().axentSessionId==lease&&
             snapshot().nt10SourceInfo->usbHostOs=="macos","replug replaces metadata even when the presentation key and lease survive");
+    require(adapter->deviceQueries==2&&snapshot().na20FirmwareVersion=="V1.0.0.0.R.261113","a new cast accepts the main device's firmware component version");
+    require(hid.ResolveNa20TouchbackPlatform(session)=="macos"&&adapter->queries==2,
+            "touchback uses an already known platform without querying the device again");
     event(Kind::Closed,Reason::SourceRecovery);
     ++stream.key.generation;
     event(Kind::Opened,Reason::SourceRecovery);
     frame(4);
-    wait([&]{hid.Poll();return adapter->queries>=3;},"older firmware is queried once per cast");
+    wait([&]{hid.Poll();return adapter->deviceQueries>=3&&snapshot().nt10SourceInfo.has_value();},
+         "a cast can report Tail firmware before the host OS is known");
     frame(5);
     hid.Poll();
-    require(adapter->queries==3&&!snapshot().nt10SourceInfo,"unsupported firmware leaves the new cast without stale metadata");
+    require(adapter->queries==3&&snapshot().nt10SourceInfo->usbHostOs.empty()&&snapshot().na20FirmwareVersion.empty(),
+            "missing platforms are not retried by video frames or background polls");
+    require(hid.ResolveNa20TouchbackPlatform(session)=="ios"&&adapter->queries==4,
+            "touchback retries a missing platform once and recognizes iPadOS");
+    require(snapshot().nt10SourceInfo->usbHostOs=="iPadOS"&&snapshot().nt10SourceInfo->model=="tailg2"&&
+            snapshot().nt10SourceInfo->firmwareVersion=="V1.0.0.R.261210",
+            "a partial refresh keeps previously reported fields for the same cast");
+    require(hid.ResolveNa20TouchbackPlatform(session)=="ios"&&adapter->queries==4,
+            "the refreshed platform is cached for this cast");
+
+    event(Kind::Closed,Reason::SourceRecovery);
+    ++stream.key.generation;
+    event(Kind::Opened,Reason::SourceRecovery);
+    frame(6);
+    wait([&]{hid.Poll();return adapter->deviceQueries>=4;},"new cast attempts its own metadata queries");
+    const auto unknown=snapshot().nt10SourceInfo;
+    require(adapter->queries==5&&unknown&&unknown->usbHostOs=="unknown"&&unknown->firmwareVersion.empty(),
+            "the new cast keeps a reported unknown platform without carrying over iPad metadata");
+    require(!hid.Na20SourceFor(session)->platformCheckedForTouchback,
+            "the initial query still allows an on-demand platform check");
+    require(hid.ResolveNa20TouchbackPlatform(session)==""&&adapter->queries==6,
+            "a failed refresh leaves the platform unknown");
+    require(hid.Na20SourceFor(session)->platformCheckedForTouchback,
+            "an unresolved check marks this cast's remote control unavailable");
+    require(hid.ResolveNa20TouchbackPlatform(session)==""&&adapter->queries==6,
+            "disabling and retrying touchback cannot keep polling older firmware");
     hid.Stop();runtime->Stop();
 }
 

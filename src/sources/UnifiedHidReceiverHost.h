@@ -21,6 +21,11 @@ struct UnifiedHidReceiverSnapshot {
     HidReceiverProviderSnapshot provider;
     std::vector<DeviceContext> inventory;
 };
+struct Na20CastSourceInfo {
+    std::string firmwareVersion;
+    std::optional<Nt10SourceInfo> nt10;
+    bool platformCheckedForTouchback = false;
+};
 // Serialized owner-side lifecycle. Media workers use the injected thread-safe
 // graph, whose start/stop belongs solely to the common presentation host.
 class UnifiedHidReceiverHost {
@@ -37,7 +42,9 @@ public:
     axent::AxentHost* ControlHost() noexcept;
     bool SetTouchbackEnabled(const presentation::PresentationControlTarget&, bool enabled,nearcast::ui::TouchbackInputMode mode=nearcast::ui::TouchbackInputMode::Native);
     std::optional<UnifiedInputSnapshot> InputSnapshot(const presentation::PresentationControlTarget&) const;
-    std::optional<Nt10SourceInfo> Nt10SourceFor(const presentation::SessionKey&) const;
+    std::optional<Na20CastSourceInfo> Na20SourceFor(const presentation::SessionKey&) const;
+    // An empty platform means the OS is still unknown. No value means the cast is no longer current.
+    std::optional<std::string> ResolveNa20TouchbackPlatform(const presentation::SessionKey&);
     bool SupportsDesktopTouchback(const presentation::PresentationControlTarget&) const;
     bool SupportsInputMode(const presentation::PresentationControlTarget&,nearcast::ui::TouchbackInputMode) const;
     bool SendTouch(const nearcast::ui::PresentationTouchSample&);

@@ -140,8 +140,8 @@ struct HidUnifiedPresentationOptions
     bool mediaDiagnostics = false;
     std::uint32_t presentationLeadMs = 300;
     std::uint32_t presentationCapacity = 1;
-    std::uint32_t presentationSurfaceWidth = 1280;
-    std::uint32_t presentationSurfaceHeight = 720;
+    std::uint32_t presentationSurfaceWidth = nearcast::presentation::kDefaultCanvasWidth;
+    std::uint32_t presentationSurfaceHeight = nearcast::presentation::kDefaultCanvasHeight;
     PresentationCanvasMode canvasMode = PresentationCanvasMode::Adaptive;
     std::uint32_t canvasBaseWidth = nearcast::presentation::kDefaultCanvasWidth;
     std::uint32_t canvasBaseHeight = nearcast::presentation::kDefaultCanvasHeight;
@@ -230,10 +230,9 @@ struct HidConcurrentPresentationSnapshot
     std::uint64_t rejected = 0;
     std::uint64_t lifecycleGeneration = 0;
     bool recoveryInProgress = false;
-    // Shared compositor surface. UI and Touchback use this same logical
-    // coordinate space when the negotiated source size grows beyond 720p.
-    std::uint32_t presentationSurfaceWidth = 1280;
-    std::uint32_t presentationSurfaceHeight = 720;
+    // UI and Touchback use the same logical coordinates as the compositor.
+    std::uint32_t presentationSurfaceWidth = nearcast::presentation::kDefaultCanvasWidth;
+    std::uint32_t presentationSurfaceHeight = nearcast::presentation::kDefaultCanvasHeight;
     PresentationCanvasMode canvasMode = PresentationCanvasMode::Adaptive;
     std::uint32_t canvasBaseWidth = nearcast::presentation::kDefaultCanvasWidth;
     std::uint32_t canvasBaseHeight = nearcast::presentation::kDefaultCanvasHeight;

@@ -74,7 +74,9 @@ struct PresentationControlsHost::Impl {
     FocusAdmissionNotice admissionNotice;
     HRGN sourceHitRegion=nullptr;
     bool meetingMenuOpen=false,layoutMenuOpen=false,startupFullscreen=false;
+    bool touchbackHelpOpen=false;
     PresentationTopBarOptions topBar;
+    std::atomic<std::optional<UiLanguage>> languageOverride{std::nullopt};
     unsigned captionLeftButtons=0,captionRightButtons=0;
     std::string settingsSection="input";
     std::optional<nearcast::presentation::PresentationControlTarget> lastTapTarget;
@@ -95,11 +97,13 @@ struct PresentationControlsHost::Impl {
     struct InputNoticeState {
         std::string signature;
         bool wanted=false,active=false;
+        bool wasEffective=false;
+        std::uint64_t activation=0;
         std::uint64_t announcedActivation=0;
     };
     std::map<std::string,InputNoticeState> inputNotices;
     std::map<std::string,std::pair<std::string,std::uint64_t>> inputFlashes;
-    std::string inputNotice;
+    PresentationInputNotice inputNotice;
     std::uint64_t inputNoticeUntil=0;
     std::uint64_t inputNoticeActivation=0;
     bool inputDisconnectHeld=false;
@@ -111,7 +115,12 @@ struct PresentationControlsHost::Impl {
     PresentationControls model;
     ControlsFrame frame;
     std::deque<PresentationControlCommand> commands;
-    std::vector<std::pair<std::string,bool>> acknowledgements;
+    struct Acknowledgement {
+        std::string id;
+        bool accepted;
+        std::string noticeText;
+    };
+    std::vector<Acknowledgement> acknowledgements;
     std::string lastFrame;
     std::atomic<bool> fullscreen{false};
     bool fullscreenDragRestoredWindow=false;
@@ -263,14 +272,19 @@ struct PresentationControlsHost::Impl {
         HideChromeMaterials();
         if(toastSurface)ShowWindow(toastSurface,SW_HIDE);
         if(sourceSurface){SetWindowRgn(sourceSurface,CreateRectRgn(0,0,0,0),TRUE);ShowWindow(sourceSurface,SW_HIDE);}
-        lastTapTarget.reset();lastTapSide.reset();meetingMenuOpen=false;layoutMenuOpen=false;admissionNotice={};
+        lastTapTarget.reset();lastTapSide.reset();meetingMenuOpen=false;layoutMenuOpen=false;touchbackHelpOpen=false;admissionNotice={};
         Post({{"type","frame"},{"rows",nlohmann::json::array()}});
         if(controller)controller->put_IsVisible(FALSE);
         if(main)ShowWindow(main,SW_HIDE);
     }
-    void ShowInputNotice(std::string text, std::uint64_t now, std::uint64_t activation = 0)
+    static UiLanguage ResolveLanguage(std::optional<UiLanguage> overrideLanguage)
     {
-        inputNotice = std::move(text);
+        return overrideLanguage ? *overrideLanguage : SystemUiLanguage();
+    }
+
+    void ShowInputNotice(PresentationInputNotice notice, std::uint64_t now, std::uint64_t activation = 0)
+    {
+        inputNotice = std::move(notice);
         inputNoticeActivation = activation;
         inputNoticeUntil = now + (activation ? 6000 : 4000);
     }
@@ -344,6 +358,8 @@ struct PresentationControlsHost::Impl {
         // Authentication has one automatic display surface. Main-window
         // visibility, foreground, minimization and fullscreen never route or
         // suppress a challenge, and never renew its private display lease.
+        const auto overrideLanguage=languageOverride.load();
+        const auto language=ResolveLanguage(overrideLanguage);
         const auto passwords=AirPlayPasswordEntries(latest.airplayPasswords);
         const bool pending=show&&!passwords.empty();
         const auto authNow=GetTickCount64();
@@ -371,7 +387,7 @@ struct PresentationControlsHost::Impl {
         if(!hasWebCastCode)webcastCodeUntil=0;
         webcastCodeToast.Update(window,show&&!authDisplayActive&&authNow<webcastCodeUntil,codeEntries);
         std::vector<PairingCodeEntry> fingerprintEntries;if(!trustFingerprint.empty())fingerprintEntries.push_back({"NearHub Cast device fingerprint",trustFingerprint,{}});
-        trustFingerprintToast.Update(window,show&&!authDisplayActive&&authNow<trustFingerprintUntil,fingerprintEntries);
+        trustFingerprintToast.Update(window,show&&!authDisplayActive&&authNow<trustFingerprintUntil,fingerprintEntries,language);
         POINT pointer{};
         if(IsWindowVisible(window) && !IsIconic(window) && GetCursorPos(&pointer)){
             const HWND under=WindowFromPoint(pointer);
@@ -384,8 +400,9 @@ struct PresentationControlsHost::Impl {
         model.Update(latest,client.right,client.bottom,dpi,GetTickCount64());
         auto rows=model.Rows(GetTickCount64());
         if(touchbackEnabled)for(auto& row:rows){row.visible=false;row.until=0;row.held=false;}
-        const auto language=SystemUiLanguage();
-        nlohmann::json message={{"type","frame"},{"locale",UiLanguageTag(language)},{"nativeMaterial",true},{"internalDebug",topBar.showDebug},{"rows",nlohmann::json::array()}};
+        nlohmann::json message={{"type","frame"},{"locale",UiLanguageTag(language)},
+            {"languagePreference",overrideLanguage?UiLanguageTag(*overrideLanguage):"system"},
+            {"nativeMaterial",true},{"internalDebug",topBar.showDebug},{"rows",nlohmann::json::array()}};
         HRGN region=CreateRectRgn(0,0,0,0);const double d=std::max(1U,dpi)/96.0;
         const auto top=WindowToolbarRect(client.right,client.bottom,dpi);
         const bool showLayout=ShowLayoutSelector(topBar,latest);
@@ -401,7 +418,7 @@ struct PresentationControlsHost::Impl {
         const auto inputCount=std::count_if(latest.regions.begin(),latest.regions.end(),[](const auto& row){return row.geometry.visible;});
         touchbackAvailable=true; // The receiver master switch is always available.
         if(settingsSection=="layout"&&!latest.supportsMeeting)settingsSection="input";
-        const double menuHeight=settingsSection=="input"?std::min(540.0,160.0+inputCount*340.0):(view==nearcast::presentation::MeetingView::Split?264.0:532.0);
+        const double menuHeight=44.0+(settingsSection=="input"?std::min(540.0,160.0+inputCount*340.0):(view==nearcast::presentation::MeetingView::Split?264.0:532.0));
         const auto menuRect=PresentationMenuRect(view!=nearcast::presentation::MeetingView::Split,client.right,client.bottom,dpi,menuHeight);
         const auto layoutMenuRect=PresentationLayoutMenuRect(client.right,client.bottom,dpi);
         if(lastView&&*lastView!=view&&!latest.regions.empty())viewToastUntil=GetTickCount64()+2000;
@@ -448,6 +465,9 @@ struct PresentationControlsHost::Impl {
                 {"lifecycleState",row.touchbackState},{"diagnosticReason",row.touchbackReason},{"revision",row.touchbackRevision},
                 {"inputMode",TouchbackInputModeName(row.inputMode)},{"gestureSettings",nlohmann::json::parse(TouchMouseSettingsJson(row.gestureSettings))},{"acceptedInputTypes",row.touchbackInputTypes},{"resolutionPreference","inherit"},{"resolutionState","inherit"}};
             if(!row.sourceInfoJson.empty())state["source"]=nlohmann::json::parse(row.sourceInfoJson);
+            if(!row.touchbackFirmwareNotice.empty())state["firmwareNotice"]=row.touchbackFirmwareNotice;
+            if(!SupportsTouchbackSource(row))state["unavailableNotice"]=TouchbackUnavailableText(language,row.touchbackFirmwareNotice,row.touchbackFirmwareUnknown);
+            if(const auto* key=InputControlKnownNoticeKey(row.touchbackReason))state["reasonNotice"]=ReceiverText(language,key);
             if(row.touchbackStreamId)state["streamId"]=*row.touchbackStreamId;
             if(!row.touchbackFormat.empty())state["format"]=row.touchbackFormat;
             message["touchback"]["targets"].push_back(std::move(state));
@@ -459,15 +479,25 @@ struct PresentationControlsHost::Impl {
             const std::string signature=row.touchbackState+":"+row.touchbackReason;
             auto [entry,inserted]=inputNotices.try_emplace(key);
             auto& previous=entry->second;
-            if(!inserted&&(wanted||previous.wanted||previous.active)&&previous.signature!=signature&&
-                ((row.touchbackState=="faulted"||row.touchbackState=="cleanup_blocked")||(previous.active&&!active&&!row.touchbackReason.empty()&&row.touchbackReason!="DISABLED"&&wanted))){
-                ShowInputNotice(InputControlNoticeText(row.touchbackReason,language),now);
-                inputFlashes[key]={row.touchbackState=="cleanup_blocked"?"warning":"danger",inputNoticeUntil};
+            if(previous.activation!=row.touchbackActivation){
+                previous.activation=row.touchbackActivation;
+                previous.wasEffective=false;
             }
+            const bool cleanupBlocked=row.touchbackState=="cleanup_blocked";
+            const bool releasePending=cleanupBlocked||row.touchbackState=="closing";
+            if(!inserted&&(wanted||previous.wanted||previous.active||(cleanupBlocked&&previous.activation))&&
+                previous.signature!=signature&&(row.touchbackState=="faulted"||cleanupBlocked||
+                (previous.active&&!active&&!row.touchbackReason.empty()&&row.touchbackReason!="DISABLED"&&wanted))){
+                const auto phase=releasePending?InputControlNoticePhase::ReleaseUnconfirmed:
+                    previous.wasEffective?InputControlNoticePhase::Interrupted:InputControlNoticePhase::Starting;
+                ShowInputNotice({{},InputControlNoticeKey(row.touchbackReason,phase)},now);
+                inputFlashes[key]={releasePending?"warning":"danger",inputNoticeUntil};
+            }
+            previous.wasEffective=previous.wasEffective||row.touchbackEffective;
             previous.signature=signature;previous.wanted=wanted;previous.active=active;
         }
         for(auto it=inputNotices.begin();it!=inputNotices.end();)if(!inputKeys.count(it->first)){
-            if(it->second.active||it->second.wanted)ShowInputNotice(ReceiverText(language,"noticeSourceDisconnected"),now);
+            if(it->second.active||it->second.wanted)ShowInputNotice({{},"noticeSourceDisconnected"},now);
             inputFlashes.erase(it->first);it=inputNotices.erase(it);
         }else ++it;
         if (inputNoticeActivation && std::none_of(latest.regions.begin(), latest.regions.end(), [&](const auto& row) {
@@ -480,8 +510,8 @@ struct PresentationControlsHost::Impl {
             for (const auto& row : latest.regions) {
                 if (!row.touchbackEffective || !row.touchbackActivation) continue;
                 auto& previous = inputNotices.at(targetJson(row.target).dump());
-                auto notice = TakeTouchbackCompatibilityNotice(row, previous.announcedActivation, language);
-                if (notice.empty()) continue;
+                auto notice = TakeTouchbackCompatibilityNotice(row, previous.announcedActivation);
+                if (notice.Empty()) continue;
                 ShowInputNotice(std::move(notice), now, row.touchbackActivation);
                 break;
             }
@@ -542,17 +572,37 @@ struct PresentationControlsHost::Impl {
             HRGN part=CreateRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)));
             CombineRgn(into,into,part,RGN_OR);DeleteObject(part);
         };
+        const auto subtractRect=[](HRGN from,const ControlRect& r){
+            if(r.width<=0||r.height<=0)return;
+            HRGN part=CreateRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),
+                static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)));
+            CombineRgn(from,from,part,RGN_DIFF);DeleteObject(part);
+        };
         admissionNotice.Update(latest,now);const auto notice=admissionNotice.Text(now,language);
-        const auto controlNotice=now<inputNoticeUntil?inputNotice:std::string{};
+        const auto controlNotice=now<inputNoticeUntil?inputNotice.Text(language):std::string{};
         const bool toastVisible=!controlNotice.empty()||!notice.empty()||now<viewToastUntil;
+        const bool helpAction=!controlNotice.empty()&&inputNotice.offerHelp;
+        ControlRect toastHelpButton{};
+        const auto helpRect=touchbackHelpOpen?PresentationTouchbackHelpRect(client.right,client.bottom,dpi):ControlRect{};
+        message["touchbackHelp"]={{"visible",helpRect.width>0&&helpRect.height>0},
+            {"bounds",{{"x",helpRect.x/d},{"y",helpRect.y/d},{"width",helpRect.width/d},{"height",helpRect.height/d}}}};
+        addRect(region,helpRect);
         message["viewToast"]={{"visible",toastVisible},{"text",!controlNotice.empty()?controlNotice:notice},
+            {"helpAction",helpAction},
             {"layout",view==nearcast::presentation::MeetingView::Split?"Grid layout":"Presentation layout"},
             {"view",view==nearcast::presentation::MeetingView::Focus?"Focus view":view==nearcast::presentation::MeetingView::Sidebar?"Sidebar view":""}};
         if(toastVisible){
-            const auto toast=PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty()||!controlNotice.empty());
+            const auto toast=PresentationViewToastRect(client.right,client.bottom,dpi,!notice.empty()||!controlNotice.empty(),helpAction);
             message["viewToast"]["bounds"]={{"x",toast.x/d},{"y",toast.y/d},{"width",toast.width/d},{"height",toast.height/d}};
             addRect(region,toast);addRect(toastInput,toast); // Transparent native input forwards body gestures under the toast.
+            if(helpAction){
+                const auto height=std::min(toast.height,TouchbackHelpActionHeightDip*d);
+                toastHelpButton={toast.x,toast.y+toast.height-height,toast.width,height};
+                message["viewToast"]["helpActionHeight"]=height/d;
+            }
         }
+        subtractRect(toastInput,toastHelpButton);
+        subtractRect(toastInput,helpRect);
         // Source action buttons and the settings menu win over toast forwarding.
         for(const auto& row:rows)if(row.visible||(row.until&&now<row.until+180)){
             const auto& r=row.toolbar;HRGN buttons=CreateRectRgn(static_cast<int>(std::floor(r.x)),static_cast<int>(std::floor(r.y)),static_cast<int>(std::ceil(r.x+r.width)),static_cast<int>(std::ceil(r.y+r.height)));
@@ -602,6 +652,8 @@ struct PresentationControlsHost::Impl {
             };
             if(layoutMenuOpen)excludeMenu(layoutMenuRect);
             if(meetingMenuOpen)excludeMenu(menuRect);
+            subtractRect(input,toastHelpButton);
+            subtractRect(input,helpRect);
             if(!sourceHitRegion||!EqualRgn(input,sourceHitRegion)){
                 if(sourceHitRegion)DeleteObject(sourceHitRegion);sourceHitRegion=CreateRectRgn(0,0,0,0);CombineRgn(sourceHitRegion,input,nullptr,RGN_COPY);
                 SetWindowRgn(sourceSurface,input,TRUE);
@@ -1072,6 +1124,7 @@ struct PresentationControlsHost::Impl {
             const auto* r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);ApplyCurrentThemeIcon(hwnd);self->Resize();return 0;
         }
         if(main&&(m==WM_THEMECHANGED||(m==WM_SETTINGCHANGE&&(!l||wcscmp(reinterpret_cast<const wchar_t*>(l),L"ImmersiveColorSet")==0)))){ApplyCurrentThemeIcon(hwnd);return 0;}
+        if(m==WM_KEYDOWN&&w==VK_ESCAPE&&self->touchbackHelpOpen){self->touchbackHelpOpen=false;self->Refresh();return 0;}
         if(m==WM_KEYDOWN&&w==VK_ESCAPE&&(self->layoutMenuOpen||self->meetingMenuOpen)){self->layoutMenuOpen=false;self->meetingMenuOpen=false;self->Refresh();return 0;}
         if(m==WM_KEYDOWN&&w==VK_ESCAPE&&self->TouchbackArmed()){self->ExitTouchback();self->Refresh();return 0;}
         if(m==WM_KEYDOWN&&((w==VK_F11)||(w==VK_ESCAPE&&self->fullscreen))){self->Fullscreen();return 0;}
@@ -1092,9 +1145,10 @@ struct PresentationControlsHost::Impl {
         }
         if(m==ackMessage){
             if(self->interactionClosed)return 0;
-            std::vector<std::pair<std::string,bool>> copy;
+            std::vector<Acknowledgement> copy;
             {std::lock_guard<std::mutex> lock(self->mutex);copy.swap(self->acknowledgements);}
-            for(const auto& a:copy)self->Post({{"type","ack"},{"requestId",a.first},{"accepted",a.second}});
+            for(const auto& a:copy)self->Post({{"type","ack"},{"requestId",a.id},
+                {"accepted",a.accepted},{"noticeText",a.noticeText}});
             return 0;
         }
         return DefWindowProcW(hwnd,m,w,l);
@@ -1110,8 +1164,13 @@ struct PresentationControlsHost::Impl {
         if(bytes.size()>4096)return S_OK;
         auto j=nlohmann::json::parse(bytes,nullptr,false);if(!j.is_object())return S_OK;
         if(j.value("type",std::string{})=="touchback-notice"&&j.contains("message")&&j["message"].is_string()){
-            ShowInputNotice(j["message"].get<std::string>().substr(0,240),GetTickCount64());
+            ShowInputNotice({j["message"].get<std::string>().substr(0,240)},GetTickCount64());
             if(j.contains("target")){auto request=j;request["type"]="control";request["action"]="stop";request["requestId"]="notice";if(const auto target=ParsePresentationControl(request.dump()))inputFlashes[targetJson(target->target).dump()]={"warning",inputNoticeUntil};}
+            Refresh();return S_OK;
+        }
+        if(j.value("type",std::string{})=="touchback-help"&&j.contains("open")&&j["open"].is_boolean()){
+            touchbackHelpOpen=j["open"].get<bool>();
+            if(touchbackHelpOpen){meetingMenuOpen=false;layoutMenuOpen=false;}
             Refresh();return S_OK;
         }
         if(j.value("type",std::string{})=="touchback-master"&&j.contains("enabled")&&j["enabled"].is_boolean()&&j.contains("requestId")&&j["requestId"].is_string()){
@@ -1129,11 +1188,23 @@ struct PresentationControlsHost::Impl {
             auto request=j;request["type"]="control";request["action"]="stop";
             if(auto parsed=ParsePresentationControl(request.dump())){
                 bool accepted=false;
+                std::string noticeText;
+                const bool toggling=!modeRequest&&!gestureRequest;
+                const bool enabling=toggling&&j["enabled"].get<bool>();
                 {std::lock_guard<std::mutex> lock(mutex);
-                    accepted=touchbackRequests.size()<32&&CurrentTarget(parsed->target)&&std::any_of(frame.regions.begin(),frame.regions.end(),[&](const auto& region){return region.target==parsed->target&&region.geometry.visible&&(SupportsTouchbackSource(region)||(!modeRequest&&!gestureRequest&&!j["enabled"].get<bool>()));});
-                    if(accepted)touchbackRequests.push_back({parsed->target,(modeRequest||gestureRequest)?false:j["enabled"].get<bool>(),parsed->requestId,modeRequest?ParseTouchbackInputMode(j["inputMode"].get<std::string>()):std::nullopt,gestureRequest});
+                    const auto region=std::find_if(frame.regions.begin(),frame.regions.end(),[&](const auto& row){
+                        return row.target==parsed->target&&row.geometry.visible;
+                    });
+                    if(CurrentTarget(parsed->target)&&region!=frame.regions.end()){
+                        const bool supported=SupportsTouchbackSource(*region);
+                        if(enabling&&!supported)noticeText=TouchbackUnavailableText(ResolveLanguage(languageOverride.load()),
+                            region->touchbackFirmwareNotice,region->touchbackFirmwareUnknown);
+                        accepted=touchbackRequests.size()<32&&(supported||(toggling&&!enabling));
+                    }
+                    if(accepted)touchbackRequests.push_back({parsed->target,enabling,parsed->requestId,modeRequest?ParseTouchbackInputMode(j["inputMode"].get<std::string>()):std::nullopt,gestureRequest});
                 }
-                if(!accepted){ShowInputNotice(ReceiverText(SystemUiLanguage(),"noticeSourceUnsupported"),GetTickCount64());Refresh();Post({{"type","ack"},{"requestId",parsed->requestId},{"accepted",false}});}
+                if(!accepted)Post({{"type","ack"},{"requestId",parsed->requestId},{"accepted",false},
+                    {"noticeText",noticeText}});
             }return S_OK;
         }
         if(j.value("type",nlohmann::json{})=="reveal"&&j.contains("x")&&j.contains("y")&&j["x"].is_number()&&j["y"].is_number()){
@@ -1155,6 +1226,18 @@ struct PresentationControlsHost::Impl {
         if(j.value("type",nlohmann::json{})=="meeting-menu"&&chromeShown&&topBar.showDebug&&j.contains("open")&&j["open"].is_boolean()){
             if(j.value("section",nlohmann::json{})=="layout"||j.value("section",nlohmann::json{})=="input")settingsSection=j["section"].get<std::string>();
             meetingMenuOpen=j["open"].get<bool>();if(meetingMenuOpen)layoutMenuOpen=false;chromeUntil=GetTickCount64()+chromeIdleMs;Refresh();Resize();return S_OK;
+        }
+        if(j.value("type",nlohmann::json{})=="receiver-language"){
+            if(!chromeShown||!topBar.showDebug||!meetingMenuOpen||!j.contains("language")||!j["language"].is_string())return S_OK;
+            const auto& selection=j["language"].get_ref<const std::string&>();
+            if(selection=="system")languageOverride.store(std::nullopt);
+            else {
+                const auto selected=UiLanguageForTag(selection);
+                if(selection!=UiLanguageTag(selected))return S_OK;
+                languageOverride.store(selected);
+            }
+            chromeUntil=GetTickCount64()+chromeIdleMs;
+            Refresh();return S_OK;
         }
         if(j.value("type",nlohmann::json{})=="source-expand"){
             // Use the same authoritative role transition as a source double tap.
@@ -1277,7 +1360,7 @@ struct PresentationControlsHost::Impl {
                             EventRegistrationToken token{};
                             controller->add_AcceleratorKeyPressed(Callback<ICoreWebView2AcceleratorKeyPressedEventHandler>([this](ICoreWebView2Controller*,ICoreWebView2AcceleratorKeyPressedEventArgs* a)->HRESULT{
                                 UINT key=0;COREWEBVIEW2_KEY_EVENT_KIND kind{};a->get_VirtualKey(&key);a->get_KeyEventKind(&kind);
-                                if(kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN&&(key==VK_F11||(key==VK_ESCAPE&&(layoutMenuOpen||meetingMenuOpen||fullscreen||TouchbackArmed())))){a->put_Handled(TRUE);PostMessageW(window,WM_KEYDOWN,key,0);}return S_OK;
+                                if(kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN&&(key==VK_F11||(key==VK_ESCAPE&&(touchbackHelpOpen||layoutMenuOpen||meetingMenuOpen||fullscreen||TouchbackArmed())))){a->put_Handled(TRUE);PostMessageW(window,WM_KEYDOWN,key,0);}return S_OK;
                             }).Get(),&token);
                             webview->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>([this](ICoreWebView2*,ICoreWebView2WebMessageReceivedEventArgs* a){return Message(a);}).Get(),&token);
                             webview->add_ProcessFailed(Callback<ICoreWebView2ProcessFailedEventHandler>([this](ICoreWebView2*,ICoreWebView2ProcessFailedEventArgs*)->HRESULT{
@@ -1340,6 +1423,9 @@ bool PresentationControlsHost::SetTopBarOptions(PresentationTopBarOptions option
         (options.showLayout?topBarLayout:0)|(options.showDebug?topBarDebug:0)|
         (options.showMinimize?topBarMinimize:0)|(options.showMaximize?topBarMaximize:0)|
         (options.showCastCode?topBarCastCode:0)|(options.showBackground?topBarBackground:0))!=0;
+}
+UiLanguage PresentationControlsHost::Language() const{
+    return Impl::ResolveLanguage(impl_->languageOverride.load());
 }
 void PresentationControlsHost::BeginShutdown(){
     impl_->SealInteraction();
@@ -1414,7 +1500,7 @@ std::string PresentationControlsHost::ScrollDiagnosticsJson()const{
 std::vector<PresentationTouchbackRequest> PresentationControlsHost::TakeTouchbackRequests(){
     std::lock_guard<std::mutex> lock(impl_->mutex);std::vector<PresentationTouchbackRequest> result;result.swap(impl_->touchbackRequests);return result;
 }
-void PresentationControlsHost::Acknowledge(const std::string& id,bool accepted){
-    std::lock_guard<std::mutex> lock(impl_->mutex);if(impl_->interactionClosed)return;impl_->acknowledgements.emplace_back(id,accepted);PostMessageW(impl_->window,ackMessage,0,0);
+void PresentationControlsHost::Acknowledge(const std::string& id,bool accepted,std::string noticeText){
+    std::lock_guard<std::mutex> lock(impl_->mutex);if(impl_->interactionClosed)return;impl_->acknowledgements.push_back({id,accepted,std::move(noticeText)});PostMessageW(impl_->window,ackMessage,0,0);
 }
 }

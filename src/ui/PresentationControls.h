@@ -63,8 +63,18 @@ struct ControlsRegion {
     bool gestureControlSupported=true;
     std::string touchbackSourcePlatform;
     std::uint64_t touchbackActivation=0;
+    std::string touchbackFirmwareNotice;
+    bool touchbackFirmwareUnknown=false;
+    bool nativeWebCastApp=false;
 };
-std::string TakeTouchbackCompatibilityNotice(const ControlsRegion&, std::uint64_t& announcedActivation, UiLanguage);
+struct PresentationInputNotice {
+    std::string text;
+    const char* localizationKey=nullptr;
+    bool offerHelp=false;
+    bool Empty() const { return !localizationKey && text.empty(); }
+    std::string Text(UiLanguage language) const { return localizationKey ? ReceiverText(language, localizationKey) : text; }
+};
+PresentationInputNotice TakeTouchbackCompatibilityNotice(const ControlsRegion&, std::uint64_t& announcedActivation);
 inline bool SupportsTouchbackSource(const ControlsRegion& region){
     return (region.protocol=="webcast"&&region.desktopSource)||(region.protocol=="hid"&&(region.touchbackSourceSupported||region.touchbackSupported));
 }
@@ -217,7 +227,9 @@ std::vector<PairingCodeEntry> PairingDisplayEntries(const ControlsFrame&,bool ai
 ControlRect PairingBannerRect(std::size_t count,double width,double height,unsigned dpi);
 ControlRect WindowToolbarRect(double width,double height,unsigned dpi);
 ControlRect AirPlayPasswordBannerRect(std::size_t count,double width,double height,unsigned dpi);
-ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice=false);
+inline constexpr double TouchbackHelpActionHeightDip=40;
+ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool hasMessage=false,bool helpAction=false);
+ControlRect PresentationTouchbackHelpRect(double width,double height,unsigned dpi);
 ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi,double requestedHeightDip=0);
 ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi);
 // Observes committed admissions, independent of resize/layout/lifecycle recovery.
@@ -226,9 +238,13 @@ public:
     void Update(const ControlsFrame&,std::uint64_t now);
     std::string Text(std::uint64_t now,UiLanguage language=UiLanguage::English) const;
 private:
+    struct Admission {
+        nearcast::presentation::SessionKey session;
+        std::string name;
+    };
     bool initialized_=false,wasFocus_=false;
     std::uint64_t lifecycle_=0,admissionFloor_=0,until_=0;
-    std::vector<std::string> protocols_;
+    std::vector<Admission> admissions_;
 };
 ControlRect WebCastWaitingRect(bool hasMedia,std::size_t pairingCount,double width,double height,unsigned dpi);
 struct SidebarShortcut {

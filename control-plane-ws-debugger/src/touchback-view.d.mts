@@ -4,7 +4,7 @@ export function parseGestureSettings(value:unknown):GestureSettings|null;
 export function sourceSummary(source:unknown):string;
 export interface TouchbackContext {
   surface?: 'receiver'|'controller'; capability?: unknown; synchronized?: boolean;
-  busy?: boolean; canSetEnabled?: boolean; canSetResolution?: boolean; canSetInputMode?: boolean; inputModeKnown?: boolean; feedback?: string;
+  busy?: boolean; masterEnabled?: boolean; canSetEnabled?: boolean; canSetResolution?: boolean; canSetInputMode?: boolean; inputModeKnown?: boolean; feedback?: string;
 }
 export interface TouchbackEntry {
   key: string; title: string; state?: Record<string,unknown>; target?: Record<string,unknown>; context?: TouchbackContext;
@@ -13,7 +13,7 @@ export interface TouchbackView {
   phase:string;label:string;tone:string;message:string;permission:string;request:string;input:string;supported:string;feedback:string;
   mode:{value:string;visible:boolean;enabled:boolean;description:string};
   gestures:{visible:boolean;enabled:boolean;value:GestureSettings;selectionHoldMs:number};
-  action:{label:string;enabled:boolean;enable:boolean};quality:{visible:boolean;enabled:boolean;preference:string;label:string};
+  action:{label:string;enabled:boolean;enable:boolean;unavailable?:boolean};quality:{visible:boolean;enabled:boolean;preference:string;label:string};
 }
 export function touchbackView(state:Record<string,unknown>|undefined,context?:TouchbackContext):TouchbackView;
 export class TouchbackPanel {

@@ -553,7 +553,7 @@ struct HidReceiverProvider::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             return {request.inventoryKey, lease.device_id, lease.session_id, session, fence,
                     droppedLifecycleEvents, parked, parkedFramesDropped, sourceRestarts, lifecycleEventsProcessed,
-                    hasRoutedVideo ? videoCastGeneration : 0, std::nullopt};
+                    hasRoutedVideo ? videoCastGeneration : 0, std::nullopt, {}};
         }
     };
 

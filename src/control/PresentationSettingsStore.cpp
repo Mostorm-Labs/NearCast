@@ -81,8 +81,9 @@ bool ValidSettings(const Json& settings, int schema, bool readLegacyCanvas=false
     }
     const auto maxWidth=readLegacyCanvas?kLegacyCanvasDimensionLimit:presentation::kCanvasMaxWidth;
     const auto maxHeight=readLegacyCanvas?kLegacyCanvasDimensionLimit:presentation::kCanvasMaxHeight;
-    return settings.value("baseWidth",presentation::kDefaultCanvasWidth)<=settings.value("maxWidth",maxWidth) &&
-        settings.value("baseHeight",presentation::kDefaultCanvasHeight)<=settings.value("maxHeight",maxHeight);
+    // The runtime fits inherited base dimensions within any saved limits.
+    return settings.value("baseWidth",1u)<=settings.value("maxWidth",maxWidth) &&
+        settings.value("baseHeight",1u)<=settings.value("maxHeight",maxHeight);
 }
 
 FileSnapshot ReadFileSnapshot(const std::filesystem::path& path) {

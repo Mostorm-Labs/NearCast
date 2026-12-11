@@ -19,15 +19,22 @@ std::uint64_t ElapsedUs(std::uint64_t time,std::uint64_t start){
 }
 }
 
-std::string TakeTouchbackCompatibilityNotice(const ControlsRegion& region,
-    std::uint64_t& announcedActivation, UiLanguage language)
+PresentationInputNotice TakeTouchbackCompatibilityNotice(const ControlsRegion& region, std::uint64_t& announcedActivation)
 {
     const auto& platform = region.touchbackSourcePlatform;
     if (!region.touchbackEffective || !region.touchbackActivation ||
-        region.touchbackActivation == announcedActivation || platform.empty() || platform == "windows") return {};
-    if (platform == "macos" && region.protocol != "hid") return {};
+        region.touchbackActivation == announcedActivation) return {};
+    if (!region.touchbackFirmwareNotice.empty()) {
+        announcedActivation = region.touchbackActivation;
+        return {region.touchbackFirmwareNotice};
+    }
+    if (platform.empty() || platform == "windows" || (platform == "macos" && region.protocol != "hid")) return {};
     announcedActivation = region.touchbackActivation;
-    return ReceiverText(language, platform == "macos" ? "noticeMacTailTouchback" : "noticeUnadaptedTouchback");
+    if (platform == "macos") {
+        // Tail can report this value for Macs, iPhones, and iPads.
+        return {{}, "noticeAppleTailTouchback", true};
+    }
+    return {{}, "noticeTouchbackLimited"};
 }
 
 std::string TouchMouseSettingsJson(const TouchMouseSettings& settings){
@@ -575,10 +582,20 @@ ControlRect WebCastWaitingRect(bool hasMedia,std::size_t,double width,double hei
     const double h=hasMedia?std::min(240*d,available):available;
     return {hasMedia?width-margin-w:margin,hasMedia?height-margin-h:top,w,h};
 }
-ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool admissionNotice){
+ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool hasMessage,bool helpAction){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
-    const double d=std::max(1U,dpi)/96.0,w=std::min((admissionNotice?520:320)*d,width),h=std::min(64*d,height);
+    const double d=std::max(1U,dpi)/96.0,w=std::min((hasMessage?520:320)*d,width);
+    const double messageHeight=hasMessage&&w<420*d?88:64;
+    const double h=std::min((messageHeight+(helpAction?TouchbackHelpActionHeightDip:0))*d,height);
     return {(width-w)/2,std::max(0.0,height-28*d-h),w,h};
+}
+ControlRect PresentationTouchbackHelpRect(double width,double height,unsigned dpi)
+{
+    const double d=std::max(1U,dpi)/96.0;
+    const double margin=12*d;
+    if(!std::isfinite(width)||!std::isfinite(height)||width<=2*margin||height<=2*margin)return {};
+    const double w=std::min(500*d,width-2*margin),h=std::min(440*d,height-2*margin);
+    return {(width-w)/2,(height-h)/2,w,h};
 }
 ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi,double requestedHeightDip){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
@@ -598,25 +615,39 @@ void FocusAdmissionNotice::Update(const ControlsFrame& frame,std::uint64_t now){
     const bool focus=frame.supportsMeeting&&frame.meeting.enabled&&frame.primary&&frame.meetingView==MeetingView::Focus;
     const auto lifecycle=frame.regions.empty()?lifecycle_:frame.regions.front().target.lifecycleGeneration;
     const bool baseline=!initialized_||lifecycle!=lifecycle_;
-    if(baseline){admissionFloor_=0;protocols_.clear();until_=0;}
-    if(!focus||!wasFocus_||now>=until_){protocols_.clear();until_=0;}
+    if(baseline){admissionFloor_=0;admissions_.clear();until_=0;}
+    if(!focus||!wasFocus_||now>=until_){admissions_.clear();until_=0;}
     auto floor=admissionFloor_;
     for(const auto& region:frame.regions)if(region.admissionSequence){
         floor=std::max(floor,*region.admissionSequence);
+        const auto existing=std::find_if(admissions_.begin(),admissions_.end(),[&](const auto& admission){
+            return admission.session==region.target.session;
+        });
+        // Some WebCast senders declare their app identity after their first frame.
+        if(existing!=admissions_.end()&&region.protocol=="webcast"&&region.nativeWebCastApp)
+            existing->name="NearHub Cast";
         if(!baseline&&wasFocus_&&focus&&*region.admissionSequence>admissionFloor_&&
            region.target.session!=*frame.primary&&!region.geometry.visible){
-            const std::string protocol=region.protocol=="hid"?"NearHub Cast":region.protocol=="airplay"?"AirPlay":region.protocol=="webcast"?"WebCast":"";
-            if(!protocol.empty()){
-                if(std::find(protocols_.begin(),protocols_.end(),protocol)==protocols_.end())protocols_.push_back(protocol);
-                until_=now+5000;
-            }
+            const char* name=region.protocol=="hid"?"NearHub Cast Device":region.protocol=="airplay"?"AirPlay":
+                region.protocol=="webcast"?(region.nativeWebCastApp?"NearHub Cast":"WebCast"):nullptr;
+            if(!name)continue;
+            if(existing==admissions_.end())admissions_.push_back({region.target.session,name});
+            else existing->name=name;
+            until_=now+5000;
         }
     }
     admissionFloor_=floor;lifecycle_=lifecycle;initialized_=true;wasFocus_=focus;
 }
 std::string FocusAdmissionNotice::Text(std::uint64_t now,UiLanguage language)const{
-    if(now>=until_||protocols_.empty())return {};
-    std::string text;for(const auto& protocol:protocols_){if(!text.empty())text+=" / ";text+=protocol;}
+    if(now>=until_||admissions_.empty())return {};
+    std::vector<std::string_view> names;
+    std::string text;
+    for(const auto& admission:admissions_){
+        if(std::find(names.begin(),names.end(),admission.name)!=names.end())continue;
+        names.push_back(admission.name);
+        if(!text.empty())text+=" / ";
+        text+=admission.name;
+    }
     return ReceiverText(language,"noticeNewSourceJoined",text);
 }
 std::optional<PresentationWindowAction> ParsePresentationWindowAction(const std::string& text){

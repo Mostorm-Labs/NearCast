@@ -16,7 +16,7 @@ Unified RX 是接收端偏好的保存方。配置文件位于
 | 控制面 - 局域网监听 | 关闭，只监听 `127.0.0.1` | `--control-lan` 或 `--control-bind <地址>` | `cast.setReceiverSettings` 的 `controlListenOnLan`，接收布尔值，开启后下次启动监听 `0.0.0.0` |
 | 反控 - 总开关 | 关闭 | 读取 RX 保存的总开关 | 接收端设置页或回环控制面的 `cast.setTouchbackMaster`，即时应用并保存 |
 | 呈现 - 布局、音频与画布 | 见启动合同与能力回报 | 仍接受已有呈现参数，本次运行覆盖 | `cast.setPresentationSettings`，按能力中声明的即时或重启生效 |
-| 画布 - 基准与上限 | 基准 1280×720，上限 1920×1080 | 读取 RX 的画布偏好 | `cast.setPresentationSettings` 写入 `baseWidth`、`baseHeight`、`maxWidth` 或 `maxHeight` |
+| 画布 - 基准与上限 | 基准和上限均为 1920×1080 | 读取 RX 的画布偏好 | `cast.setPresentationSettings` 写入 `baseWidth`、`baseHeight`、`maxWidth` 或 `maxHeight` |
 | 窗口 - 顶部元素出现方式 | 点击画面后显示，空闲 4 秒后隐藏 | 读取 RX 的窗口偏好 | `topBarTrigger` - `canvas-click` 点击画面任意位置、`top-click` 点击画面顶部、`always` 常显、`none` 不显示，即时生效。两种点击模式都在空闲 4 秒后隐藏 |
 | 窗口 - 布局选择按钮 | 显示 | 读取 RX 的窗口偏好 | `topBarShowLayout` - 布尔值，即时生效 |
 | 窗口 - 调试设置按钮 | 不显示 | 读取 RX 的窗口偏好 | `topBarShowDebug` - 布尔值，即时生效 |

@@ -89,6 +89,7 @@ public:
     virtual void authenticationChanged(const ProtocolAuthenticationEvent&) noexcept {}
     virtual void closed(const ProtocolSession&) noexcept {}
     virtual void audioFormat(const ProtocolSession&, const ProtocolAudioFormat&) noexcept {}
+    virtual void audioVolumeChanged(const ProtocolSession&, float decibels) noexcept {}
     virtual void videoFormat(const ProtocolSession&, const ProtocolVideoFormat&) noexcept {}
     virtual void onAudio(const ProtocolSession&, const ProtocolAudioFormat&, const ProtocolMediaUnit&) noexcept {}
     virtual void onVideo(const ProtocolSession&, const ProtocolVideoFormat&, const ProtocolMediaUnit&) noexcept {}

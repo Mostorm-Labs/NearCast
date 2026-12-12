@@ -87,10 +87,13 @@ void providerToSharedOutput() {
     auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();
     HidUnifiedPresentationOptions options; options.outputMode=PresentationOutputMode::SyntheticTest;
     options.presentationCapacity=2; options.mediaDiagnostics=true;
+    options.audioMixMode=nearcast::presentation::AudioMixMode::Mix;
+    options.meeting.audioFollow=false;
     require(runtime->Start(options),"one shared video/audio graph");
     AirPlayReceiverProvider provider(runtime,nullptr,16,1024*1024);
     ProtocolSession a,b; a.id=1; b.id=2; a.generation=b.generation=1;
     require(provider.admit(a) && provider.admit(b),"independent sessions accepted");
+    provider.audioVolumeChanged(a,-20.0f);
     ProtocolVideoFormat fa,fb; fa.codec=fb.codec=ProtocolVideoFormat::Codec::H264;
     fa.sizeValid=fb.sizeValid=true; fa.sourceWidth=64;fa.sourceHeight=96;fb.sourceWidth=128;fb.sourceHeight=72;
     ProtocolAudioFormat af; af.compressionType=1;af.sampleRate=44100;
@@ -135,8 +138,34 @@ void providerToSharedOutput() {
             aa->audioBranch && aa->audioBranch->branchPcm.buffers>0,"actual H264 decoder and PCM mixer ingress advance");
     require(state.audioPipeline.mixed.buffers>state.audioPipeline.mixed.gapBuffers &&
             state.audioPipeline.sinkInput.buffers>0,"shared mixer reaches sink with non-GAP buffers");
+    const nearcast::presentation::SessionKey keyA{"airplay:"+std::to_string(a.id),1};
+    const nearcast::presentation::SessionKey keyB{"airplay:"+std::to_string(b.id),1};
+    const auto expectGains=[&](double expectedA,double expectedB,const char* reason){
+        airplay_test::waitFor([&]{
+            const auto left=runtime->SessionSnapshot(keyA),right=runtime->SessionSnapshot(keyB);
+            return left&&right&&left->audioBranch&&right->audioBranch&&
+                std::abs(left->audioBranch->audioGain-expectedA)<1e-8&&
+                std::abs(right->audioBranch->audioGain-expectedB)<1e-8;
+        },reason);
+    };
+    expectGains(.05,.5,"pre-media -20 dB attenuates only the matching AirPlay mixer branch");
+    provider.audioVolumeChanged(a,-144.0f);
+    expectGains(0.0,.5,"sender mute leaves the other AirPlay branch audible");
+    require(runtime->SetMasterMuted(true),"RX master mute can still silence both inputs");
+    provider.audioVolumeChanged(a,-6.0f);
+    require(provider.WaitForIdle(),"accept the sender's new gain during master mute");
+    expectGains(0.0,0.0,"sender volume does not override RX master mute");
+    require(runtime->SetMasterMuted(false),"restore receiver mix");
+    expectGains(.5*std::pow(10.0,-6.0/20.0),.5,"unmuting RX restores the latest sender gain");
+    require(runtime->SetAudioEnabled(keyA,false),"RX can mute the selected AirPlay stream");
+    provider.audioVolumeChanged(a,0.0f);
+    require(provider.WaitForIdle(),"accept the sender's new gain during per-source mute");
+    expectGains(0.0,1.0,"full sender volume does not override RX per-source mute");
+    require(runtime->SetAudioEnabled(keyA,true),"unmute the selected AirPlay stream");
+    expectGains(.5,.5,"re-enabling the AirPlay stream uses the latest sender volume");
     const auto epoch=state.videoPipeline.pipelineEpoch;
     provider.discontinuity(a,"flush",0);provider.closed(a);
+    provider.audioVolumeChanged(a,-144.0f);
     require(provider.WaitForIdle(),"close one session asynchronously");
     const auto before=runtime->Snapshot().submittedVideo;
     for(unsigned i=42;i<54;++i) {send(b,fb,bv[i%12],i);std::this_thread::sleep_for(std::chrono::milliseconds(33));}

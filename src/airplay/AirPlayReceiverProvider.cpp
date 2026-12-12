@@ -8,6 +8,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 namespace nearcast::airplay {
 using namespace nearcast::media;
 using namespace nearcast::media::gstreamer::presentation;
@@ -82,6 +83,7 @@ struct AirPlayReceiverProvider::Impl {
         bool published{},closed{};
         std::optional<nearcast::presentation::SessionKey> session;
         nearcast::presentation::ReceiverFence fence;
+        std::optional<double> pendingAudioGain;
         EncodedMediaDescriptor inputVideo,inputAudio;
         std::optional<EncodedMediaDescriptor> openedVideo,openedAudio;
         uint64_t videoGeneration{},audioGeneration{};
@@ -105,9 +107,11 @@ struct AirPlayReceiverProvider::Impl {
         if(!runtime) throw std::invalid_argument("AirPlay provider requires an injected Unified runtime");
         worker=std::thread([this]{run();});
     }
+    static bool hasWork(const Record& r) {
+        return r.closed || (r.published && (!r.frames.empty() || (r.session && r.pendingAudioGain)));
+    }
     bool pending() const {
-        for(const auto& e:records) if(e.second->closed ||
-            (e.second->published && !e.second->frames.empty())) return true;
+        for(const auto& e:records) if(hasWork(*e.second)) return true;
         return false;
     }
     void enqueue(const ProtocolSession& s,EncodedMediaDescriptor d,const ProtocolMediaUnit& u) {
@@ -136,28 +140,41 @@ struct AirPlayReceiverProvider::Impl {
     }
     void run() {
         for(;;) {
-            std::shared_ptr<Record> record; Frame frame; bool closing=false;
+            std::shared_ptr<Record> record;
+            std::optional<Frame> frame;
+            std::optional<double> gain;
+            bool closing=false;
             {
                 std::unique_lock<std::mutex> lock(mutex);
                 wake.wait(lock,[this]{return stop || pending();});
                 if(stop && records.empty()) break;
                 auto choose=[&](auto begin,auto end) {
-                    for(auto i=begin;i!=end;++i) if(i->second->closed ||
-                        (i->second->published && !i->second->frames.empty())) return i;
+                    for(auto i=begin;i!=end;++i) if(hasWork(*i->second)) return i;
                     return records.end();
                 };
                 auto found=choose(records.upper_bound(previous),records.end());
                 if(found==records.end()) found=choose(records.begin(),records.upper_bound(previous));
                 if(found==records.end()) continue;
                 previous=found->first; record=found->second; closing=record->closed;
-                if(closing) { records.erase(found); }
-                else { frame=std::move(record->frames.front()); record->frames.pop_front(); bytes-=frame.chunk.data.size(); }
+                if(closing) {
+                    records.erase(found);
+                } else {
+                    if(record->session) gain=std::exchange(record->pendingAudioGain,std::nullopt);
+                    if(!record->frames.empty()) {
+                        frame=std::move(record->frames.front());
+                        record->frames.pop_front();
+                        bytes-=frame->chunk.data.size();
+                    }
+                }
                 busy=true;
             }
             if(closing) {
                 if(record->session) runtime->CloseReceiverSession(*record->session,record->fence);
             } else {
-                try { process(*record,frame); }
+                try {
+                    if(gain) runtime->SetSourceAudioGain(*record->session,record->fence,*gain);
+                    if(frame) process(*record,*frame);
+                }
                 catch(...) { std::lock_guard<std::mutex> lock(mutex); ++rejected; }
             }
             { std::lock_guard<std::mutex> lock(mutex); busy=false; idle.notify_all(); }
@@ -179,11 +196,16 @@ struct AirPlayReceiverProvider::Impl {
             const auto openedSession=runtime->OpenReceiverSession({"airplay","airplay-service","airplay:"+std::to_string(r.input.id),
                 r.input.generation,""},r.fence);
             bool closing;
+            std::optional<double> initialGain;
             { std::lock_guard<std::mutex> lock(mutex);closing=r.closed;
-              if(!closing) r.session=openedSession;
+              if(!closing && openedSession) {
+                  r.session=openedSession;
+                  initialGain=std::exchange(r.pendingAudioGain,std::nullopt);
+              }
               if(!openedSession) ++rejected; }
             if(closing) { if(openedSession) runtime->CloseReceiverSession(*openedSession,r.fence);return; }
             if(!openedSession) return;
+            if(initialGain) runtime->SetSourceAudioGain(*openedSession,r.fence,*initialGain);
         }
         f.descriptor.key.sessionId=r.session->id; f.chunk.key=f.descriptor.key;
         auto& opened=f.descriptor.kind==EncodedMediaKind::Video?r.openedVideo:r.openedAudio;
@@ -225,6 +247,17 @@ void AirPlayReceiverProvider::closed(const ProtocolSession& s) noexcept {
       if(i!=impl_->records.end()) { i->second->closed=true;
         for(auto& f:i->second->frames) impl_->bytes-=f.chunk.data.size(); i->second->frames.clear(); } }
     impl_->wake.notify_one(); if(impl_->observer) impl_->observer->closed(s);
+}
+void AirPlayReceiverProvider::audioVolumeChanged(const ProtocolSession& s,float decibels) noexcept {
+    if(!std::isfinite(decibels)) return;
+    const double gain=decibels<=-144.0f ? 0.0 : std::pow(10.0,std::min(decibels,0.0f)/20.0);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        const auto i=impl_->records.find({s.id,s.generation});
+        if(impl_->stop || i==impl_->records.end() || i->second->closed) return;
+        i->second->pendingAudioGain=gain;
+    }
+    impl_->wake.notify_one();
 }
 void AirPlayReceiverProvider::onAudio(const ProtocolSession& s,const ProtocolAudioFormat& f,const ProtocolMediaUnit& u) noexcept {
     try { auto d=AirPlayAudioDescriptor(f); if(d) impl_->enqueue(s,std::move(*d),u);

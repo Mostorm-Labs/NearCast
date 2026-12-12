@@ -48,6 +48,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         std::optional<PresentationBranchHandle> audioHandle;
         std::optional<EncodedMediaDescriptor> videoDescriptor;
         std::optional<EncodedMediaDescriptor> audioDescriptor;
+        double sourceAudioGain = 1.0;
         std::uint64_t lastVideoTargetNs = 0;
         std::uint64_t lastAudioTargetNs = 0;
     };
@@ -578,7 +579,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             audioStates.push_back(
                 nearcast::presentation::AudioSessionState{session, true, ready, true});
         }
-        const auto effective = audioPolicy.Evaluate(audioStates,
+        auto effective = audioPolicy.Evaluate(audioStates,
             nearcast::presentation::AudioPlatformCapability{options.presentationCapacity});
         std::vector<AudioBranchParticipation> participation;
         // A video EOS can withdraw presentation while its independent audio
@@ -590,12 +591,15 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             const auto branch = audio->Branch(*runtimeState->audioHandle);
             if (!branch || (branch->state != BranchLifecycleState::Ready &&
                             branch->state != BranchLifecycleState::Active)) continue;
-            const bool audible = std::find(
-                effective.audibleSessions.begin(), effective.audibleSessions.end(),
-                runtimeState->session) != effective.audibleSessions.end();
-            const auto index=std::find(effective.audibleSessions.begin(),effective.audibleSessions.end(),runtimeState->session)-effective.audibleSessions.begin();
-            participation.push_back(AudioBranchParticipation{*runtimeState->audioHandle,audible,
-                audible?effective.gains[static_cast<std::size_t>(index)]:0.0});
+            const auto selected=std::find(effective.audibleSessions.begin(),effective.audibleSessions.end(),runtimeState->session);
+            const bool audible=selected!=effective.audibleSessions.end();
+            double gain=0.0;
+            if(audible) {
+                auto& applied=effective.gains[static_cast<std::size_t>(selected-effective.audibleSessions.begin())];
+                applied*=runtimeState->sourceAudioGain;
+                gain=applied;
+            }
+            participation.push_back(AudioBranchParticipation{*runtimeState->audioHandle,audible,gain});
         }
         if (participation.empty()) {
             audibleSessions.clear();
@@ -1617,6 +1621,20 @@ bool HidConcurrentPresentationRuntime::SetAudioEnabled(const SessionKey& session
         !runtime_->Find(session) || std::find(presented.begin(),presented.end(),session)==presented.end() ||
         !runtime_->audioPolicy.SetSessionEnabled(session,enabled)) return false;
     runtime_->ApplyAudioPolicyLocked(presented);
+    return true;
+}
+
+bool HidConcurrentPresentationRuntime::SetSourceAudioGain(
+    const SessionKey& session, const ReceiverFence& receiverFence, double gain)
+{
+    if (!std::isfinite(gain) || gain < 0.0 || gain > 1.0) return false;
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    auto* state = runtime_->Find(session);
+    if (!runtime_->started || !state || !RuntimeImpl::Current(*state, receiverFence)) return false;
+    if (state->sourceAudioGain != gain) {
+        state->sourceAudioGain = gain;
+        runtime_->RequestPresentationPoll();
+    }
     return true;
 }
 

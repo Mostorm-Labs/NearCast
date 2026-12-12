@@ -115,6 +115,7 @@ struct Observation : ProtocolObserver {
     std::mutex mutex;
     std::vector<ProtocolSession> live, ended;
     std::vector<Frame> frames;
+    std::map<std::pair<uint64_t,uint64_t>, float> volumeChanges;
     unsigned limit = 2;
     bool lateCallback{};
     std::atomic<unsigned> controlEvents{0};
@@ -144,6 +145,15 @@ struct Observation : ProtocolObserver {
     }
     void onAudio(const ProtocolSession& s, const ProtocolAudioFormat&, const ProtocolMediaUnit& u) noexcept override { receive(s, u, false); }
     void onVideo(const ProtocolSession& s, const ProtocolVideoFormat&, const ProtocolMediaUnit& u) noexcept override { receive(s, u, true); }
+    void audioVolumeChanged(const ProtocolSession& s, float decibels) noexcept override {
+        std::lock_guard<std::mutex> lock(mutex);
+        volumeChanges[{s.id,s.generation}] = decibels;
+    }
+    bool observedVolume(uint64_t id, uint64_t generation, double decibels) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found = volumeChanges.find({id,generation});
+        return found != volumeChanges.end() && found->second == decibels;
+    }
     size_t count(uint64_t id, bool video) {
         std::lock_guard<std::mutex> lock(mutex);
         return std::count_if(frames.begin(), frames.end(), [&](const auto& f) { return f.id == id && f.video == video; });
@@ -204,6 +214,25 @@ void mediaIsolationAndService() {
         require(s.video.sizeValid && s.video.displayWidth == (isA ? 1920 : 750) &&
                 s.video.codec == ProtocolVideoFormat::Codec::H264, "per-session reported dimensions/codec");
     }
+    const std::string volumeHeaders = "Content-Type: text/parameters\r\n";
+    const auto reportsVolume = [&](Client& peer, double expected) {
+        const auto response = peer.request("GET_PARAMETER", "/stream", "volume\r\n", volumeHeaders);
+        return response.status == 200 && response.body.rfind("volume: ", 0) == 0 &&
+            std::stod(response.body.substr(8)) == expected;
+    };
+    const auto setAndObserveVolume = [&](double db) {
+        require(a.request("SET_PARAMETER", "/stream", "volume: " + std::to_string(db) + "\r\n",
+                          volumeHeaders).status == 200, "active AirPlay audio accepts sender volume");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        do {
+            if (reportsVolume(a, db) && o.observedVolume(aId, 1, db)) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        } while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    const bool reducedVolume = setAndObserveVolume(-20.0);
+    const bool senderMute = setAndObserveVolume(-144.0);
+    const bool independentVolume = reportsVolume(b, 0.0);
     const auto bAudioBefore = o.count(bId, false), bVideoBefore = o.count(bId, true);
     require(a.request("FLUSH", "/stream").status == 200, "A flush handled");
     require(a.request("TEARDOWN", "/stream", binary(plist_new_dict())).status == 200, "A full teardown handled");
@@ -212,11 +241,14 @@ void mediaIsolationAndService() {
     b.video(0x42, 2000); b.audio(0x32, 2, 88200, 2000);
     waitFor([&]{return o.count(bId, false) > bAudioBefore && o.count(bId, true) > bVideoBefore;}, "B media continues after A teardown");
     require(a.setup("A-again").status == 200, "new media generation on ended transport");
+    const bool resetVolume = reportsVolume(a, 0.0);
     auto newSnapshots = service.snapshots();
     auto restarted = std::find_if(newSnapshots.begin(), newSnapshots.end(), [&](const auto& s){return s.session.verifiedPeerKey == a.publicKey;});
     require(restarted != newSnapshots.end() && restarted->session.id != aId && restarted->session.generation == 2,
             "new media identity/generation never aliases queued old media");
     a.videoSocket.close(); b.videoSocket.close(); service.stop(); service.stop();
+    require(reducedVolume && senderMute, "AirPlay volume reaches the session observer and GET_PARAMETER readback");
+    require(independentVolume && resetVolume, "sender volume is scoped to its session generation");
     {
         std::lock_guard<std::mutex> lock(o.mutex);
         require(o.live.empty() && o.ended.size() == 3 && !o.lateCallback, "exactly-once close after callbacks drain");

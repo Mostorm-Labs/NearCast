@@ -19,6 +19,7 @@ public:
     ~AirPlayReceiverProvider();
     bool admit(const ProtocolSession&) noexcept override;
     void closed(const ProtocolSession&) noexcept override;
+    void audioVolumeChanged(const ProtocolSession&, float decibels) noexcept override;
     void onAudio(const ProtocolSession&, const ProtocolAudioFormat&, const ProtocolMediaUnit&) noexcept override;
     void onVideo(const ProtocolSession&, const ProtocolVideoFormat&, const ProtocolMediaUnit&) noexcept override;
     void discontinuity(const ProtocolSession&, const char*, int) noexcept override;

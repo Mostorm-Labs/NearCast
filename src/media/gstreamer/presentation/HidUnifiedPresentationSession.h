@@ -332,6 +332,9 @@ class HidConcurrentPresentationRuntime
     bool SetCanvasMode(PresentationCanvasMode mode);
     bool SetCanvasDimension(const std::string& field, std::uint32_t value);
     bool SetAudioEnabled(const nearcast::presentation::SessionKey& session, bool enabled);
+    // Source attenuation composes with the receiver's own mute and mix policy.
+    bool SetSourceAudioGain(const nearcast::presentation::SessionKey&,
+        const nearcast::presentation::ReceiverFence&, double gain);
     bool ApplyPresentationControl(const nearcast::presentation::PresentationControlTarget& target,
         nearcast::presentation::PresentationControlAction action, bool enabled = false);
     PresentationMutationResult ApplyPresentationControlDetailed(

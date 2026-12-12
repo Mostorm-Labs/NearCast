@@ -31,6 +31,7 @@ struct AirPlayProtocolService::Impl {
         uint64_t connectionId;
         uint64_t candidateId;
         mutable std::mutex mutex;
+        float audioVolumeDb = 0.0f;
         bool active{};
         bool disconnecting{}; // Latched until this transport's scope is released.
         bool needsFreshAttempt{}; // HTTP owner only, after complete media teardown.
@@ -299,8 +300,16 @@ struct AirPlayProtocolService::Impl {
             if(!c.authorizedCandidateId)c.owner.observer.authenticationChanged({c.candidateId,0,0,ProtocolAuthenticationEvent::State::Authenticated,"peerVerified"});
             // Stop-all can latch this transport while admission reserves the
             // external graph. Recheck and roll that reservation back precisely.
-            {std::lock_guard<std::mutex> lock(c.mutex);
-                if(!c.disconnecting){c.snapshot = std::move(fresh); c.active = true;c.accessRotatedForPresentation=false; return 0;}}
+            {
+                std::lock_guard<std::mutex> lock(c.mutex);
+                if (!c.disconnecting) {
+                    c.snapshot = std::move(fresh);
+                    c.audioVolumeDb = 0.0f;
+                    c.active = true;
+                    c.accessRotatedForPresentation = false;
+                    return 0;
+                }
+            }
             c.owner.observer.closed(fresh.session);return -1;
         } catch (...) { return -1; }
     }
@@ -390,7 +399,21 @@ struct AirPlayProtocolService::Impl {
     static void pause(void* c) noexcept { discontinuity(c, "video-pause", 0); }
     static void resume(void* c) noexcept { discontinuity(c, "video-resume", 0); }
     static void feedback(void*) noexcept {}
-    static void volume(void*, float) noexcept {} // No output owner in this service.
+    static void volume(void* cls, float decibels) noexcept {
+        if (!std::isfinite(decibels)) return;
+        auto& c = context(cls);
+        {
+            std::lock_guard<std::mutex> lock(c.mutex);
+            if (!c.active || c.disconnecting || c.audioVolumeDb == decibels) return;
+            c.audioVolumeDb = decibels;
+        }
+        c.owner.observer.audioVolumeChanged(c.snapshot.session, decibels);
+    }
+    static double reportedVolume(void* cls) noexcept {
+        auto& c = context(cls);
+        std::lock_guard<std::mutex> lock(c.mutex);
+        return c.active ? c.audioVolumeDb : 0.0;
+    }
     static void control(void* cls, const raop_control_diagnostic_t* input) noexcept {
         if (!input) return;
         // The versioned native seam contains enum values, never input strings.
@@ -423,6 +446,7 @@ struct AirPlayProtocolService::Impl {
             output->audio_flush = audioFlush; output->video_flush = videoFlush; output->conn_reset = reset;
             output->video_reset = videoReset; output->video_pause = pause; output->video_resume = resume;
             output->audio_set_volume = volume;
+            output->audio_set_client_volume = reportedVolume;
             output->passwd = password;
             if (owner.controlDiagnostics) output->control_diagnostic = control;
             if (owner.randomPassword) {

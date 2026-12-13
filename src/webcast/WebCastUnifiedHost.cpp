@@ -14,6 +14,7 @@
 namespace nearcast::webcast {
 namespace {
 constexpr auto kControlCloseTimeout = std::chrono::seconds(1);
+constexpr auto kShareSelectionTimeout = std::chrono::minutes(1);
 std::uint64_t nowMs(){return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
 std::uint32_t newInputSeed(){try{return std::random_device{}();}catch(...){return static_cast<std::uint32_t>(nowMs());}}
 using Key=std::pair<std::string,std::uint64_t>;
@@ -46,7 +47,8 @@ struct WebCastUnifiedHost::Impl {
     std::map<Key,std::unique_ptr<WebCastInputPeer>> inputPeers;
     std::unique_ptr<WebCastTransport> transport;
     std::map<Key,std::unique_ptr<GstWebRtcReceiver>> peers;
-    std::set<Key> presented,pendingCodeRefresh,waitingForShare,stoppedShares;
+    std::set<Key> presented,pendingCodeRefresh,stoppedShares;
+    std::map<Key,std::optional<std::chrono::steady_clock::time_point>> waitingForShare;
     std::mutex reapMutex;std::condition_variable reapWake;std::deque<RetiredPeer> retired;
     std::thread reaper;std::atomic<std::size_t> reaping{0};bool reapStop=false;
     bool started=false,stopped=false,socketOpen=false;
@@ -149,8 +151,17 @@ struct WebCastUnifiedHost::Impl {
                     const bool sharing=effect.payload.at("sharing").get<bool>();
                     diagnostic(sharing?"share_started":"share_stopped");
                     i->second->SetSharing(sharing);provider.SetSharing(effect.peer,sharing);
-                    if(!sharing){stoppedShares.insert(mapKey(effect.peer));waitingForShare.insert(mapKey(effect.peer));presented.erase(mapKey(effect.peer));pendingCodeRefresh.erase(mapKey(effect.peer));}
-                    else stoppedShares.erase(mapKey(effect.peer));
+                    const auto key = mapKey(effect.peer);
+                    if (!sharing) {
+                        stoppedShares.insert(key);
+                        waitingForShare.try_emplace(key);
+                        presented.erase(key);
+                        pendingCodeRefresh.erase(key);
+                    } else {
+                        stoppedShares.erase(key);
+                        const auto waiting = waitingForShare.find(key);
+                        if (waiting != waitingForShare.end()) waiting->second.reset();
+                    }
                 }break;
             case EffectKind::PeerOpened:{
                 if(peers.size()>=maxPeers||reaping>=17||!provider.Open(effect.peer)){fault("peer_admission_limit");append(signaling.Retire(effect.peer));break;}
@@ -167,6 +178,23 @@ struct WebCastUnifiedHost::Impl {
             }
         }
         if(!pending.empty())++counters.faults;
+    }
+    void ExpireShareSelections(std::chrono::steady_clock::time_point now) {
+        std::vector<PeerKey> expired;
+        for (auto& [key, deadline] : waitingForShare) {
+            PeerKey peer{key.first, key.second};
+            const auto selection = signaling.ShareSelection(peer);
+            // Selection can be confirmed while the decoder is still priming.
+            // Older senders can establish it by delivering video.
+            const bool selected = selection ? *selection : peers.at(key)->Snapshot().videoBuffers != 0;
+            if (selected) deadline.reset();
+            else if (!deadline) deadline = now + kShareSelectionTimeout;
+            else if (now >= *deadline) expired.push_back(std::move(peer));
+        }
+        for (const auto& peer : expired) {
+            diagnostic("share_selection_timeout");
+            apply(signaling.Retire(peer));
+        }
     }
 };
 WebCastUnifiedHost::WebCastUnifiedHost(std::shared_ptr<WebCastReceiverProvider::Runtime> r,TransportFactory f,std::string endpoint):impl_(std::make_unique<Impl>(std::move(r),std::move(f),std::move(endpoint))){}
@@ -193,7 +221,7 @@ void WebCastUnifiedHost::SetDisplayName(const std::string& name){
     s.options.local.displayName=name;
     if(s.localBackend)s.localBackend->SetDisplayName(name);
 }
-void WebCastUnifiedHost::Poll(){
+void WebCastUnifiedHost::Poll(std::chrono::steady_clock::time_point shareSelectionTime){
     auto& s=*impl_;if(!s.started||s.stopped)return;
     std::deque<Impl::NetworkEvent> network;bool overflow=false;
     {std::lock_guard<std::mutex> lock(s.ingress->mutex);network.swap(s.ingress->events);s.ingress->bytes=0;overflow=s.ingress->overflow;s.ingress->overflow=false;}
@@ -213,7 +241,7 @@ void WebCastUnifiedHost::Poll(){
         auto events=i->second->Poll();for(auto& e:events){if(!s.peers.count(mapKey(key)))break;
             switch(e.kind){
             case RtcEventKind::Signal:s.apply(s.signaling.SendSignal(key,e.type,e.payload));break;
-            case RtcEventKind::ChannelOpened:s.diagnostic("control_opened");s.signaling.ChannelState(key,true);if(!s.presented.count(mapKey(key)))s.waitingForShare.insert(mapKey(key));s.prepareInput(key);break;
+            case RtcEventKind::ChannelOpened:s.diagnostic("control_opened");s.signaling.ChannelState(key,true);if(!s.presented.count(mapKey(key)))s.waitingForShare.try_emplace(mapKey(key));s.prepareInput(key);break;
             case RtcEventKind::ChannelClosed:s.diagnostic("control_closed");s.signaling.ChannelState(key,false);s.inputPeers.erase(mapKey(key));break;
             case RtcEventKind::Data:s.apply(s.signaling.ReceiveData(key,e.type));break;
             case RtcEventKind::BinaryData:{
@@ -272,6 +300,7 @@ void WebCastUnifiedHost::Poll(){
             peer->second->CloseControlChannel();
         s.inputPeers.erase(*it);it=s.presented.erase(it);
     }else ++it;
+    s.ExpireShareSelections(shareSelectionTime);
     for(auto& input:s.inputPeers)input.second->Tick(nowMs());
     if(s.socketOpen&&s.signaling.Snapshot().state==SignalingState::Ready){
         // One request per new peer generation actually presented, not per
@@ -304,7 +333,7 @@ void WebCastUnifiedHost::Poll(){
     // Independent rooms/tokens: keep existing cloud and LAN peers alive across
     // recovery. Never migrate or replay a media session into another backend.
     if(s.localBackend)s.localBackend->Poll();
-    if(s.localReceiver)s.localReceiver->Poll();
+    if(s.localReceiver)s.localReceiver->Poll(shareSelectionTime);
     if(s.localBackend)s.localBackend->UpdateAvailability(s.localReceiver&&s.localReceiver->impl_->ReadyForJoins(),s.ReadyForJoins());
 }
 bool WebCastUnifiedHost::ApplyRetention(const nearcast::presentation::RetentionRequest& r){

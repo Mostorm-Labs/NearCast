@@ -38,8 +38,13 @@ cumulative video-buffer counter is nonzero. The waiting projection is retained
 through encoded-frame receipt and decoder/compositor priming, and is removed
 only when the provider reports an actually presented session. Clearing it on
 the first RTP frame created a UI activity gap that hid the receiver window.
-The receiver does not leave the room, close the media peer,
-or require a new code. No new AXTP command or dependency changes are needed.
+
+Each peer has one minute to select a share after entering the waiting guide,
+including after an explicit stop returns it to that guide. A confirmed share
+starts media on the existing peer. Senders without the share-state message
+can confirm selection by reporting a captured surface or delivering video.
+At the deadline the receiver retires the waiting peer through the existing
+leave and server kick. The room stays available for new connections.
 
 The branch was created from origin/main 304c9d7 and subsequently fast-forwarded
 to codex/touchback-rx-joint-debug 049d17a at the user's request. Share lifecycle

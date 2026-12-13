@@ -271,6 +271,15 @@ Json WebCastSignaling::SourceInfo(const PeerKey& key)const{
     const auto it=peers_.find(key.id);
     return it!=peers_.end()&&it->second.key==key&&it->second.sourceKnown?it->second.source:UnknownWebCastSource();
 }
+std::optional<bool> WebCastSignaling::ShareSelection(const PeerKey& key) const {
+    const auto it = peers_.find(key.id);
+    if (it == peers_.end() || !(it->second.key == key)) return std::nullopt;
+    const auto& peer = it->second;
+    if (peer.shareKnown) return peer.sharing;
+    // Some web senders only report the surface returned by screen capture.
+    if (peer.sourceKnown && peer.source.at("displaySurface") != "unknown") return true;
+    return std::nullopt;
+}
 Effects WebCastSignaling::SendProductMessage(const PeerKey& key,const std::string& action,const Json& data) {
     const auto peer=Find(key);if(!peer||!peer->channelOpen||action!="nearcast-input-target"||!data.is_object())return {};
     return {{EffectKind::DataSend,key,{{"action",action},{"data",data}}}};

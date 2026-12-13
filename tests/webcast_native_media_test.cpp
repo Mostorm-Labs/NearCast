@@ -89,6 +89,11 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     }
     check(runtime->Start(out),"cloud owner injected runtime");auto wire=std::make_shared<Wire>();
     WebCastUnifiedHost host(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});WebCastHostOptions options;options.localFallback=false;options.stunServer="";
+    bool shareStopped=false,shareStarted=false;
+    options.diagnostic=[&](const std::string& reason){
+        if(reason=="share_stopped")shareStopped=true;
+        if(reason=="share_started")shareStarted=true;
+    };
     check(host.Start(options)&&wire->starts==1,"cloud owner connects opt-in transport");wire->opened();host.Poll();
     check(!wire->sent.empty()&&wire->sent.front()["type"]=="create_room","cloud owner creates room through signaling contract");wire->sent.clear();
     wire->message(R"({"type":"reconnection_token","token":"private-fixture-token"})");
@@ -99,6 +104,9 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     check(host.Snapshot().nativePeers==1&&runtime->Snapshot().sessionCount==0,"data-only join must not occupy a visible slot");
     check(host.WaitingForSharePeers().empty(),"room membership alone cannot show a connected waiting guide");
     check(wire->refreshes==0,"data-only admission is not a successful-casting refresh trigger");
+    auto shareSelectionTime=std::chrono::steady_clock::now()+1min;
+    host.Poll(shareSelectionTime);
+    check(host.Snapshot().nativePeers==1&&host.WaitingForSharePeers().empty(),"the selection deadline does not run while only room membership is known");
     Sender sender;typed_input_fixture::Server inputServer([&](const auto& bytes){sender.SendBinary(bytes);});bool sourceSent=false;
     bool senderReceivedLeave=false;
     bool checkingInitialPriming=false;
@@ -115,7 +123,7 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
             else inputServer.product(j);
         }
         if(sender.Open()&&!sourceSent){sender.Send(inputServer.sourceInfo());sender.Send(inputServer.source());sourceSent=true;}
-        host.Poll();
+        host.Poll(shareSelectionTime);
         if(checkingInitialPriming&&sender.Open()&&runtime->Snapshot().presentedSessions.empty())
             check(!host.WaitingForSharePeers().empty(),"decoder priming cannot create an empty/hideable UI frame between waiting and presentation");
         while(!wire->sent.empty()){auto j=std::move(wire->sent.front());wire->sent.pop_front();if(j["type"]=="answer")sender.Apply("answer",j["answer"]);if(j["type"]=="ice-candidate")sender.Apply("ice-candidate",j["candidate"]);}
@@ -128,8 +136,15 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     check(waitingPeer.id=="s"&&waitingPeer.generation>0&&runtime->Snapshot().sessionCount==0,"waiting guide keeps exact peer generation without fake media admission");
     auto share=[&](const char* revision,bool active){sender.Send({{"action","nearcast-share-state"},{"data",{{"version",1},{"roomId","r"},{"senderUserId","s"},{"receiverUserId","h"},{"revision",revision},{"sharing",active}}}});};
     share("0",false);
-    sender.AddMedia();if(hardware)sender.SetVideoSize(videoWidth,videoHeight);sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
+    wait([&]{return shareStopped;},"receiver observes the app's initial idle state");
+    shareSelectionTime+=59999ms;pump();
+    check(host.Snapshot().nativePeers==1,"app can select a share just before the deadline");
     share("1",true);
+    wait([&]{return shareStarted;},"receiver observes capture selection before the first frame");
+    shareSelectionTime+=1ms;pump();
+    check(host.Snapshot().nativePeers==1&&host.Snapshot().videoBuffers==0&&host.WaitingForSharePeers().size()==1,
+        "selection cancels the deadline and preserves the guide during media startup");
+    sender.AddMedia();if(hardware)sender.SetVideoSize(videoWidth,videoHeight);sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
     wait([&]{return !runtime->Snapshot().presentedSessions.empty()&&host.Snapshot().audioBuffers>10;},"actual cloud owner routes DC renegotiation into shared media");
     checkingInitialPriming=false;
     // PollPresentation above can make the renderer visible after this pump's
@@ -184,6 +199,7 @@ static void hostLifecycle(bool hardware=false,int videoWidth=160,int videoHeight
     const auto firstMedia=stopSdp.find("m=");check(firstMedia!=std::string::npos,"media offer has m-lines");
     stopSdp.insert(firstMedia,"a=x-nearcast-share-state:2 0\r\n");incoming("offer",stopOffer);
     wait([&]{return runtime->Snapshot().sessionCount==0&&host.WaitingForSharePeers().size()==1;},"stop sharing clears visible session and returns to waiting guide");
+    shareSelectionTime+=59999ms;pump();
     check(host.Snapshot().nativePeers==1&&sender.Open(),"stop sharing retains paired WebRTC/DataChannel peer");
     const auto stoppedFrames=host.Snapshot().videoBuffers;
     for(int i=0;i<40;++i){pump();std::this_thread::sleep_for(5ms);}

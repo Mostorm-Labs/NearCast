@@ -5,6 +5,7 @@
 #include "webcast/WinHttpWebSocket.h"
 #include "webcast/LocalWebCastBackend.h"
 #include "webcast/WebCastBackendObservation.h"
+#include <chrono>
 #include <functional>
 namespace nearcast::webcast {
 // Replaceable transport boundary for offline conformance tests, not a browser
@@ -54,7 +55,7 @@ public:
     ~WebCastUnifiedHost();
     bool Start(const WebCastHostOptions&);
     void SetDisplayName(const std::string& name);
-    void Poll();
+    void Poll(std::chrono::steady_clock::time_point shareSelectionTime = std::chrono::steady_clock::now());
     bool ApplyRetention(const nearcast::presentation::RetentionRequest&);
     bool SendTouchback(const nearcast::presentation::PresentationControlTarget&, const TouchbackFrame&);
     std::optional<TouchbackBinding> TouchbackBindingFor(const nearcast::presentation::PresentationControlTarget&) const;
@@ -73,8 +74,7 @@ public:
     void Stop();
     WebCastHostSnapshot Snapshot()const;
     WebCastBackendObservation BackendObservation()const;
-    // Connected data-first peers that have not delivered their first video.
-    // UI guidance only: this does not admit a media session or rotate a code.
+    // Peers shown in the waiting guide until their presentation is ready.
     std::vector<PeerKey> WaitingForSharePeers()const;
     std::string PrivatePairCode()const;
     std::string PrivateCloudPairCode()const;

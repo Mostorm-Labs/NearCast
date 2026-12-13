@@ -127,7 +127,9 @@ int main() { try {
     Json origin={{"action","nearcast-source"},{"data",{{"version",1},{"roomId","room"},{"senderUserId","a"},{"receiverUserId","host"},{"revision","1"},
         {"source",{{"platform","windows"},{"clientKind","desktop"},{"product","nearhub-cast"},{"displaySurface","monitor"}}}}}};
     check(s.SourceInfo(a).at("clientKind")=="unknown","legacy sender starts unknown");
+    check(!s.ShareSelection(a).has_value(),"data-only connection has no selected capture surface");
     check(one(s.ReceiveData(a,origin.dump()),EffectKind::SourceInfo).payload==origin["data"]["source"],"classification travels independently of input authorization");
+    check(s.ShareSelection(a)==true&&!s.ShareSelection(b).has_value(),"a captured surface confirms selection only for its own peer");
     check(s.ReceiveData(a,origin.dump()).empty(),"metadata replay is idempotent");
     auto badOrigin=origin;badOrigin["data"]["senderUserId"]="b";badOrigin["data"]["revision"]="2";
     check(s.ReceiveData(a,badOrigin.dump()).empty(),"source cannot claim another sender");
@@ -158,12 +160,14 @@ int main() { try {
     check(s.ReceiveData(a,foreignSource.dump()).empty(),"mismatched contract source rejected");
     Json share={{"action","nearcast-share-state"},{"data",{{"version",1},{"roomId","room"},{"senderUserId","a"},{"receiverUserId","host"},{"revision","0"},{"sharing",false}}}};
     check(one(s.ReceiveData(a,share.dump()),EffectKind::ShareState).payload["sharing"]==false,"initial idle share state belongs to exact admitted peer");
+    check(s.ShareSelection(a)==false,"explicit idle supersedes previously reported capture surface");
     check(s.ReceiveData(a,share.dump()).empty(),"duplicate share revision is idempotent");
     auto badShare=share;badShare["data"]["senderUserId"]="b";badShare["data"]["revision"]="1";
     check(s.ReceiveData(a,badShare.dump()).empty(),"share identity cannot claim another peer");
     for(const auto revision:{"01","-1","18446744073709551616","garbage"}){badShare=share;badShare["data"]["revision"]=revision;check(s.ReceiveData(a,badShare.dump()).empty(),"invalid decimal share revision rejected");}
     share["data"]["revision"]="1";share["data"]["sharing"]=true;
     check(one(s.ReceiveData(a,share.dump()),EffectKind::ShareState).payload["sharing"]==true,"new revision begins media without reopening peer");
+    check(s.ShareSelection(a)==true,"explicit start confirms selection before media arrives");
     s.ChannelState(a,false);s.ChannelState(a,true);
     check(s.ReceiveData(a,share.dump()).empty(),"channel replacement does not reset share revision");
     share["data"]["revision"]="2";share["data"]["sharing"]=false;
@@ -192,7 +196,7 @@ int main() { try {
     check(s.ReceiveData(a,dc.dump()).empty() && s.Retire(a).empty(), "retired handle cannot issue duplicate or stale commands");
     check(s.Receive(epoch,joined("a").dump()).empty(), "pending kick fences a premature same-ID rejoin");
     s.Receive(epoch,R"({"type":"member_left","userId":"a"})");
-    auto a2=join(s,"a"); check(a2.generation!=a.generation, "rejoin receives fresh generation");
+    auto a2=join(s,"a"); check(a2.generation!=a.generation&&!s.ShareSelection(a2).has_value(), "rejoin receives a fresh generation with no inherited selection");
     check(s.SendSignal(a,"answer",description("answer")).empty(), "old callback cannot signal new generation");
     s.Receive(epoch,R"({"type":"reconnection_token","token":"sensitive-token"})");
     check(s.SocketClosed(epoch,true).empty() && s.Snapshot().peers==2, "WSS loss alone preserves P2P peers");

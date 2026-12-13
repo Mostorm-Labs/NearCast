@@ -168,6 +168,8 @@ static void fallback(const std::filesystem::path& data){
     auto runtime=std::make_shared<HidConcurrentPresentationRuntime>();HidUnifiedPresentationOptions output;output.outputMode=PresentationOutputMode::SyntheticTest;output.presentationCapacity=2;
     check(runtime->Start(output),"shared synthetic media runtime");auto wire=std::make_shared<Wire>();WebCastUnifiedHost host(runtime,[wire]{return std::make_unique<FakeTransport>(wire);});
     WebCastHostOptions options;options.stunServer="";options.localFallbackDelayMs=0;options.local.bindAddress="127.0.0.1";options.local.port=0;options.local.dataDirectory=data;
+    unsigned openedChannels=0;
+    options.diagnostic=[&](const std::string& reason){if(reason=="control_opened")++openedChannels;};
     check(host.Start(options),"cloud-first host starts");wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"TEST","maxMembers":32})");wire->message(R"({"type":"reconnection_token","token":"fixture-cloud-only-token"})");host.Poll();
     check(host.Snapshot().cloudReady&&host.Snapshot().localRunning&&!host.Snapshot().localReady,"healthy cloud keeps one discovery listener without starting a second receiver");
     const auto discoveryPort=host.Snapshot().localPort;
@@ -176,10 +178,11 @@ static void fallback(const std::filesystem::path& data){
     auto cloudSignal=[&](const std::string& type,const Json& payload){wire->message(Json{{"type",type},{"roomId","r"},{"userId","cloud-sender"},{"hostUserId","h"},{"targetId","h"},{type=="offer"?"offer":"candidate",payload}}.dump());};
     cloudSignal("offer",cloud.Offer());Client* local=nullptr;Sender* lan=nullptr;Json joined;bool cloudStopped=false;
     auto localSignal=[&](const std::string& type,const Json& payload){local->Send({{"type",type},{"roomId",joined["roomId"]},{"userId",joined["userId"]},{"hostUserId",joined["hostUserId"]},{type=="offer"?"offer":"candidate",payload}});};
+    auto shareSelectionTime=std::chrono::steady_clock::now();
     auto pump=[&]{
         if(!cloudStopped){std::deque<Json> ice;std::deque<std::string> text;{std::lock_guard<std::mutex> lock(cloud.mutex);ice.swap(cloud.candidates);text.swap(cloud.data);}for(const auto& c:ice)cloudSignal("ice-candidate",c);for(const auto& t:text){auto j=Json::parse(t);if(j.value("action","")=="webrtc-signal")cloud.Apply(j["data"]["type"],j["data"]["payload"]);}}
         if(lan){std::deque<Json> ice;std::deque<std::string> text;{std::lock_guard<std::mutex> lock(lan->mutex);ice.swap(lan->candidates);text.swap(lan->data);}for(const auto& c:ice)localSignal("ice-candidate",c);for(const auto& t:text){auto j=Json::parse(t);if(j.value("action","")=="webrtc-signal")lan->Apply(j["data"]["type"],j["data"]["payload"]);}}
-        host.Poll();runtime->PollPresentation();
+        host.Poll(shareSelectionTime);runtime->PollPresentation();
         while(!wire->sent.empty()){auto j=wire->sent.front();wire->sent.pop_front();if(!cloudStopped){if(j["type"]=="answer")cloud.Apply("answer",j["answer"]);else if(j["type"]=="ice-candidate")cloud.Apply("ice-candidate",j["candidate"]);}}
         if(lan){while(auto answer=local->Take("answer"))lan->Apply("answer",(*answer)["answer"]);while(auto candidate=local->Take("ice-candidate"))lan->Apply("ice-candidate",(*candidate)["candidate"]);}
     };
@@ -193,9 +196,31 @@ static void fallback(const std::filesystem::path& data){
     check(host.BackendObservation().selected==WebCastBackendKind::Local&&host.BackendObservation().cloud.connectedPeers==1&&host.BackendObservation().localService==LocalWebCastServiceState::Running,"local new-join authority independent of retained cloud P2P");
     check(!host.Snapshot().cloudReady&&host.PrivatePairCode()==host.PrivateLocalPairCode()&&!host.PrivateLocalSenderUrls().empty(),"offline UI code and address belong to local authority");
     Client sender("wss://localhost:"+std::to_string(host.Snapshot().localPort)+"/?role=sender",data/"local-cert.pem");local=&sender;std::optional<Json> received;
-    wait([&]{received=sender.Take("connected");return received.has_value();},"actual local sender WSS");sender.Send({{"type","join"},{"pairCode",host.PrivateLocalPairCode()},{"name","LAN fixture"}});
-    wait([&]{received=sender.Take("joined");return received.has_value();},"local code joins independent local room");joined=*received;Sender localMedia;lan=&localMedia;localSignal("offer",lan->Offer());
-    wait([&]{return lan->Open()&&!host.WaitingForSharePeers().empty();},"LAN data-first connection reaches waiting UI projection");check(runtime->Snapshot().presentedSessions.size()==1,"waiting LAN peer does not displace cloud source");
+    wait([&]{received=sender.Take("connected");return received.has_value();},"actual local sender WSS");
+    auto joinLan=[&](Sender& media,unsigned expectedChannels){
+        sender.Send({{"type","join"},{"pairCode",host.PrivateLocalPairCode()},{"name","LAN fixture"}});
+        wait([&]{received=sender.Take("joined");return received.has_value();},"local code joins independent local room");
+        joined=*received;lan=&media;localSignal("offer",lan->Offer());
+        wait([&]{return lan->Open()&&openedChannels==expectedChannels&&!host.WaitingForSharePeers().empty();},"LAN data-first connection reaches waiting UI projection");
+        return host.WaitingForSharePeers().front();
+    };
+    PeerKey expiredPeer;
+    {
+        Sender waiting;
+        expiredPeer=joinLan(waiting,2);
+        shareSelectionTime+=59999ms;pump();
+        check(host.WaitingForSharePeers()==std::vector{expiredPeer}&&host.Snapshot().nativePeers==2,"unselected LAN peer stays connected for the full minute");
+        shareSelectionTime+=1ms;pump();
+        check(host.WaitingForSharePeers().empty()&&host.Snapshot().nativePeers==1,"receiver retires the waiting peer at the deadline");
+        auto kicked=std::optional<Json>{};
+        wait([&]{if(!kicked)kicked=sender.Take("peer_leave");return kicked.has_value()&&!waiting.Open();},"timeout kicks local membership and closes the peer connection");
+        check(kicked->at("reason")=="kicked_by_host"&&runtime->Snapshot().presentedSessions==std::vector{cloudSession},"idle expiry leaves the cloud projection intact");
+        lan=nullptr;
+    }
+    Sender localMedia;
+    const auto rejoinedPeer=joinLan(localMedia,3);
+    check(rejoinedPeer.id==expiredPeer.id&&rejoinedPeer.generation!=expiredPeer.generation,"rejoining starts a fresh selection window for the same sender");
+    check(runtime->Snapshot().presentedSessions.size()==1,"waiting LAN peer does not displace cloud source");
     const auto cloudAudio=host.Snapshot().audioBuffers;lan->AddMedia();lan->Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",lan->Offer()}}}});
     wait([&]{return runtime->Snapshot().presentedSessions.size()==2&&host.Snapshot().audioBuffers>cloudAudio+5;},"LAN H264/Opus media shares existing product output");
     wire->opened();host.Poll();wire->message(R"({"type":"restored","roomId":"r","userId":"h","hostUserId":"h","needsRenegotiation":false})");host.Poll();

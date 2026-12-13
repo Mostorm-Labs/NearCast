@@ -54,6 +54,7 @@ public:
     std::string PrivateReconnectionToken() const;
     std::vector<PeerKey> Peers() const;
     Json SourceInfo(const PeerKey&) const;
+    std::optional<bool> ShareSelection(const PeerKey&) const;
 private:
     struct Peer { PeerKey key; bool channelOpen = false; bool shareKnown=false,sharing=false; std::uint64_t shareRevision=0;
         bool sourceKnown=false;std::uint64_t sourceRevision=0;Json source; };

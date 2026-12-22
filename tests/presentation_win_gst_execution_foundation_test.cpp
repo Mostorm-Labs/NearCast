@@ -667,7 +667,10 @@ void verifyRuntimeAudioPolicies() {
     require(runtime.SetAudioEnabled(*a,false)&&runtime.SetAudioEnabled(*b,false),"manual can mute every presented source");
     for(int i=0;i<4;++i){feed(*a);feed(*b);runtime.PollPresentation();}
     require(runtime.Snapshot().audibleSessions.empty(),"live PCM and polls do not undo explicit mutes");
-    require(runtime.SetAudioControlMode(AudioControlMode::Automatic)&&runtime.Snapshot().audibleSessions.size()==2,"automatic mix selects both current presentations");
+    require(runtime.SetAudioControlMode(AudioControlMode::Automatic)&&runtime.Snapshot().audibleSessions.empty(),
+        "automatic defaults cannot override two explicit mutes");
+    require(runtime.SetAudioEnabled(*a,true)&&runtime.SetAudioEnabled(*b,true)&&runtime.Snapshot().audibleSessions.size()==2,
+        "explicit restore re-enables both mixed inputs");
     const auto after=runtime.Snapshot();
     require(after.slots==policyIdentity.slots&&after.audioPipeline.pipelineId==identity.audioPipeline.pipelineId&&
         after.audioPipeline.pipelineEpoch==identity.audioPipeline.pipelineEpoch&&after.audioPipeline.baseTimeNs==identity.audioPipeline.baseTimeNs&&
@@ -688,10 +691,38 @@ void verifyRuntimeAudioPolicies() {
     require(runtime.ApplyPresentationControlDetailed(uiTarget(*b),PresentationControlAction::SetPrimary,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied,"change picture with follow off");
     require(runtime.SessionSnapshot(*a)->audioBranch->audioGain==.5&&runtime.SessionSnapshot(*b)->audioBranch->audioGain==.5,"picture swap with follow off does not alter gains");
     require(runtime.SetAudioControlMode(AudioControlMode::Manual),"global manual remains independent");meeting.audioFollow=true;require(runtime.SetMeetingSettings(meeting),"follow on in manual mode");
-    require(runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*b}&&runtime.SessionSnapshot(*b)->audioBranch->audioGain==1.0,"only-ready-main uses unity, even global manual");
+    const auto checkAudio=[&](std::vector<SessionKey> expected) {
+        runtime.PollPresentation();
+        const auto snapshot=runtime.Snapshot();
+        require(snapshot.enabledAudioSessions==expected&&snapshot.audibleSessions==expected,
+            "ready source toolbar selections and applied output must agree");
+        for(const auto& key:{*a,*b}){
+            const auto branch=runtime.SessionSnapshot(key)->audioBranch;
+            const bool on=std::find(expected.begin(),expected.end(),key)!=expected.end();
+            require(branch&&branch->audible==on&&branch->audioGain==(on?1.0:0.0),
+                "only the enabled primary reaches the shared graph at unity");
+        }
+    };
+    const auto promote=[&](const SessionKey& key) {
+        require(runtime.ApplyPresentationControlDetailed(uiTarget(key),PresentationControlAction::SetPrimary,false,
+            runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied,"switch existing primary");
+    };
+    checkAudio({});
+    require(runtime.ApplyPresentationControl(uiTarget(*b),PresentationControlAction::SetAudioEnabled,true),"user enables B");
+    checkAudio({*b});
     require(runtime.SetAudioMixMode(AudioMixMode::Exclusive),"exclusive follow switch");
-    require(runtime.ApplyPresentationControlDetailed(uiTarget(*a),PresentationControlAction::SetPrimary,false,runtime.Snapshot().meetingRevision).status==PresentationMutationStatus::Applied&&runtime.Snapshot().audibleSessions==std::vector<SessionKey>{*a},"actual exclusive focus follows primary under manual");
-    require(runtime.SetAudioEnabled(*a,false),"explicit primary mute accepted");runtime.PollPresentation();require(runtime.Snapshot().audibleSessions.empty(),"follow polling cannot unmute primary");
+    promote(*a);checkAudio({});
+    require(runtime.ApplyPresentationControl(uiTarget(*a),PresentationControlAction::SetAudioEnabled,true),"user enables A");
+    checkAudio({*a});
+    promote(*b);checkAudio({*b});
+    promote(*a);checkAudio({*a});
+    require(runtime.ApplyPresentationControl(uiTarget(*a),PresentationControlAction::SetAudioEnabled,false),"user mutes A");
+    for(int i=0;i<2;++i){
+        promote(*b);checkAudio({*b});
+        promote(*a);checkAudio({});
+    }
+    require(runtime.ApplyPresentationControl(uiTarget(*a),PresentationControlAction::SetAudioEnabled,true),"only explicit enable restores A");
+    checkAudio({*a});
     const auto preserved=runtime.Snapshot();require(preserved.slots==meetingIdentity.slots&&preserved.audioPipeline.pipelineEpoch==recoveredIdentity.audioPipeline.pipelineEpoch&&preserved.audioPipeline.baseTimeNs==recoveredIdentity.audioPipeline.baseTimeNs,"meeting controls preserve clock and binding identity");
     require(runtime.ApplyPresentationControlDetailed(uiTarget(*a),PresentationControlAction::EndPrimary,false,preserved.meetingRevision).status==PresentationMutationStatus::Applied,"leave emphasis");
     require(runtime.SetAudioControlMode(AudioControlMode::Automatic),"restore explicit baseline policy for withdrawal check");

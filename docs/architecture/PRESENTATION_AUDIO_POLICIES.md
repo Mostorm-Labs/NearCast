@@ -1,6 +1,6 @@
 # Unified presentation audio policies
 
-Current user-approved policy, 2026-10-19. This document is the audio counterpart
+This document is the audio counterpart
 of [layout modes](PRESENTATION_LAYOUT_MODES.md). Layout, admission/retention,
 audio control, and mixing are independent product policies. HID, AirPlay and
 future WebCast sessions use the same rules, keyed by session ID **and generation**.
@@ -12,9 +12,24 @@ future WebCast sessions use the same rules, keyed by session ID **and generation
 | `automatic` | A newly presented session enables its audio and disables the previous selection | A newly presented session enables its audio; existing enabled sessions remain enabled |
 | `manual` | Newly presented sessions start disabled; enabling one disables the previous selection | Newly presented sessions start disabled; users enable/disable each independently |
 
-The mixing values are `exclusive` and `mix`. Shared-runtime defaults are
-`automatic` + `exclusive`, replacing the old first-ready sticky focus behavior.
-This does not change the Legacy receiver or promote Unified to a product default.
+The Unified receiver defaults to `manual` + `exclusive` with Follow main audio
+on. The lower-level engine constructor defaults to `automatic` + `exclusive`.
+The receiver passes its own settings at startup.
+
+## Primary selection and audio follow
+
+Automatic primary selection controls the picture independently of audio.
+When Follow main audio is off, changing primary leaves audio selection alone.
+With follow on, exclusive output is limited to the current primary. The source
+uses its own explicit choice or, if untouched, the audio control default.
+A manual source starts silent even as the first primary. A preview temporarily
+loses its exclusive route and hides its unavailable button. On return, a source
+that was explicitly enabled can play again, while a muted one stays muted.
+Leaving follow keeps the current routed selection.
+
+With mix, primary selection only changes the weights of already selected ready
+inputs. When there are peers, the primary gets 84% and peers share 16%.
+A silent primary leaves its share unused. A lone audible primary gets 100%.
 
 ## Lifecycle and mutations
 
@@ -26,15 +41,16 @@ This does not change the Legacy receiver or promote Unified to a product default
 - Batched admissions use the coordinator's activation-commit order, not physical
   slot indices; FIFO replacement can make those orders differ.
 - Withdrawal clears that presentation's selection. Automatic + exclusive falls
-  back to the most recently presented remaining session when its enabled session
+  back to the most recently presented unmuted session when its enabled session
   leaves. Manual never enables a peer on departure. Mix simply removes the source.
 - Re-presentation (including the same receiver's new generation) is a new admission:
   automatic enables it, manual starts disabled. Stale/non-presented commands fail.
-- A per-session disable stays disabled until an explicit enable, mode reset or a
-  new presentation; polling must not undo it. No fallback is triggered by disable.
-- Changing control mode resets the current selections: manual disables all;
-  automatic enables the newest presented session in exclusive, all presented
-  sessions in mix. Setting the same mode is idempotent and does not reset selections.
+- A per-session disable lasts until an explicit enable or a new admission.
+  It survives role changes, mode changes and automatic fallback. Disabling
+  the current source does not trigger fallback.
+- Entering manual clears enabled selections. Entering automatic selects
+  the newest eligible source in exclusive or all eligible sources in mix,
+  subject to the primary route above. Setting the same mode is idempotent.
 - Changing mix to exclusive keeps only the most recently enabled selection.
   Changing exclusive to mix preserves selections: it does not resurrect muted inputs.
 - `SetAudioFocus` remains a compatibility enable command; in mix it adds that
@@ -54,7 +70,8 @@ platform audible-input bound. The shared runtime serializes policy mutations wit
 session lifecycle, and applies a complete participation update on the audio graph
 owner. UI/protocol providers do not own an additional mixing or focus policy.
 
-The graph mutes outgoing branches before enabling incoming branches. For N enabled,
+The graph mutes outgoing branches before enabling incoming branches. Outside
+weighted follow, for N enabled,
 ready inputs it applies gain 1/N to each (zero to muted inputs), reducing gains
 before increases. For normalized input samples this bounds coherent summation to
 full scale. This is conservative headroom, not loudness normalization, a limiter,
@@ -67,10 +84,8 @@ existing ingest/timing lifecycle so later enabling does not replay stale media.
 ## Integration and verification boundary
 
 The shared runtime exposes live control/mix-mode setters and per-session audio
-enable, plus intent/effective snapshots. The explicit Unified validation entry
-accepts `--audio-control-mode automatic|manual --audio-mix-mode exclusive|mix`.
-Full product UI, persisted settings and ordinary App/ControlPlane migration are
-separate work; this slice supplies their common policy seam, not a second UI.
+enable, plus intent/effective snapshots. See the [receiver settings guide](../contracts/RX_RECEIVER_SETTINGS.md)
+for the product switches and debugger controls.
 
 Deterministic tests cover four combinations, presentation order versus slot order,
 fallback, no-audio inputs, mode changes, stale generations and re-presentation.

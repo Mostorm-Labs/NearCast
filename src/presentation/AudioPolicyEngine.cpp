@@ -21,6 +21,17 @@ std::optional<AudioMixMode> ParseAudioMixMode(std::string_view value) {
     return std::nullopt;
 }
 AudioPolicyEngine::AudioPolicyEngine(AudioControlMode control,AudioMixMode mix):control_(control),mix_(mix) {}
+void AudioPolicyEngine::Select(Entry& entry) {
+    if(mix_==AudioMixMode::Exclusive)for(auto& peer:entries_)peer.enabled=false;
+    entry.enabled=true;
+    entry.enabledOrder=++nextOrder_;
+}
+void AudioPolicyEngine::SelectLatestUnmuted() {
+    const auto latest=std::find_if(entries_.rbegin(),entries_.rend(),[](const Entry& entry){
+        return entry.userEnabled!=false;
+    });
+    if(latest!=entries_.rend())Select(*latest);
+}
 void AudioPolicyEngine::ReconcilePresented(const std::vector<SessionKey>& presented,
                                           const std::vector<SessionKey>& admissionsInOrder,
                                           const std::vector<SessionKey>& committedNewBindings) {
@@ -37,19 +48,24 @@ void AudioPolicyEngine::ReconcilePresented(const std::vector<SessionKey>& presen
         if(std::find(presented.begin(),presented.end(),session)==presented.end())continue;
         if(session.id.empty()||!session.generation||std::any_of(entries_.begin(),entries_.end(),[&](const Entry& entry){return entry.session==session;}))continue;
         entries_.push_back({session});
-        if(control_==AudioControlMode::Automatic)SetSessionEnabled(session,true);
+        if(control_==AudioControlMode::Automatic&&(!primary_||mix_==AudioMixMode::Mix||session==*primary_))
+            Select(entries_.back());
     }
     if(enabledDeparted&&control_==AudioControlMode::Automatic&&mix_==AudioMixMode::Exclusive&&
-       !entries_.empty()&&!Focus())SetSessionEnabled(entries_.back().session,true);
+       !Focus())SelectLatestUnmuted();
 }
 bool AudioPolicyEngine::SetControlMode(AudioControlMode mode) {
     if(mode!=AudioControlMode::Automatic&&mode!=AudioControlMode::Manual)return false;
     if(mode==control_)return true;
     control_=mode;
-    for(auto& entry:entries_){entry.enabled=false;entry.explicitlyMuted=false;}
+    for(auto& entry:entries_){
+        entry.enabled=false;
+        if(entry.userEnabled==true)entry.userEnabled.reset();
+    }
     if(mode==AudioControlMode::Automatic) {
-        if(mix_==AudioMixMode::Mix)for(auto& entry:entries_){entry.enabled=true;entry.enabledOrder=++nextOrder_;}
-        else if(!entries_.empty())SetSessionEnabled(entries_.back().session,true);
+        if(primary_&&mix_==AudioMixMode::Exclusive)ApplyExclusiveFollow();
+        else if(mix_==AudioMixMode::Exclusive)SelectLatestUnmuted();
+        else for(auto& entry:entries_)if(entry.userEnabled!=false)Select(entry);
     }
     return true;
 }
@@ -57,26 +73,33 @@ bool AudioPolicyEngine::SetMixMode(AudioMixMode mode) {
     if(mode!=AudioMixMode::Exclusive&&mode!=AudioMixMode::Mix)return false;
     if(mode==mix_)return true;
     const auto focus=Focus();mix_=mode;
-    if(mode==AudioMixMode::Exclusive)for(auto& entry:entries_)entry.enabled=focus&&entry.session==*focus;
+    if(mode==AudioMixMode::Exclusive){
+        if(primary_)ApplyExclusiveFollow();
+        else for(auto& entry:entries_)entry.enabled=focus&&entry.session==*focus;
+    }
     return true;
 }
 bool AudioPolicyEngine::SetSessionEnabled(const SessionKey& session,bool enabled) {
     const auto found=std::find_if(entries_.begin(),entries_.end(),[&](const Entry& entry){return entry.session==session;});
     if(found==entries_.end())return false;
     if(enabled&&primary_&&mix_==AudioMixMode::Exclusive&&session!=*primary_)return false;
-    if(enabled&&mix_==AudioMixMode::Exclusive)for(auto& entry:entries_)entry.enabled=false;
-    found->enabled=enabled;
-    found->explicitlyMuted=!enabled;
-    if(enabled)found->enabledOrder=++nextOrder_;
+    found->userEnabled=enabled;
+    if(enabled)Select(*found);
+    else found->enabled=false;
     return true;
 }
 void AudioPolicyEngine::FollowPrimary(const std::optional<SessionKey>& primary) {
     primary_=primary;
-    if(!primary_)return; // Keep current intent when leaving follow; never restore a stale list.
-    const auto found=std::find_if(entries_.begin(),entries_.end(),[&](const auto& e){return e.session==*primary_;});
-    if(found==entries_.end())return;
-    if(mix_==AudioMixMode::Exclusive)for(auto& e:entries_)if(e.session!=*primary_)e.enabled=false;
-    if(!found->explicitlyMuted&&!found->enabled){found->enabled=true;found->enabledOrder=++nextOrder_;}
+    // Mix only changes gain weights in Evaluate. Exclusive follow temporarily
+    // routes the primary if its choice (or the admission default) permits it.
+    if(primary_&&mix_==AudioMixMode::Exclusive)ApplyExclusiveFollow();
+}
+void AudioPolicyEngine::ApplyExclusiveFollow() {
+    for(auto& entry:entries_){
+        const bool selected=entry.session==*primary_&&entry.userEnabled.value_or(control_==AudioControlMode::Automatic);
+        if(selected&&!entry.enabled)entry.enabledOrder=++nextOrder_;
+        entry.enabled=selected;
+    }
 }
 std::optional<SessionKey> AudioPolicyEngine::Focus() const {
     const Entry* newest=nullptr;

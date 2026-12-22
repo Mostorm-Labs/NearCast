@@ -174,19 +174,23 @@ void audio(){
     AudioPolicyEngine e(AudioControlMode::Manual,AudioMixMode::Mix);
     e.ReconcilePresented({a,b,c},{a,b,c});e.SetSessionEnabled(b,true);e.SetSessionEnabled(c,true);
     e.FollowPrimary(a);auto r=e.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3});
+    check(r.audibleSessions==std::vector<SessionKey>{b,c}&&std::abs(r.gains[0]-.08)<1e-8,
+        "manual mix never enables an unselected primary");
+    e.SetSessionEnabled(a,true);r=e.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3});
     check(r.audibleSessions.size()==3 && std::abs(r.gains[0]-.84)<1e-8 && std::abs(r.gains[1]-.08)<1e-8,"84/8/8 final weights");
     e.SetSessionEnabled(a,false);e.FollowPrimary(a);r=e.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3});
     check(r.audibleSessions.size()==2&&std::abs(r.gains[0]-.08)<1e-8,"explicit main mute not undone, peers never inherit 84 percent");
     e.FollowPrimary(std::nullopt);r=e.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3});
     check(r.gains.size()==2&&r.gains[0]==.5,"follow off preserves selected peers and returns normal weights");
     AudioPolicyEngine x(AudioControlMode::Manual,AudioMixMode::Exclusive);x.ReconcilePresented({a,b},{a,b});x.FollowPrimary(a);x.FollowPrimary(b);
-    check(x.ControlMode()==AudioControlMode::Manual&&x.Focus()==b,"follow works with global manual without rewriting mode");
+    check(!x.Focus()&&x.EnabledSessions().empty(),"manual exclusive leaves both sources off until explicitly selected");
+    check(x.SetSessionEnabled(b,true)&&x.Focus()==b,"enable the current primary");
     x.FollowPrimary(std::nullopt);check(x.Focus()==b,"off keeps current selection");
-    x.FollowPrimary(a);r=x.Evaluate({{a,true,false},{b,true,true}},{2});check(r.audibleSessions.empty(),"missing main does not fall back to old audio");
+    x.FollowPrimary(a);x.SetSessionEnabled(a,true);r=x.Evaluate({{a,true,false},{b,true,true}},{2});check(r.audibleSessions.empty(),"missing main does not fall back to old audio");
     x.SetSessionEnabled(a,false);x.ReconcilePresented({a,b},{a});x.FollowPrimary(a);
     check(x.Evaluate({{a,true,true},{b,true,true}},{2}).audibleSessions.empty(),"recovery ordering hint cannot reset explicit mute or imitate a new binding");
     x.ReconcilePresented({a,b},{a},{a});x.FollowPrimary(a);
-    check(x.Evaluate({{a,true,true},{b,true,true}},{2}).audibleSessions==std::vector<SessionKey>{a},"new binding admission starts fresh audio intent without inheriting a prior admission mute");
+    check(x.Evaluate({{a,true,true},{b,true,true}},{2}).audibleSessions.empty(),"a new binding starts with the manual default");
 }
 void centeredPreviews(){
     MeetingPresentationPolicy p;

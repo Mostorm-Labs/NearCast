@@ -664,8 +664,43 @@ void pageBehavior(){
     script(L"document.querySelector('.source-input-toggle').click()");
     check(touchbackCommands.size() == inputCountBeforeHiddenClick,
         "a hidden source action cannot send a stale touchback request");
+    auto waitingFrame = frame;
+    auto& waitingRow = waitingFrame["rows"][0];
+    waitingRow["audioLocked"] = true;
+    waitingRow["audioHidden"] = true;
+    waitingRow["toolbar"] = masterOffRow["toolbar"];
+    view->PostWebMessageAsJson(wide(waitingFrame.dump()).c_str());
+    wait([&]{return script(LR"js((() => {
+        const rail = document.querySelector('.toolbar');
+        const audio = rail.querySelector('.source-audio');
+        const input = rail.querySelector('.source-input-toggle').getBoundingClientRect();
+        const stop = rail.querySelector('.source-stop').getBoundingClientRect();
+        return audio.disabled && !audio.getClientRects().length &&
+            Math.abs(stop.y - input.y - 160 / 3) < .05 &&
+            Math.abs(stop.bottom - rail.getBoundingClientRect().bottom) < .05;
+    })())js")==true;},"locked sidebar audio has no box between input and stop",2000);
+    check(script(L"(()=>{const b=document.querySelector('.source-audio');b.focus();b.click();b.dispatchEvent(new MouseEvent('click'));return b!==document.activeElement})()")==true &&
+        commands.empty(), "hidden audio cannot take focus or submit a command");
+    auto twoButtons = waitingFrame;
+    twoButtons["rows"][0]["inputControl"]["masterEnabled"] = false;
+    twoButtons["rows"][0]["toolbar"]["height"] = 280.0 / 3;
+    view->PostWebMessageAsJson(wide(twoButtons.dump()).c_str());
+    wait([&]{return script(LR"js((() => {
+        const rail = document.querySelector('.toolbar');
+        const stop = rail.querySelector('.source-stop').getBoundingClientRect();
+        return !rail.querySelector('.source-audio').getClientRects().length &&
+            Math.abs(stop.y - rail.getBoundingClientRect().y - 160 / 3) < .05 &&
+            Math.abs(stop.bottom - rail.getBoundingClientRect().bottom) < .05;
+    })())js")==true;},"input off leaves only expand and stop on the preview",2000);
+    auto lockedFrame = frame;
+    lockedFrame["rows"][0]["audioLocked"] = true;
+    view->PostWebMessageAsJson(wide(lockedFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-audio:disabled')?.getClientRects().length")==1;},
+        "a lock outside the waiting area disables audio without hiding it");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('.source-input-toggle').getAttribute('aria-pressed')")=="false";},"backend disable removes the control-on indication");
+    wait([&]{return script(L"document.querySelector('.source-audio:enabled')?.getClientRects().length")==1;},
+        "promotion restores the audio action on the same source");
+    check(script(L"document.querySelector('.source-input-toggle').getAttribute('aria-pressed')")=="false","backend disable removes the control-on indication");
     check(script(L"getComputedStyle(document.querySelector('.source-input-toggle')).display") == "grid",
         "the source input action returns when the master is reenabled");
     script(L"(()=>{const b=document.querySelector('.toolbar .source-action');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
@@ -675,9 +710,27 @@ void pageBehavior(){
     check(commands[0].enabled&&commands[0].target.session.generation==9007199254740993ULL,"exact 64-bit target and explicit enable survive browser bridge");
     check(script(L"document.querySelector('.toolbar .source-action').getAttribute('aria-pressed')")=="false","UI does not optimistically claim backend audio state");
     script(L"document.querySelector('.toolbar .source-action').click()");check(commands.size()==1,"pending action disables repeat click");
+    view->PostWebMessageAsJson(wide(waitingFrame.dump()).c_str());
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-stop:enabled')!==null && document.querySelector('.source-audio').disabled && !document.querySelector('.source-audio').getClientRects().length")==true;},
+        "a late acknowledgement cannot restore audio after demotion");
     row["enabled"]=true;row["effective"]=true;frame["rows"][0]=row;view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('.toolbar .source-action').getAttribute('aria-pressed')")=="true";},"backend state updates icon");
+    const auto onIcon=script(L"document.querySelector('.source-audio img').src");
+    auto priming=frame;
+    priming["rows"][0]["effective"]=false;
+    view->PostWebMessageAsJson(wide(priming.dump()).c_str());
+    wait([&]{return script(L"!!document.querySelector('.source-audio.waiting[aria-pressed=true]')")==true;},
+        "unready audio keeps its enabled choice with a waiting indication");
+    view->PostWebMessageAsJson(wide(waitingFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-audio').hidden")==true;},"locked preview hides the audio control");
+    auto muted=frame;
+    muted["rows"][0]["enabled"]=muted["rows"][0]["effective"]=false;
+    view->PostWebMessageAsJson(wide(muted.dump()).c_str());
+    wait([&]{return script(L"!!document.querySelector('.source-audio:enabled:not([hidden]):not(.waiting)[aria-pressed=false]')")==true;},
+        "returning muted primary shows an operable off button without a waiting indication");
+    check(script(L"document.querySelector('.source-audio img').src")!=onIcon&&commands.size()==1,
+        "a new primary frame switches the icon without sending an enable command");
     script(L"document.querySelectorAll('.toolbar .source-action')[1].click()");wait([&]{return commands.size()==2;},"stop click bridge");
     check(commands[1].action==nearcast::presentation::PresentationControlAction::StopCasting,"stop is a per-session action, not global close");
     auto previewRow=row;previewRow["target"]["sessionId"]="B";previewRow["target"]["slotId"]=1;
@@ -1468,6 +1521,19 @@ void compactControlsHost(){
         model.Update(frame, client.right, client.bottom, dpi, 0);
         rows = model.Rows(0);
         wait(matches, "master off immediately shrinks the native clips to the three remaining actions");
+        frame.supportsMeeting = true;
+        frame.primary = a.session;
+        frame.meetingView = nearcast::presentation::MeetingView::Sidebar;
+        frame.regions[1].audioLocked = frame.regions[2].audioLocked = true;
+        host.Update(frame);
+        model.Update(frame, client.right, client.bottom, dpi, 0);
+        rows = model.Rows(0);
+        wait(matches, "locked previews with input off retain only expand and stop");
+        host.SetTouchbackMasterEnabled(true);
+        frame.touchbackMasterEnabled = true;
+        model.Update(frame, client.right, client.bottom, dpi, 0);
+        rows = model.Rows(0);
+        wait(matches, "restoring input keeps the audio slot out of the native preview clips");
         check(host.TakeCommands().empty(),"revealing compact controls and crossing their gap cannot issue a media action");
     }
     host.Stop();

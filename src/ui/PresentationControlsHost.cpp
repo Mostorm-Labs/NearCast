@@ -550,7 +550,7 @@ struct PresentationControlsHost::Impl {
             message["rows"].push_back({{"target",targetJson(row.region.target)},
                 {"expanded",PresentationSourceExpanded(latest,row.region.target.session,fullscreen.load())},
                 {"enabled",row.region.enabled},{"effective",row.region.effective},{"visible",row.visible},{"audioLocked",row.region.audioLocked},
-                {"interactive",model.ControlAllowed(row.region.target,now)},
+                {"audioHidden",row.audioHidden},{"interactive",model.ControlAllowed(row.region.target,now)},
                 {"inputControl",{{"visible",controlVisible},{"enabled",row.region.touchbackRequested||row.region.touchbackOptIn},{"tone",tone},{"supported",SupportsTouchbackSource(row.region)},{"masterEnabled",latest.touchbackMasterEnabled},
                     {"bounds",{{"x",control.x/d},{"y",control.y/d},{"width",control.width/d},{"height",control.height/d}}}}},
                 {"toolbar",{{"x",r.x/d},{"y",r.y/d},{"width",r.width/d},{"height",r.height/d}}}});

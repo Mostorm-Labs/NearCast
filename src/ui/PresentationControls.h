@@ -258,6 +258,7 @@ struct ControlsRow {
     ControlsRegion region;
     ControlRect area,toolbar;
     bool visible=false;
+    bool audioHidden=false;
     std::uint64_t until=0;
     bool held=false;
     std::uint64_t blockedUntil=0;
@@ -265,7 +266,6 @@ struct ControlsRow {
 // Figma 6849:1770 at 1/3 scale: right-centered expand/input/audio/stop rail.
 inline constexpr double SourceControlButtonDip=40,SourceControlGapDip=40.0/3,SourceControlInsetDip=16;
 inline constexpr double SourceControlsWidthDip=SourceControlButtonDip;
-inline constexpr double SourceControlsHeightDip=4*SourceControlButtonDip+3*SourceControlGapDip;
 inline ControlRect SourceControlButtonRect(const ControlsRow& row,unsigned index){
     const auto scale=row.toolbar.width/SourceControlsWidthDip;
     return {row.toolbar.x,row.toolbar.y+index*(SourceControlButtonDip+SourceControlGapDip)*scale,SourceControlButtonDip*scale,SourceControlButtonDip*scale};

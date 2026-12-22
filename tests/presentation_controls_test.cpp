@@ -136,6 +136,40 @@ int main() {
         model.Update(frame, 1280, 1000, 96, 10);
         check(model.Rows(10)[1].visible && model.Rows(10)[1].toolbar.height == rows[1].toolbar.height,
             "reenabling the master restores the four slots without a new reveal");
+        auto sidebar = frame;
+        sidebar.supportsMeeting = true;
+        sidebar.meetingView = MeetingView::Sidebar;
+        sidebar.primary = a.session;
+        sidebar.regions[1].audioLocked = true;
+        model.Update(sidebar, 1280, 1000, 96, 11);
+        const auto waiting = model.Rows(11);
+        check(waiting[0].toolbar.height == 200 && waiting[1].visible &&
+            std::abs(waiting[1].toolbar.height - 440.0 / 3) < .01 &&
+            std::abs(waiting[1].toolbar.y + waiting[1].toolbar.height / 2 - 500) < .01,
+            "only the locked sidebar preview loses the audio slot and recenters");
+        sidebar.primary = b.session;
+        sidebar.regions[0].audioLocked = true;
+        sidebar.regions[1].audioLocked = false;
+        model.Update(sidebar, 1280, 1000, 96, 12);
+        const auto promoted = model.Rows(12);
+        check(promoted[1].visible && promoted[1].toolbar.height == 200 &&
+            std::abs(promoted[0].toolbar.height - 440.0 / 3) < .01,
+            "switching primary moves the audio slot without another reveal");
+        sidebar.touchbackMasterEnabled = false;
+        model.Update(sidebar, 2560, 2000, 192, 13);
+        const auto demoted = model.Rows(13);
+        const auto stop = SourceControlButtonRect(demoted[0], 1);
+        check(std::abs(demoted[0].toolbar.height - 560.0 / 3) < .01 &&
+            std::abs(stop.y + stop.height - demoted[0].toolbar.y - demoted[0].toolbar.height) < .01,
+            "with input off the high-DPI preview ends at the second button");
+        sidebar.regions[0].audioLocked = false;
+        model.Update(sidebar, 1280, 1000, 96, 14);
+        check(std::abs(model.Rows(14)[0].toolbar.height - 440.0 / 3) < .01,
+            "an independently controllable preview keeps its audio slot");
+        auto lockedSplit = frame;
+        lockedSplit.regions[0].audioLocked = true;
+        model.Update(lockedSplit, 1280, 1000, 96, 15);
+        check(model.Rows(15)[0].toolbar.height == 200, "a lock outside Sidebar still reserves the disabled audio action");
         check(!model.Rows(3011)[1].visible,"idle toolbar expires");
         model.Hold(b,true,20);
         check(!model.Rows(3021)[1].visible,"stationary hover/focus must not pin controls beyond the idle deadline");

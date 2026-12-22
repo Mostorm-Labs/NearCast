@@ -16,7 +16,7 @@ inline const wchar_t* PresentationControlsPage() { static const auto page=std::w
 <style>)html")+NearHubGlassStyles()+LR"html(
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:'Segoe UI',sans-serif;touch-action:none}
 .toolbar{position:absolute;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;width:40px;gap:calc(40px / 3);padding:0;border:0;border-radius:0;background:none;backdrop-filter:none;transform-origin:0 0;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
-.source-input-toggle[hidden]{display:none}#input-master[aria-pressed="true"]{background:#184c36;border-color:#4ddc91;color:#91ffc3}#input-master{width:100%;height:44px;display:block;margin-bottom:12px}
+.source-input-toggle[hidden],.source-audio[hidden]{display:none}#input-master[aria-pressed="true"]{background:#184c36;border-color:#4ddc91;color:#91ffc3}#input-master{width:100%;height:44px;display:block;margin-bottom:12px}
 .toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
 button{width:44px;height:44px;flex:0 0 44px;display:grid;place-items:center;border:1.5px solid var(--ds-glass);border-radius:16px;background:var(--ds-surface-2);backdrop-filter:blur(20px);color:var(--ds-content-primary);cursor:pointer;touch-action:manipulation;padding:9px}
 button:hover,button:focus-visible{background:#ffffff26;outline:2px solid var(--ds-primary);outline-offset:-2px}
@@ -25,7 +25,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 /* A translucent matte coating keeps texture and contrast without live blur. */
 .toolbar .source-button{position:relative;isolation:isolate;width:40px;height:40px;flex:0 0 40px;padding:4px calc(32px / 3);gap:calc(16px / 3);border:1px solid var(--rx-matte-stroke);border-radius:12px;background:var(--rx-matte-fill);color:#fff;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2);outline:none;transition:background-color .12s,border-color .12s,box-shadow .12s;cursor:pointer}
 .toolbar .source-button:after{content:"";position:absolute;inset:0;border-radius:inherit;background:#fff;opacity:0;pointer-events:none;z-index:0;transition:opacity .12s}
-.toolbar .source-button:disabled{cursor:wait;opacity:.45}.toolbar .source-action[hidden],.toolbar .source-expand[hidden]{display:grid;visibility:hidden;pointer-events:none}
+.toolbar .source-button:disabled{cursor:wait;opacity:.45}.toolbar .source-stop[hidden],.toolbar .source-expand[hidden]{display:grid;visibility:hidden;pointer-events:none}
 .toolbar .source-input-toggle[aria-disabled="true"],#meeting-menu .touchback-toggle[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
 .toolbar .source-button:focus-visible{outline:2px solid var(--ds-primary);outline-offset:-2px;border-color:rgba(255,255,255,.65)}
 .toolbar .source-input-toggle[data-tone="success"]{background-image:radial-gradient(circle closest-side,rgba(67,155,252,.5),rgba(67,155,252,.2));border-color:#439bfc}
@@ -500,7 +500,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   let lastMove=null;
   document.addEventListener('pointermove',e=>{if(e.pointerType!=='mouse')return;if(lastMove&&lastMove.x===e.clientX&&lastMove.y===e.clientY)return;lastMove={x:e.clientX,y:e.clientY};send({type:'reveal',motion:true,...lastMove});});
   function action(v,kind){
-    if(!live(v)||v.pending||!v.row.visible)return;
+    if(!live(v)||v.pending||!v.row.visible||(kind==='audio'&&v.audio.hidden))return;
     v.pending=String(++request);v.expand.disabled=v.audio.disabled=v.stop.disabled=true;
     if(kind==='expand')send({type:'source-expand',requestId:v.pending,target:v.row.target,expectedMeetingRevision:meeting?.revision??'0',expectedSettingsRevision:meeting?.settingsRevision??'0'});
     else send({type:'control',requestId:v.pending,action:kind,target:v.row.target,...(kind==='audio'?{enabled:!v.row.enabled}:{})});
@@ -588,7 +588,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
       // The native rail bounds include only the slots available in this frame.
       const scale = r.width / 40;
       Object.assign(v.node.style, {left:r.x+'px', top:r.y+'px', height:(r.height/scale)+'px', transform:'scale('+scale+')'});
-      updateSourceControl(v);v.expand.hidden=v.audio.hidden=v.stop.hidden=!row.visible;
+      updateSourceControl(v);v.expand.hidden=v.stop.hidden=!row.visible;
+      v.audio.hidden=!row.visible||!!row.audioHidden;
       const expanded=row.expanded===true,expandImage=v.expand.querySelector('img'),expandAsset=expanded?sourceFullscreenExitIcon:sourceFullscreenIcon;
       v.expand.setAttribute('aria-pressed',String(expanded));v.expand.setAttribute('aria-expanded',String(expanded));
       v.expand.title=rxText(expanded?'sourceCollapse':'sourceExpand');v.expand.setAttribute('aria-label',v.expand.title);

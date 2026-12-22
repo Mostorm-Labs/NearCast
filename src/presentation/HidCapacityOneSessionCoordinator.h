@@ -156,7 +156,7 @@ public:
                          std::uint64_t trackGeneration,
                          std::uint64_t pipelineEpoch,
                          std::uint64_t absoluteReadyTargetNs);
-    std::vector<RetentionRequest> DrainMediaReady();
+    std::vector<RetentionRequest> DrainMediaReady(const std::vector<SessionKey>& protectedSessions = {});
 
     std::optional<ConcurrentSessionSnapshot> Snapshot(
         const SessionKey& session) const;

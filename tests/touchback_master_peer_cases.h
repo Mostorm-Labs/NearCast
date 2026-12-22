@@ -38,7 +38,8 @@ void CheckTouchbackMasterPeer(TouchbackPeerCase test=TouchbackPeerCase::Master){
     const bool automatic=test==TouchbackPeerCase::AutoControl||channelFirst;
     holdComposite=channelFirst;droppedComposites=0;
     if(test==TouchbackPeerCase::Presentation||automatic){
-        options.startupOverrides={{"enabledProtocols",Json::array({"webcast","hid"})},{"capacity",4},
+        const unsigned capacity=test==TouchbackPeerCase::ChannelFirst?1:2;
+        options.startupOverrides={{"enabledProtocols",Json::array({"webcast","hid"})},{"capacity",capacity},
             {"layoutMode",automatic?"presentation":"grid"},{"contentAdaptation","fixed"},{"presentationAutoEnter",true},{"presentationMode","automatic"}};
         auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
     }
@@ -96,6 +97,17 @@ void CheckTouchbackMasterPeer(TouchbackPeerCase test=TouchbackPeerCase::Master){
                 holdComposite=false;
                 wait([&]{return endpoint.activeStream!=0;},"first successful render releases channel-first request");
                 require(rendered()&&endpoint.openedTypes.size()==1,"exact route rendered before opening");
+                wait([&]{return state().at("lifecycleState")=="active";},"the single slot is controlled");
+                const auto incoming=SubmitHidFixtureCast(host,"overflow",pump);
+                wait([&]{
+                    const auto events=host.Runtime()->ControlEvents();
+                    return std::any_of(events.begin(),events.end(),[&](const auto& e){
+                        return e.candidate==incoming&&e.kind==presentation::PresentationControlEventKind::CandidateMediaReady;
+                    });
+                },"the overflow cast reaches admission");
+                settle();
+                require(host.Runtime()->Snapshot().primarySession==webSession&&endpoint.activeStream&&
+                    state().at("lifecycleState")=="active","single-slot overflow cannot evict the controlled primary");
                 host.Stop();return;
             }
             auto victim=webSession;
@@ -275,7 +287,7 @@ void CheckTouchbackMasterPeer(TouchbackPeerCase test=TouchbackPeerCase::Master){
         admit("third-cast");
         current=host.Runtime()->Snapshot();
         require(current.primarySession==controlled,
-            "another admission in Presentation does not move the controlled cast to a preview");
+            "a full Presentation replaces the oldest unprotected preview and retains the controlled primary");
         const auto main=std::find_if(current.slotGeometry.begin(),current.slotGeometry.end(),[&](const auto& g){return g.slotId==capture.slotId;});
         require(main!=current.slotGeometry.end()&&main->visible&&main->width>current.presentationSurfaceWidth/2.0,
             "controlled source remains in the video compositor's main pane");

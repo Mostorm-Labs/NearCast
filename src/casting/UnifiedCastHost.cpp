@@ -190,6 +190,9 @@ struct UnifiedCastHost::Impl {
             consumedAutoTouchback=revision;
             return {};
         }
+        // A gesture or a preference change queued by this very UI pass may
+        // still change the primary or withdraw permission on the next poll.
+        if(!uiOperations.empty())return {};
         // A committed slot can precede both the first rendered composite and
         // the typed channel. A visible preview already has its own evidence.
         // Wait without granting opt-in or pinning this primary in the layout.

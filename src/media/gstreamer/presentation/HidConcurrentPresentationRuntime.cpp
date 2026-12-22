@@ -534,6 +534,20 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         }
     }
 
+    std::vector<SessionKey> ControlledSourcesLocked() const
+    {
+        std::vector<SessionKey> sources;
+        if (touchbackLayoutTargets.empty()) return sources;
+        for (const auto& slot : coordinator.Slots()) {
+            if (!slot.occupant) continue;
+            const nearcast::presentation::PresentationControlTarget current{
+                *slot.occupant, slot.slotId, slot.bindingGeneration, lifecycleGeneration};
+            if (std::find(touchbackLayoutTargets.begin(), touchbackLayoutTargets.end(), current) != touchbackLayoutTargets.end())
+                sources.push_back(current.session);
+        }
+        return sources;
+    }
+
     void ReconcilePoliciesLocked(const std::vector<SessionKey>& presented)
     {
         std::vector<SessionKey> admissions;
@@ -545,17 +559,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         // Coordinator CandidateActivated follows SlotBindingCommit. Ordinary
         // recovery readiness does not emit it and cannot reset saved intent.
         audioPolicy.ReconcilePresented(presented,admissions,admissions);
-        std::vector<SessionKey> controlledSources;
-        if(!touchbackLayoutTargets.empty()){
-            for(const auto& slot:coordinator.Slots()){
-                if(!slot.occupant)continue;
-                const nearcast::presentation::PresentationControlTarget current{
-                    *slot.occupant,slot.slotId,slot.bindingGeneration,lifecycleGeneration};
-                if(std::find(touchbackLayoutTargets.begin(),touchbackLayoutTargets.end(),current)!=touchbackLayoutTargets.end())
-                    controlledSources.push_back(current.session);
-            }
-        }
-        meeting.Reconcile(presented,admissions,controlledSources);
+        meeting.Reconcile(presented,admissions,ControlledSourcesLocked());
         audioPolicy.FollowPrimary(meeting.Settings().enabled&&meeting.Settings().audioFollow?meeting.Primary():std::nullopt);
         audioFocus = audioPolicy.Focus();
     }
@@ -653,7 +657,10 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             }
         }
 
-        const auto displaced = coordinator.DrainMediaReady();
+        // At capacity the victim is chosen before primary reconciliation.
+        // Protect the same exact bindings here, while keeping Grid's policy.
+        const auto displaced = coordinator.DrainMediaReady(
+            meeting.PresentationSelected() ? ControlledSourcesLocked() : std::vector<SessionKey>{});
         const auto presented = coordinator.PresentedSessions();
         const auto slots = coordinator.Slots();
         ReconcilePoliciesLocked(presented);

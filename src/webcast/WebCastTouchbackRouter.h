@@ -23,6 +23,9 @@ struct TouchbackBinding {
     std::uint64_t lastCursor=0;
     TouchbackStreamState state=TouchbackStreamState::Bound;
     std::string pendingCommandId,revision,diagnosticReason;
+    bool SupportsGestureControl()const{
+        return limits.allow_mouse&&(limits.buttons_mask&3)==3&&limits.allow_detent_wheel&&maxDataBytes>=22;
+    }
 };
 inline axent::input::Limits TouchOnlyLimits(){axent::input::Limits value;value.allow_mouse=false;return value;}
 class WebCastTouchbackRouter {

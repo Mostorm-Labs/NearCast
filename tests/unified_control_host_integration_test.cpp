@@ -854,6 +854,14 @@ int main(int argc,char** argv){try{
     if(mode=="--touchback-master-only"){CheckTouchbackMaster();CheckTouchbackMasterPersistence();return 0;}
     if(mode=="--touchback-master-peer-only"){CheckTouchbackMasterPeer();return 0;}
     if(mode=="--touchback-presentation-only"){CheckTouchbackMasterPeer(TouchbackPeerCase::Presentation);return 0;}
+    if(mode=="--auto-touchback-only"){
+        CheckTouchbackMasterPeer(TouchbackPeerCase::AutoControl);
+        auto* tracer=GST_TRACER(g_object_new(auto_control_tracer_get_type(),nullptr));
+        gst_object_ref_sink(tracer);gst_object_unref(tracer);
+        for(const auto test:{TouchbackPeerCase::ChannelFirst,TouchbackPeerCase::Superseded,TouchbackPeerCase::Disconnected})
+            CheckTouchbackMasterPeer(test);
+        return 0;
+    }
     if(mode=="--touchback-frame-rate-only"){CheckTouchbackMasterPeer(TouchbackPeerCase::FrameRate);return 0;}
     if(mode=="--touchback-window-pause-only"){CheckTouchbackWindowPause();CheckTouchbackWindowPause(true);return 0;}
     if(mode=="--touchback-input-mode-only"){CheckTouchbackWindowPause(false,false,true);return 0;}

@@ -15,6 +15,7 @@ Unified RX 是接收端偏好的保存方。配置文件位于
 | 控制面 - WS 端口 | 7020 | `--control-port <1–65535>` | `cast.setReceiverSettings` 的 `controlPort`，只接受整数，重启后生效 |
 | 控制面 - 局域网监听 | 关闭，只监听 `127.0.0.1` | `--control-lan` 或 `--control-bind <地址>` | `cast.setReceiverSettings` 的 `controlListenOnLan`，接收布尔值，开启后下次启动监听 `0.0.0.0` |
 | 反控 - 总开关 | 关闭 | 读取 RX 保存的总开关 | 接收端设置页或回环控制面的 `cast.setTouchbackMaster`，即时应用并保存 |
+| 反控 - 自动反控 | 开启 | 读取 RX 保存的偏好 | 布局菜单、反控设置页或 `cast.setPresentationSettings` 的布尔字段 `presentationAutoTouchback`。仅在演示模式且总开关开启时显示并生效 |
 | 呈现 - 布局、音频与画布 | 见启动合同与能力回报 | 仍接受已有呈现参数，本次运行覆盖 | `cast.setPresentationSettings`，按能力中声明的即时或重启生效 |
 | 画布 - 基准与上限 | 基准和上限均为 1920×1080 | 读取 RX 的画布偏好 | `cast.setPresentationSettings` 写入 `baseWidth`、`baseHeight`、`maxWidth` 或 `maxHeight` |
 | 窗口 - 顶部元素出现方式 | 点击画面后显示，空闲 4 秒后隐藏 | 读取 RX 的窗口偏好 | `topBarTrigger` - `canvas-click` 点击画面任意位置、`top-click` 点击画面顶部、`always` 常显、`none` 不显示，即时生效。两种点击模式都在空闲 4 秒后隐藏 |
@@ -110,8 +111,9 @@ AirPlay 原有协议。
 再替换主文件。每次更新时保留上一份有效主文件为 `.bak`。主文件缺失或损坏时可
 读取有效备份，`recoveredFromBackup=true` 表示本次从备份加载。较新版本的
 文件会保留原状，写入被拒绝。首次没有任何有效文件时读取内置默认值。
-RX 读取已有的 v1–v4 配置。写入 WS 端口或局域网监听偏好使用 v4，
-保存 `touchbackMasterEnabled` 使用 v5。较旧的 RX 会保护高版本文件，
+RX 读取已有的 v1–v5 配置。写入 WS 端口或局域网监听偏好使用 v4，
+保存 `touchbackMasterEnabled` 使用 v5，保存 `presentationAutoTouchback` 使用 v6。
+仅在偏好实际写入文件时升级版本。较旧的 RX 会保护高版本文件，
 并使用其可读配置和默认值。
 
 调用 `cast.restoreReceiverSettings`，提交 `runtimeInstanceId`、

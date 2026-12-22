@@ -92,6 +92,8 @@ try {
   await js('document.getElementById("layout-toggle").click()');
   assert.deepEqual(await messages(),[{type:'layout-menu',open:true}]);
   frame.meeting.layoutMenuOpen=true;await send();
+  const autoTouchback='document.getElementById("layout-auto-touchback")';
+  assert.equal(await js(`getComputedStyle(${autoTouchback}).display`),'none','Grid hides automatic control with master on');
   delete frame.meeting.presentationTarget;await send();
   assert.equal(await js('document.getElementById("layout-presentation").disabled'),true,'no presented source disables Presentation Mode');
   assert.equal(await js('getComputedStyle(document.getElementById("layout-presentation")).cursor'),'default','unavailable is not a pending operation');
@@ -207,9 +209,29 @@ try {
   assert.equal(commands.length,1);frame.meeting.layoutMode='presentation';frame.meeting.view='focus';frame.meeting.primaryTarget=target;await send();
   await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:commands[0].requestId,accepted:true})}})`);
   assert.equal(await js('document.getElementById("layout-presentation").getAttribute("aria-checked")'),'true','Focus still belongs to Presentation Mode');
+  frame.meeting.layoutMenuBounds.height=428;
+  await send();await messages();
+  assert.equal(await js(`${autoTouchback}.hidden`),false,'Presentation shows automatic control even with manual primary selection');
+  assert.equal(await js(`${autoTouchback}.getAttribute("aria-checked")`),'true');
+  await js(`${autoTouchback}.click();${autoTouchback}.click()`);
+  const autoControl=(await messages()).filter(m=>m.type==='meeting-setting');
+  assert.equal(autoControl.length,1);
+  assert.equal(autoControl[0].field,'presentationAutoTouchback');
+  assert.equal(autoControl[0].value,false);
+  assert.equal(autoControl[0].expectedSettingsRevision,frame.meeting.settingsRevision);
+  assert.equal(await js(`${autoTouchback}.getAttribute("aria-checked")`),'true','automatic control waits for the saved preference');
+  frame.meeting.autoTouchback=false;await send();
+  await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:autoControl[0].requestId,accepted:true})}})`);
+  assert.equal(await js(`${autoTouchback}.getAttribute("aria-checked")`),'false');
+  frame.touchback.masterEnabled=false;await send();
+  assert.equal(await js(`getComputedStyle(${autoTouchback}).display`),'none','master off hides automatic control');
+  assert.equal(await js('document.getElementById("input-auto-touchback").hidden'),true);
+  frame.touchback.masterEnabled=true;await send();
+  assert.equal(await js(`${autoTouchback}.getAttribute("aria-checked")`),'false','master changes preserve the preference');
   await messages();frame.internalDebug=true;frame.meeting.layoutMenuOpen=false;frame.meeting.menuOpen=true;await send();
   assert.equal(await js('document.getElementById("meeting-toggle").hidden'),false,'explicit debug startup exposes the original panel');
   assert.equal(await js('document.getElementById("meeting-menu").hidden'),false);
+  assert.equal(await js('document.getElementById("input-auto-touchback").getAttribute("aria-checked")'),'false','single-share settings use the same preference');
   frame.internalDebug=false;frame.meeting.layoutMenuOpen=true;await send();
   assert.equal(await js('document.getElementById("meeting-menu").hidden'),true,'stale open state cannot bypass the debug gate');
   await js('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
@@ -225,7 +247,7 @@ try {
     'primary selection can be reached in a short window');
   await js('document.getElementById("layout-menu").scrollTop=0');
   await cdp('Emulation.setDeviceMetricsOverride',{width:1280,height:720,deviceScaleFactor:1,mobile:false});
-  frame.window.bounds.width=1280;frame.meeting.layoutMenuBounds.height=328;await send();
+  frame.window.bounds.width=1280;frame.meeting.layoutMenuBounds.height=428;await send();
   const screenshot=await cdp('Page.captureScreenshot',{format:'png'});
   await writeFile(path.join(outputDirectory,'layout-selector-headless.png'),Buffer.from(screenshot.data,'base64'));
   const catalog=JSON.parse(await readFile(new URL('../resources/ui/receiver-text.json',import.meta.url),'utf8'));
@@ -244,7 +266,9 @@ try {
     const locale=await js('document.documentElement.lang');
     assert.equal(await js('document.getElementById("layout-auto-primary-help").textContent'),catalog[locale].autoPrimarySelectionHelp,
       'primary selection help follows the same locale as its label');
-    assert.equal(await js('document.getElementById("layout-menu").scrollHeight<=document.getElementById("layout-menu").clientHeight'),true,'both localized switches fit the regular menu');
+    assert.equal(await js('document.getElementById("layout-auto-touchback-label").textContent'),catalog[locale].autoTouchback);
+    assert.equal(await js('document.getElementById("layout-auto-touchback-help").textContent'),catalog[locale].autoTouchbackHelp);
+    assert.equal(await js('document.getElementById("layout-menu").scrollHeight<=document.getElementById("layout-menu").clientHeight'),true,'all localized switches fit the regular menu in '+language);
   }
   console.log('Headless layout selector: default/debug gates, fenced commands, confirmed selection, rejection, Escape, geometry, Figma glyph, hover and translations passed.');
   await cdp('Browser.close').catch(()=>{});

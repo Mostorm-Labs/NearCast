@@ -114,6 +114,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     result.meeting=meeting.Settings();result.primarySession=meeting.Primary();
     result.presentationSelected=meeting.PresentationSelected();result.autoEnterSuppressed=meeting.AutoEnterSuppressed();
     result.preferredPrimarySession=meeting.PreferredPrimary();
+    result.autoTouchbackRevision=meeting.AutoTouchbackRevision();
     result.meetingRevision=meeting.Revision();result.meetingSuspended=meeting.Suspended();
     result.meetingView=meeting.View();result.sidebarPage=meeting.Page();result.sidebarPageCount=meeting.PageCount();result.audioGains=audioGains;
     result.layoutMode = options.layoutMode;
@@ -1504,13 +1505,22 @@ bool HidConcurrentPresentationRuntime::SetPresentationLayout(bool presentation)
     runtime_->ProcessPresentationLocked();runtime_->RequestPresentationPoll();return true;
 }
 
-void HidConcurrentPresentationRuntime::SetTouchbackLayoutProtection(
-    std::vector<nearcast::presentation::PresentationControlTarget> targets)
+bool HidConcurrentPresentationRuntime::SetTouchbackLayoutProtection(
+    std::vector<nearcast::presentation::PresentationControlTarget> targets,
+    std::uint64_t expectedAutoTouchbackRevision)
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
-    if(!runtime_->started||runtime_->touchbackLayoutTargets==targets)return;
+    if(!runtime_->started)return false;
+    // Admission and reservation share this lock. A stale frame cannot pin a
+    // superseded primary, even momentarily, while another cast is admitted.
+    if(expectedAutoTouchbackRevision&&
+       (runtime_->meeting.AutoTouchbackRevision()!=expectedAutoTouchbackRevision||targets.size()!=1||
+        runtime_->meeting.Primary()!=targets.front().session||
+        targets.front().lifecycleGeneration!=runtime_->lifecycleGeneration))return false;
+    if(runtime_->touchbackLayoutTargets==targets)return true;
     runtime_->touchbackLayoutTargets=std::move(targets);
     runtime_->RequestPresentationPoll();
+    return true;
 }
 
 bool HidConcurrentPresentationRuntime::SetVideoFrameRateLimit(std::uint32_t maxFps)
@@ -1664,7 +1674,7 @@ bool HidConcurrentPresentationRuntime::ApplyPresentationControl(
 PresentationMutationResult HidConcurrentPresentationRuntime::ApplyPresentationControlDetailed(
     const nearcast::presentation::PresentationControlTarget& target,
     nearcast::presentation::PresentationControlAction action, bool enabled,
-    std::optional<std::uint64_t> expectedMeetingRevision,std::optional<std::uint32_t> sidebarPage)
+    std::optional<std::uint64_t> expectedMeetingRevision,std::optional<std::uint32_t> sidebarPage,bool sidebarDoubleClick)
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     if (!runtime_->started || runtime_->clockRecoveryFrozen)
@@ -1687,7 +1697,7 @@ PresentationMutationResult HidConcurrentPresentationRuntime::ApplyPresentationCo
         const auto before=runtime_->meeting.Revision();
         if(!(action==nearcast::presentation::PresentationControlAction::SetFocusView
             ?(!sidebarPage&&runtime_->meeting.SetFocusView(target.session))
-            :runtime_->meeting.Focus(target.session,action==nearcast::presentation::PresentationControlAction::SetPrimary,sidebarPage)))return {PresentationMutationStatus::Failed,false};
+            :runtime_->meeting.Focus(target.session,action==nearcast::presentation::PresentationControlAction::SetPrimary,sidebarPage,sidebarDoubleClick)))return {PresentationMutationStatus::Failed,false};
         runtime_->ProcessPresentationLocked();runtime_->RequestPresentationPoll();
         return {PresentationMutationStatus::Applied,before!=runtime_->meeting.Revision()};
     }
@@ -1725,6 +1735,21 @@ HidConcurrentPresentationRuntime::SessionSnapshot(const SessionKey& session) con
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     return runtime_->SessionSnapshotLocked(session);
+}
+
+bool HidConcurrentControlSnapshot::HasRenderedVideo(const nearcast::presentation::PresentationControlTarget& target) const
+{
+    if (presentation.lifecycleGeneration != target.lifecycleGeneration) return false;
+    const auto session = std::find_if(sessions.begin(), sessions.end(), [&](const auto& entry) {
+        return entry.session == target.session;
+    });
+    if (session == sessions.end() || !session->videoBranchHandle || !session->videoBranch) return false;
+    const auto& handle = *session->videoBranchHandle;
+    const auto& branch = *session->videoBranch;
+    return handle.session == target.session && handle.slotBindingGeneration == target.bindingGeneration &&
+        handle.pipelineEpoch == presentation.videoPipeline.pipelineEpoch &&
+        branch.state == BranchLifecycleState::Active && branch.visible && branch.geometry &&
+        branch.geometry->slotId == target.slotId && branch.firstFrameRendered;
 }
 
 HidConcurrentControlSnapshot HidConcurrentPresentationRuntime::CaptureControlSnapshot() const

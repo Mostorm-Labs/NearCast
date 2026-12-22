@@ -72,7 +72,7 @@ void CheckReceiverSettingsPersistence(){
         require(temporary.at("settings").at("configured").at("airplayName")=="Temporary Room" &&
             temporary.at("settings").at("persistedOverrides").at("airplayName")=="WS Room",
             "temporary name never leaks into durable settings");
-        const Json layoutPreferences={{"presentationAutoEnter",false},{"presentationMode","manual"}};
+        const Json layoutPreferences={{"presentationAutoEnter",false},{"presentationMode","manual"},{"presentationAutoTouchback",false}};
         for(const auto& preference:layoutPreferences.items()){
             auto save=rpc.Params();
             save["expectedSettingsRevision"]=rpc.Snapshot().at("presentationSettings").at("settingsRevision");
@@ -94,8 +94,8 @@ void CheckReceiverSettingsPersistence(){
             rpc.Snapshot().at("presentationSettings").at("activeStartup").at("capacity")==9,
             "new RX process options use saved WS settings with no Launcher preferences");
         const auto meeting=host.Runtime()->Snapshot().meeting;
-        require(!meeting.autoEnter && meeting.mode==presentation::MeetingMode::Manual,
-            "RX restores saved automatic entry and primary selection independently on restart");
+        require(!meeting.autoEnter && meeting.mode==presentation::MeetingMode::Manual && !meeting.autoTouchback,
+            "RX restores saved automatic entry, primary selection and automatic control independently on restart");
         auto restore=Json{{"source","defaults"},{"runtimeInstanceId",state.at("runtimeInstanceId")},{"expectedStoreRevision",state.at("storeRevision")}};
         const auto result=rpc.Success("cast.restoreReceiverSettings",restore);
         require(result.at("applicationStatus")=="pendingRestart" && result.at("settings").at("persistedOverrides").empty() &&
@@ -274,7 +274,7 @@ void CheckReceiverSettingsWs(){
     const auto fields=capabilities.at("presentationSettings").at("liveFields");
     const Json patches={
         {"layoutMode","grid"},{"contentAdaptation","fixed"},
-        {"presentationAutoEnter",false},{"presentationMode","manual"},
+        {"presentationAutoEnter",false},{"presentationMode","manual"},{"presentationAutoTouchback",false},
         {"presentationSidebar","left"},{"presentationAudioFollow",false},
         {"presentationFocusOnDoubleClick",false},{"presentationGridOnDoubleClick",true}};
     for(const auto& item:patches.items()){
@@ -290,7 +290,7 @@ void CheckReceiverSettingsWs(){
     const auto actual=host.Runtime()->Snapshot();
     require(!actual.presentationSelected&&actual.layoutMode==presentation::LayoutMode::FixedRatio,
         "layout and adaptation reach the real renderer policy owner");
-    require(!actual.meeting.autoEnter&&actual.meeting.mode==presentation::MeetingMode::Manual&&
+    require(!actual.meeting.autoEnter&&!actual.meeting.autoTouchback&&actual.meeting.mode==presentation::MeetingMode::Manual&&
         actual.meeting.sidebar==presentation::MeetingSidebar::Left&&!actual.meeting.audioFollow&&
         !actual.meeting.focusOnDoubleClick&&actual.meeting.gridOnDoubleClick,
         "every presentation preference reaches the native runtime, without a debug UI");

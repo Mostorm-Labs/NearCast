@@ -604,11 +604,11 @@ ControlRect PresentationMenuRect(bool presentation,double width,double height,un
     const double menuHeight=std::isfinite(requestedHeightDip)&&requestedHeightDip>0?requestedHeightDip:(presentation?484:216);
     return {8*d,60*d,std::min(328*d,width-16*d),std::min(menuHeight*d,height-68*d)};
 }
-ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi){
+ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi,bool showAutoTouchback){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
     const double d=std::max(1U,dpi)/96.0;
     if(width<=16*d||height<=68*d)return {};
-    return {8*d,60*d,std::min(260*d,width-16*d),std::min(328*d,height-68*d)};
+    return {8*d,60*d,std::min(260*d,width-16*d),std::min((showAutoTouchback?428:328)*d,height-68*d)};
 }
 void FocusAdmissionNotice::Update(const ControlsFrame& frame,std::uint64_t now){
     using namespace nearcast::presentation;
@@ -688,7 +688,7 @@ std::optional<PresentationControlCommand> ParsePresentationControl(const std::st
     if(j.value("type",nlohmann::json{})=="meeting-setting"){
         if(!j.contains("requestId")||!j["requestId"].is_string()||!j.contains("field")||!j["field"].is_string()||!j.contains("value")||!number(j,"expectedSettingsRevision",true))return {};
         const auto field=j["field"].get<std::string>();const auto& value=j["value"];
-        if(!((field=="presentationAutoEnter"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick")&&value.is_boolean())&&
+        if(!((field=="presentationAutoEnter"||field=="presentationAutoTouchback"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick")&&value.is_boolean())&&
            !(field=="presentationMode"&&(value=="manual"||value=="automatic"))&&
            !(field=="presentationSidebar"&&(value=="left"||value=="right"))&&
            !(field=="layoutMode"&&(value=="grid"||value=="presentation"))&&

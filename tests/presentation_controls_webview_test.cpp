@@ -1506,7 +1506,7 @@ void sourceExpandHost(){
         expand(source);std::vector<PresentationControlCommand> result;
         try{wait([&]{auto next=host.TakeCommands();result.insert(result.end(),next.begin(),next.end());return !result.empty();},"expand reaches the product command owner");}
         catch(...){saveOwnedPreview(parent,L"source-expand-command-failure.png");throw;}
-        check(result.size()==1&&result[0].target==(source?b:a)&&result[0].action==expected&&result[0].expectedMeetingRevision==frame.meetingRevision,
+        check(result.size()==1&&!result[0].sidebarDoubleClickMasterRevision&&result[0].target==(source?b:a)&&result[0].action==expected&&result[0].expectedMeetingRevision==frame.meetingRevision,
             "expand retains exact source/revision and the same role transition as double tap");
         host.Acknowledge(result[0].requestId,true);Sleep(120);
     };
@@ -1533,6 +1533,7 @@ void meetingHost(){
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);check(host.TakeCommands().empty(),"first native click only reveals controls");
     SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);auto commands=host.TakeCommands();
     check(commands.size()==1&&commands[0].target==a&&commands[0].action==nearcast::presentation::PresentationControlAction::SetPrimary&&commands[0].expectedMeetingRevision==7,"native double click queues one exact focus with meeting revision");
+    check(!commands[0].sidebarDoubleClickMasterRevision,"Grid double-click does not request control");
     frame.primary=a.session;frame.meetingRevision=8;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
     check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::SetFocusView,"default double main queues Focus instead of window fullscreen");
@@ -1567,9 +1568,17 @@ void meetingHost(){
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty(),"disabled meeting cannot intercept a role action");
     frame.meeting.enabled=true;frame.meeting.sidebar=nearcast::presentation::MeetingSidebar::Right;frame.primary=a.session;
     frame.meetingView=nearcast::presentation::MeetingView::Sidebar;frame.meetingRevision=10;
+    frame.presentationSelected=true;frame.touchbackMasterRevision=15;
     frame.regions[0].geometry={0,0,0,1075.2,720};frame.regions[1].geometry={1,1075.2,302.4,204.8,115.2};
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     check(!FindWindowExW(parent,nullptr,L"NearCastPresentationDividerSurface",nullptr),"no divider drag capture surface remains");
+    const auto preview=MAKELPARAM(static_cast<int>(client.right*.92),client.bottom/2);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,preview);SendMessageW(surface,WM_LBUTTONDBLCLK,0,preview);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].target==b&&commands[0].sidebarDoubleClickMasterRevision==15,"only the native Sidebar preview gesture carries the master revision");
+    frame.touchbackMasterEnabled=false;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,preview);SendMessageW(surface,WM_LBUTTONDBLCLK,0,preview);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].target==b&&!commands[0].sidebarDoubleClickMasterRevision,"master Off preserves manual selection without granting control");
+    frame.touchbackMasterEnabled=true;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     const auto boundary=MAKELPARAM(static_cast<int>(client.right*.84),client.bottom/2);
     SendMessageW(surface,WM_LBUTTONDOWN,MK_LBUTTON,boundary);
     SendMessageW(surface,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(client.right-2,client.bottom/2));
@@ -2519,7 +2528,8 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
             });
         }
     }
-    try {wait([&]{paint(RGB(32,48,64));return std::abs(int(GetRValue(pixel(100,200)))-32)<=2;},"native solid source is presented before chrome sampling",3000);}
+    try {wait([&]{paint(RGB(32,48,64));return (!d3d||pipeline.Branch(*branch)->firstFrameRendered)&&
+        std::abs(int(GetRValue(pixel(100,200)))-32)<=2;},"native solid source is presented before chrome sampling",3000);}
     catch(...){const auto raw=pixel(100,200);std::cout<<"raw fixture d3d="<<d3d<<" rgb="<<int(GetRValue(raw))<<','<<int(GetGValue(raw))<<','<<int(GetBValue(raw))<<std::endl;saveOwnedPreview(parent,L"source-material-d3d-baseline-failure.png");throw;}
     const auto overlay=controlsWindow(parent);
     for(int lifecycle=0;lifecycle<(d3d&&!verifyContrast&&!verifyPattern?7:1);++lifecycle){

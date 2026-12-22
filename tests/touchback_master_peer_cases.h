@@ -1,21 +1,52 @@
 #pragma once
 // Actual WebRTC and an independent framed input endpoint. Fullscreen opens
 // only the fixture-owned window. All modes use private in-process signaling.
-enum class TouchbackPeerCase { Master, Presentation, FrameRate };
+enum class TouchbackPeerCase { Master, Presentation, FrameRate, AutoControl, ChannelFirst, Superseded, Disconnected };
+
+// Hold only compositor output, leaving admission, decoding and both data
+// channels live. The hook is installed in this isolated test process after
+// the first peer case has initialized the production GStreamer runtime.
+struct AutoControlTracer { GstTracer parent; };
+struct AutoControlTracerClass { GstTracerClass parent; };
+G_DEFINE_TYPE(AutoControlTracer, auto_control_tracer, GST_TYPE_TRACER)
+std::atomic<bool> holdComposite{false};
+std::atomic<unsigned> droppedComposites{0};
+void interceptCompositor(GstTracer*,guint64,GstElement* element){
+    auto* factory=gst_element_get_factory(element);
+    if(!factory||std::string(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)))!="d3d11compositor")return;
+    auto* pad=gst_element_get_static_pad(element,"src");
+    if(!pad)return;
+    gst_pad_add_probe(pad,GST_PAD_PROBE_TYPE_BUFFER,[](GstPad*,GstPadProbeInfo*,gpointer){
+        if(!holdComposite.load())return GST_PAD_PROBE_REMOVE;
+        ++droppedComposites;
+        return GST_PAD_PROBE_DROP;
+    },nullptr,nullptr);
+    gst_object_unref(pad);
+}
+void auto_control_tracer_class_init(AutoControlTracerClass*){}
+void auto_control_tracer_init(AutoControlTracer* tracer){
+    gst_tracing_register_hook(GST_TRACER(tracer),"element-new",G_CALLBACK(interceptCompositor));
+}
+
 void CheckTouchbackMasterPeer(TouchbackPeerCase test=TouchbackPeerCase::Master){
     const auto dir=std::filesystem::temp_directory_path()/("nearcast-master-peer-"+control::NewControlUuid());
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
     options.syntheticOutput=true;options.visible=false;options.controlPort=0;options.installationEndpoint="master-peer-fixture";
     options.startupOverrides={{"enabledProtocols",Json::array({"webcast"})}};
     if(test==TouchbackPeerCase::FrameRate)options.startupOverrides["startupWindowMode"]="windowed";
-    if(test==TouchbackPeerCase::Presentation){
+    const bool channelFirst=test==TouchbackPeerCase::ChannelFirst||test==TouchbackPeerCase::Superseded||test==TouchbackPeerCase::Disconnected;
+    const bool automatic=test==TouchbackPeerCase::AutoControl||channelFirst;
+    holdComposite=channelFirst;droppedComposites=0;
+    if(test==TouchbackPeerCase::Presentation||automatic){
         options.startupOverrides={{"enabledProtocols",Json::array({"webcast","hid"})},{"capacity",4},
-            {"layoutMode","grid"},{"contentAdaptation","fixed"},{"presentationAutoEnter",true},{"presentationMode","automatic"}};
+            {"layoutMode",automatic?"presentation":"grid"},{"contentAdaptation","fixed"},{"presentationAutoEnter",true},{"presentationMode","automatic"}};
         auto hid=sources::DefaultUnifiedHidReceiverOptions(true);hid.eligibleAdapter="fixture";options.hid=hid;
     }
     options.webcast.localFallback=false;options.webcast.stunServer="";options.webcast.local.bindAddress="127.0.0.1";options.webcast.local.port=0;options.webcast.local.dataDirectory=dir;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     std::string error;require(host.Start(std::move(options),error),"hidden master peer product starts");
+    Rpc rpc(host);
+    if(automatic)rpc.Success("cast.setTouchbackMaster",{{"enabled",true},{"commandId","automatic-master"}});
     wire->opened();wire->message(R"({"type":"created","roomId":"r","userId":"h","hostUserId":"h","pairCode":"1234","maxMembers":32})");host.Poll();
     wire->message(R"({"type":"joined","roomId":"r","hostUserId":"h","userId":"s"})");
     wire->message(R"({"type":"code_updated","roomId":"r","pairCode":"2345"})");host.Poll();
@@ -28,7 +59,7 @@ void CheckTouchbackMasterPeer(TouchbackPeerCase test=TouchbackPeerCase::Master){
         for(const auto& bytes:binary)endpoint.consume(bytes);
         for(const auto& candidate:candidates)incoming("ice-candidate",candidate);
         for(const auto& text:data){const auto j=Json::parse(text);if(j.value("action","")=="webrtc-signal")sender.Apply(j["data"]["type"],j["data"]["payload"]);else endpoint.product(j);}
-        if(sender.Open()&&!sourceSent){sender.Send(endpoint.sourceInfo());sender.Send(endpoint.source());sourceSent=true;}
+        if(sender.Open()&&!sourceSent&&test!=TouchbackPeerCase::AutoControl){sender.Send(endpoint.sourceInfo());sender.Send(endpoint.source());sourceSent=true;}
         require(host.Poll(),"hidden master peer polls");
         while(!wire->sent.empty()){
             auto j=std::move(wire->sent.front());wire->sent.pop_front();
@@ -41,14 +72,133 @@ void CheckTouchbackMasterPeer(TouchbackPeerCase test=TouchbackPeerCase::Master){
     auto wait=[&](auto condition,const char* message){const auto until=GetTickCount64()+15000;while(GetTickCount64()<until){pump();if(condition())return;Sleep(5);}throw std::runtime_error(message);};
     wait([&]{return sender.Open();},"real WebRTC control channel opens");
     sender.AddMedia();sender.Send({{"action","webrtc-signal"},{"data",{{"type","offer"},{"payload",sender.Offer()}}}});
-    wait([&]{return endpoint.ready&&!endpoint.target.is_null()&&!host.Runtime()->Snapshot().presentedSessions.empty();},"media and typed handshake bind exact target");
-    Rpc rpc(host);const auto state=[&]{const auto s=rpc.Snapshot();require(s.at("touchback").size()==1,"one master peer route");return s.at("touchback").at(0);};
+    wait([&]{return (test==TouchbackPeerCase::AutoControl||(endpoint.ready&&!endpoint.target.is_null()))&&!host.Runtime()->Snapshot().presentedSessions.empty();},"media and typed handshake bind exact target");
+    const auto state=[&]{const auto s=rpc.Snapshot();require(s.at("touchback").size()==1,"one master peer route");return s.at("touchback").at(0);};
     require(!state().at("receiverOptIn").get<bool>(),"new sender starts without route consent");
+    if(automatic){
+        const auto initial=host.Runtime()->Snapshot();
+        require(initial.primarySession&&initial.autoTouchbackRevision&&initial.meeting.autoTouchback,
+            "the first automatic primary waits for actual capability without taking control");
+        const auto webSession=*initial.primarySession;
+        const auto target=state().at("target");
+        const presentation::PresentationControlTarget route{webSession,static_cast<unsigned>(std::stoul(target.at("slotId").get<std::string>())),
+            std::stoull(target.at("bindingGeneration").get<std::string>()),initial.lifecycleGeneration};
+        const auto rendered=[&]{return host.Runtime()->CaptureControlSnapshot().HasRenderedVideo(route);};
+        const auto settle=[&]{for(unsigned i=0;i<12;++i){pump();Sleep(5);}};
+        if(channelFirst){
+            wait([&]{
+                const auto binding=host.WebCast()->TouchbackBindingFor(route);
+                return binding&&binding->sourceReady&&binding->transportReady&&droppedComposites.load()>=2;
+            },"typed channel and compositor are live before the first rendered frame");
+            require(!rendered()&&!state().at("controllerRequested").get<bool>()&&endpoint.openedTypes.empty(),
+                "even a decoded and selected primary cannot open while all composites are dropped");
+            if(test==TouchbackPeerCase::ChannelFirst){
+                holdComposite=false;
+                wait([&]{return endpoint.activeStream!=0;},"first successful render releases channel-first request");
+                require(rendered()&&endpoint.openedTypes.size()==1,"exact route rendered before opening");
+                host.Stop();return;
+            }
+            auto victim=webSession;
+            if(test==TouchbackPeerCase::Superseded){
+                victim=SubmitHidFixtureCast(host,"newer-cast",pump);
+                wait([&]{return host.Runtime()->Snapshot().primarySession==victim;},"waiting for a frame does not pin an old primary");
+                holdComposite=false;
+                wait(rendered,"old route can first render in the sidebar");
+            }
+            auto stop=rpc.Params();
+            const auto snapshot=rpc.Snapshot();
+            for(const auto& slot:snapshot.at("presentation").at("slots"))
+                if(slot.at("occupied")&&slot.at("target").at("session").at("id")==victim.id)stop["target"]=slot.at("target");
+            rpc.Success("cast.stopPresentation",stop);
+            require(rpc.Done(stop).at("state")=="applied","disconnect during first-frame wait or after supersession");
+            holdComposite=false;settle();
+            const auto fallback=host.Runtime()->Snapshot();
+            require((test==TouchbackPeerCase::Superseded?fallback.primarySession==webSession:!fallback.primarySession)&&
+                !fallback.autoTouchbackRevision&&endpoint.openedTypes.empty()&&!endpoint.consentRequest.is_object(),
+                "neither withdrawn output nor fallback to a rendered preview can replay selection");
+            host.Stop();return;
+        }
+        wait(rendered,"the first route renders before its typed handshake");
+        require(!endpoint.ready&&!state().at("controllerRequested").get<bool>(),"picture alone cannot grant input");
+        auto setting=[&](const char* field,const Json& value){
+            auto patch=rpc.Params();patch["expectedSettingsRevision"]=rpc.Snapshot().at("presentationSettings").at("settingsRevision");
+            patch["patch"]={{field,value}};patch["persist"]=false;
+            rpc.Success("cast.setPresentationSettings",patch);
+            require(rpc.Done(patch).at("state")=="applied","automatic control test preference applies");
+        };
+        endpoint.sourceAvailable=false;endpoint.sourceDisabledReason="LOCAL_INPUT_DISABLED";
+        sender.Send(endpoint.sourceInfo());sender.Send(endpoint.source());
+        wait([&]{return endpoint.ready&&endpoint.target==target&&endpoint.consentRequest.is_object();},"delayed native desktop capability requests sender permission");
+        require(endpoint.consentRequest.at("timeoutMs")==8000&&!endpoint.activeStream,"automatic enable preserves sender authorization");
+        endpoint.sourceAvailable=true;
+        auto permission=endpoint.source();
+        permission["data"]["controlConsent"]={{"requestId","stale-request"},{"status","accepted"}};
+        sender.Send(permission);settle();
+        require(!endpoint.activeStream&&state().at("lifecycleState")=="opening","a stale grant cannot start control");
+        permission["data"]["controlConsent"]["requestId"]=endpoint.consentRequest.at("requestId");
+        sender.Send(permission);
+        wait([&]{return endpoint.activeStream&&state().at("lifecycleState")=="active";},"the exact grant opens the automatically selected route");
+        const auto active=endpoint.activeStream;
+        const auto hidSession=SubmitHidFixtureCast(host,"non-controllable",pump);
+        wait([&]{return host.Runtime()->Snapshot().presentedSessions.size()==2;},"second cast joins");
+        require(host.Runtime()->Snapshot().primarySession==webSession&&endpoint.activeStream==active,"an arrival cannot preempt automatically armed input");
+        rpc.Success("cast.setTouchbackEnabled",{{"target",target},{"enabled",false},{"commandId","automatic-stop"}});
+        wait([&]{return !endpoint.activeStream;},"manual Off releases automatic input");
+        setting("presentationAutoTouchback",false);setting("presentationAutoTouchback",true);
+        setting("layoutMode","grid");setting("layoutMode","presentation");
+        setting("presentationMode","manual");settle();
+        require(!endpoint.activeStream&&endpoint.openedTypes.size()==1,"polls and changes of layout or preference never replay Off");
+        auto select=[&](const presentation::SessionKey& session){
+            const auto snapshot=rpc.Snapshot();
+            auto command=rpc.Params();
+            for(const auto& slot:snapshot.at("presentation").at("slots"))
+                if(slot.at("occupied")&&slot.at("target").at("session").at("id")==session.id)command["target"]=slot.at("target");
+            command["display"]="sidebar";command["expectedMeetingRevision"]=snapshot.at("presentation").at("meeting").at("revision");
+            rpc.Success("cast.setPresentationFocus",command);
+            require(rpc.Done(command).at("state")=="applied"&&host.Runtime()->Snapshot().primarySession==session,"ordinary WS selection commits");
+        };
+        select(hidSession);select(webSession);settle();
+        require(!endpoint.activeStream&&!host.Runtime()->Snapshot().autoTouchbackRevision,"WS selection is not a native sidebar gesture");
+        const auto promotePreview=[&]{
+            select(hidSession);settle();
+            require(rendered(),"the promoted preview has already rendered in its current binding");
+            const HWND parent=GetParent(reinterpret_cast<HWND>(host.Controls()->VideoWindowHandle()));
+            const HWND surface=FindWindowExW(parent,nullptr,L"NearCastPresentationGestureSurface",nullptr);
+            RECT client{};require(surface&&GetClientRect(parent,&client),"gesture fixture has an owned native surface");
+            const auto point=MAKELPARAM(static_cast<int>(client.right*.92),client.bottom/2);
+            SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);
+            wait([&]{return host.Runtime()->Snapshot().primarySession==webSession;},"sidebar double-click promotes the preview");
+        };
+        endpoint.holdOpenResponse=true;promotePreview();
+        wait([&]{return endpoint.heldOpenResponse.has_value();},"native promotion requests control even in manual mode");
+        setting("presentationAutoTouchback",false);
+        endpoint.rpc(*endpoint.heldOpenResponse);endpoint.heldOpenResponse.reset();endpoint.holdOpenResponse=false;
+        wait([&]{return !endpoint.activeStream;},"a stale open is closed on the same authenticated channel");
+        setting("presentationAutoTouchback",true);settle();
+        require(!endpoint.activeStream&&endpoint.openedTypes.size()==2,"turning auto control back on never restores a withdrawn prepare");
+        endpoint.sourceAvailable=false;endpoint.consentRequest=nullptr;
+        sender.Send(endpoint.source());settle();
+        promotePreview();
+        wait([&]{return endpoint.consentRequest.is_object();},"a new gesture initiates its own consent");
+        const auto requestId=endpoint.consentRequest.at("requestId");
+        setting("layoutMode","grid");
+        wait([&]{return endpoint.consentRequest.at("cancel")==true;},"Grid withdraws the pending prompt");
+        endpoint.sourceAvailable=true;
+        permission=endpoint.source();
+        permission["data"]["controlConsent"]={{"requestId",requestId},{"status","accepted"}};
+        sender.Send(permission);settle();setting("layoutMode","presentation");settle();
+        require(!endpoint.activeStream&&endpoint.openedTypes.size()==2,"returning to Presentation cannot revive a late consent");
+        promotePreview();
+        wait([&]{return endpoint.activeStream!=0;},"a fresh double-click can start control after stale cleanup");
+        host.Stop();return;
+    }
     endpoint.requestControl(true);
     wait([&]{return !endpoint.productResponses.empty();},"sender receives the startup master-off response");
     require(!endpoint.productResponses.back().at("status").at("ok").get<bool>()&&endpoint.activeStream==0&&
         !state().at("receiverOptIn").get<bool>(),"a sender cannot open or authorize a route with the master off");
     rpc.Success("cast.setTouchbackMaster",{{"enabled",true},{"commandId","enable-master-for-test"}});
+    for(unsigned i=0;i<8;++i){pump();Sleep(5);}
+    require(!endpoint.activeStream&&!state().at("controllerRequested").get<bool>(),"master On never replays an earlier admission");
     endpoint.requestControl(true);
     wait([&]{return endpoint.activeStream!=0&&state().at("lifecycleState")=="active";},"sender initiation grants exact route and RX opens the typed stream");
     require(state().at("receiverOptIn").get<bool>()&&state().at("controllerRequested").get<bool>(),"sender request updates RX switch intent without local dialog");

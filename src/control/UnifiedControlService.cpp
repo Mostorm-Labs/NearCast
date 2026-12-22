@@ -91,7 +91,7 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
     options.defaults["topBarShowLayout"]=true;
     options.defaults["startupWindowMode"]="fullscreen";
     options.startup=options.defaults;
-    const Json meetingDefaults={{"presentationAutoEnter",true},{"presentationMode","automatic"},{"presentationSidebar","right"},{"presentationAudioFollow",true},{"presentationFocusOnDoubleClick",true},{"presentationGridOnDoubleClick",false}};
+    const Json meetingDefaults={{"presentationAutoEnter",true},{"presentationAutoTouchback",true},{"presentationMode","automatic"},{"presentationSidebar","right"},{"presentationAudioFollow",true},{"presentationFocusOnDoubleClick",true},{"presentationGridOnDoubleClick",false}};
     for(const auto& pair:meetingDefaults.items())options.defaults[pair.key()]=pair.value();
     options.startup=options.defaults;
     options.startup["profileHint"]="unified"; // This service runs in an explicitly selected Unified composition.
@@ -115,7 +115,7 @@ UnifiedControlOptions DefaultUnifiedControlOptions() {
     }
     options.settingsCapability["fields"].push_back("startupWindowMode");
     options.settingsCapability["restartOnlyFields"].push_back("startupWindowMode");
-    for(const auto* field:{"presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"}){
+    for(const auto* field:{"presentationAutoEnter","presentationAutoTouchback","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick"}){
         options.settingsCapability["fields"].push_back(field);options.settingsCapability["liveFields"].push_back(field);
     }
     for(const auto* field:{"canvasMode","baseWidth","baseHeight","maxWidth","maxHeight"})options.settingsCapability["liveFields"].push_back(field);
@@ -321,6 +321,7 @@ struct UnifiedControlService::Impl {
         applied["audioMixMode"]=projection.at("audioPolicy").at("mixMode");
         if(projection.at("presentation").contains("meeting")){
             const auto& m=projection.at("presentation").at("meeting");
+            applied["presentationAutoTouchback"]=m.value("autoTouchback",true);
             for(const auto& pair:std::map<std::string,std::string>{{"presentationAutoEnter","autoEnter"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationGridOnDoubleClick","gridOnDoubleClick"}})
                 applied[pair.first]=(pair.second=="focusOnDoubleClick"||pair.second=="autoEnter")?Json(m.value(pair.second,true)):pair.second=="gridOnDoubleClick"?Json(m.value(pair.second,false)):m.at(pair.second);
         }
@@ -425,7 +426,7 @@ struct UnifiedControlService::Impl {
         const auto& patch=command.at("patch");
         if(!patch.is_object() || patch.size()!=1)return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         const auto field=patch.begin().key();const auto& value=patch.begin().value();
-        static const std::set<std::string> keys={"layoutMode","contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationAutoEnter","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick","canvasMode","baseWidth","baseHeight","maxWidth","maxHeight",
+        static const std::set<std::string> keys={"layoutMode","contentAdaptation","audioControlMode","audioMixMode","capacity","enabledProtocols","profileHint","presentationAutoEnter","presentationAutoTouchback","presentationMode","presentationSidebar","presentationAudioFollow","presentationFocusOnDoubleClick","presentationGridOnDoubleClick","canvasMode","baseWidth","baseHeight","maxWidth","maxHeight",
             "topBarTrigger","startupWindowMode"};
         if(!keys.count(field)&&!IsTopBarVisibilityField(field))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         if(!Has(options.settingsCapability.at("fields"),field))return Error(Status::not_supported(),"SETTINGS_FIELD_UNSUPPORTED");

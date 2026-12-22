@@ -112,6 +112,7 @@ struct ControlsFrame {
     bool supportsMeeting=false,canPersist=false;
     bool presentationSelected=false;
     bool touchbackMasterEnabled=true;
+    std::uint64_t touchbackMasterRevision=0;
 };
 enum class PresentationTouchPhase { Down, Move, Up, Cancel };
 struct PresentationTouchEvent {
@@ -231,7 +232,7 @@ inline constexpr double TouchbackHelpActionHeightDip=40;
 ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool hasMessage=false,bool helpAction=false);
 ControlRect PresentationTouchbackHelpRect(double width,double height,unsigned dpi);
 ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi,double requestedHeightDip=0);
-ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi);
+ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi,bool showAutoTouchback=false);
 // Observes committed admissions, independent of resize/layout/lifecycle recovery.
 class FocusAdmissionNotice {
 public:
@@ -278,6 +279,9 @@ struct PresentationControlCommand {
     std::optional<std::uint64_t> expectedMeetingRevision;
     std::optional<std::uint32_t> sidebarPage;
     std::string settingField,settingValue,expectedSettingsRevision;
+    // A native preview gesture can request control only within the same
+    // continuous master-on period, even if focus waits in the command queue.
+    std::optional<std::uint64_t> sidebarDoubleClickMasterRevision;
 };
 std::optional<PresentationControlCommand> ParsePresentationControl(const std::string& message);
 class PresentationControls {

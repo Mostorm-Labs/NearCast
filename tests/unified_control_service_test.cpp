@@ -108,7 +108,7 @@ struct Fixture {
             if(field=="audioControlMode")state["audioPolicy"]["controlMode"]=value;
             if(field=="audioMixMode")state["audioPolicy"]["mixMode"]=value;
             if(state.contains("windowPreferences")&&state["windowPreferences"].contains(field))state["windowPreferences"][field]=value;
-            const std::map<std::string,std::string> meetingFields={{"presentationAutoEnter","autoEnter"},{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationGridOnDoubleClick","gridOnDoubleClick"}};
+            const std::map<std::string,std::string> meetingFields={{"presentationAutoEnter","autoEnter"},{"presentationAutoTouchback","autoTouchback"},{"presentationEnabled","enabled"},{"presentationMode","mode"},{"presentationSidebar","sidebar"},{"presentationAudioFollow","audioFollow"},{"presentationFocusOnDoubleClick","focusOnDoubleClick"},{"presentationGridOnDoubleClick","gridOnDoubleClick"}};
             if(const auto key=meetingFields.find(field);key!=meetingFields.end())state["presentation"]["meeting"][key->second]=value;
             return UnifiedOwnerResult{true,true,Status::success(),"INTENT_APPLIED","notApplicable"};
         };
@@ -551,6 +551,13 @@ void MeetingContracts(){
     Require(f.Wait(preference)["state"]=="failed"&&f.Snapshot()["presentationSettings"]["configured"]["presentationFocusOnDoubleClick"]==false&&f.Snapshot()["presentationSettings"]["applied"]["presentationFocusOnDoubleClick"]==false,"failed Focus preference save preserves configured and applied off");
     f.store->fail=false;
     Require(f.Snapshot()["presentationSettings"]["configured"]["presentationAutoEnter"]==true,"product auto-entry defaults on independently from primary selection");
+    Require(f.Snapshot()["presentationSettings"]["configured"]["presentationAutoTouchback"]==true,"automatic control defaults on for old settings");
+    auto invalidAutoControl=f.Settings("presentationAutoTouchback","false",true);
+    Require(!f.service->Call("cast.setPresentationSettings",invalidAutoControl).status.ok(),"automatic control requires a boolean");
+    auto autoControl=f.Settings("presentationAutoTouchback",false,true);
+    f.service->Call("cast.setPresentationSettings",autoControl);
+    Require(f.Wait(autoControl)["state"]=="applied"&&f.Snapshot()["presentationSettings"]["applied"]["presentationAutoTouchback"]==false&&
+        f.store->Read().overrides["presentationAutoTouchback"]==false,"automatic control uses the same save and live apply as layout settings");
     auto entry=f.Settings("presentationAutoEnter",false,false);f.service->Call("cast.setPresentationSettings",entry);Require(f.Wait(entry)["state"]=="applied"&&f.Snapshot()["presentationSettings"]["applied"]["presentationAutoEnter"]==false,"auto-entry uses the same bounded settings lane");
     Require(f.Snapshot()["presentationSettings"]["configured"]["presentationGridOnDoubleClick"]==false,"Split inclusion defaults off independently from Focus");
     auto splitPreference=f.Settings("presentationGridOnDoubleClick",true,true);f.service->Call("cast.setPresentationSettings",splitPreference);

@@ -16,9 +16,10 @@ struct MeetingSettings {
     bool audioFollow=true;
     bool focusOnDoubleClick=true;
     bool gridOnDoubleClick=false;
+    bool autoTouchback=true;
 };
 inline bool operator==(const MeetingSettings& a,const MeetingSettings& b){
-    return a.enabled==b.enabled&&a.autoEnter==b.autoEnter&&a.mode==b.mode&&a.sidebar==b.sidebar&&a.audioFollow==b.audioFollow&&a.focusOnDoubleClick==b.focusOnDoubleClick&&a.gridOnDoubleClick==b.gridOnDoubleClick;
+    return a.enabled==b.enabled&&a.autoEnter==b.autoEnter&&a.mode==b.mode&&a.sidebar==b.sidebar&&a.audioFollow==b.audioFollow&&a.focusOnDoubleClick==b.focusOnDoubleClick&&a.gridOnDoubleClick==b.gridOnDoubleClick&&a.autoTouchback==b.autoTouchback;
 }
 struct MeetingSlot {
     SlotId slotId=0;
@@ -38,7 +39,7 @@ public:
     bool SetLayout(bool presentation);
     bool PresentationSelected()const{return presentationSelected_;}
     bool AutoEnterSuppressed()const{return autoEnterSuppressed_;}
-    bool Focus(const SessionKey&,bool primary,std::optional<std::uint32_t> page=std::nullopt);
+    bool Focus(const SessionKey&,bool primary,std::optional<std::uint32_t> page=std::nullopt,bool sidebarDoubleClick=false);
     bool SetFocusView(const SessionKey&);
     MeetingView View() const { return presentationSelected_?(focusView_?MeetingView::Focus:MeetingView::Sidebar):MeetingView::Split; }
     bool SetPage(std::uint32_t page);
@@ -46,6 +47,9 @@ public:
     std::optional<SessionKey> PreferredPrimary()const;
     bool Suspended()const{return suspended_;}
     std::uint64_t Revision()const{return revision_;}
+    // Revision of the qualifying selection, stable across unrelated layout
+    // changes. Zero means there is no longer a request for the current primary.
+    std::uint64_t AutoTouchbackRevision()const{return autoTouchbackRevision_;}
     std::uint32_t Page()const{return page_;}
     std::uint32_t PageCount()const;
     std::vector<SessionKey> Previews()const;
@@ -58,6 +62,8 @@ private:
     bool suspended_=false,focusView_=false;
     bool presentationSelected_=false,autoEnterSuppressed_=false;
     std::uint64_t revision_=0;
+    std::uint64_t autoTouchbackRevision_=0;
+    bool fromAdmission_=false;
     std::uint32_t page_=0;
 };
 }

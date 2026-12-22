@@ -15,6 +15,12 @@ after startup or re-enabling the master switch. If a local save fails, the comma
 reports a storage error. Turning the switch off still disarms input immediately.
 An outstanding native open is retained only to close a late successful owner.
 
+The saved `presentationAutoTouchback` preference defaults to on. With the
+master on in Presentation, a winning automatic admission or a native sidebar
+double-click can initiate a fresh request after the selected picture renders
+and its input channel is ready. Enabling either switch never replays an old
+selection. See [the selection and consent rules](RX_TOUCHBACK_CONTROL.md).
+
 ## Control API
 
 These are AXTP draft standard product routes registered through Axent. The

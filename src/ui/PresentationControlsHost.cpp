@@ -42,6 +42,9 @@ constexpr std::uint64_t chromeIdleMs=4000,authIdleMs=8000;
 bool ShowLayoutSelector(const PresentationTopBarOptions& options,const ControlsFrame& frame){
     return options.showLayout&&frame.supportsMeeting&&frame.presentationCapacity>=2;
 }
+bool ShowAutoTouchback(const ControlsFrame& frame){
+    return frame.supportsMeeting&&frame.meeting.enabled&&frame.presentationSelected&&frame.touchbackMasterEnabled;
+}
 std::uint64_t TouchClockFrequency(){
     static const auto value=[]()->std::uint64_t{LARGE_INTEGER frequency{};return QueryPerformanceFrequency(&frequency)&&frequency.QuadPart>0?std::uint64_t(frequency.QuadPart):0;}();return value;
 }
@@ -420,7 +423,7 @@ struct PresentationControlsHost::Impl {
         if(settingsSection=="layout"&&!latest.supportsMeeting)settingsSection="input";
         const double menuHeight=44.0+(settingsSection=="input"?std::min(540.0,160.0+inputCount*340.0):(view==nearcast::presentation::MeetingView::Split?264.0:532.0));
         const auto menuRect=PresentationMenuRect(view!=nearcast::presentation::MeetingView::Split,client.right,client.bottom,dpi,menuHeight);
-        const auto layoutMenuRect=PresentationLayoutMenuRect(client.right,client.bottom,dpi);
+        const auto layoutMenuRect=PresentationLayoutMenuRect(client.right,client.bottom,dpi,ShowAutoTouchback(latest));
         if(lastView&&*lastView!=view&&!latest.regions.empty())viewToastUntil=GetTickCount64()+2000;
         lastView=view;
         const auto now=GetTickCount64(),until=chromeUntil;
@@ -441,6 +444,7 @@ struct PresentationControlsHost::Impl {
         if(!showLayout)layoutMenuOpen=false;
         message["meeting"]={{"supported",latest.supportsMeeting},{"enabled",latest.meeting.enabled},
             {"autoEnter",latest.meeting.autoEnter},{"view",nearcast::presentation::MeetingViewName(view)},{"mode",latest.meeting.mode==nearcast::presentation::MeetingMode::Automatic?"automatic":"manual"},
+            {"autoTouchback",latest.meeting.autoTouchback},
             {"sidebar",latest.meeting.sidebar==nearcast::presentation::MeetingSidebar::Left?"left":"right"},
             {"audioFollow",latest.meeting.audioFollow},{"focusOnDoubleClick",latest.meeting.focusOnDoubleClick},{"gridOnDoubleClick",latest.meeting.gridOnDoubleClick},{"revision",std::to_string(latest.meetingRevision)},
             {"settingsRevision",latest.settingsRevision},{"canPersist",latest.canPersist},{"menuOpen",meetingMenuOpen},{"section",settingsSection},{"menuHeight",menuRect.height/d},
@@ -845,6 +849,9 @@ struct PresentationControlsHost::Impl {
             const auto action=PresentationDoubleClickAction(frame,hit->region.target.session);
             if(action&&commands.size()<32){PresentationControlCommand c;c.target=hit->region.target;
                 c.action=*action;
+                if(ShowAutoTouchback(frame)&&frame.meeting.autoTouchback&&frame.meetingView==nearcast::presentation::MeetingView::Sidebar&&
+                   frame.primary&&frame.primary!=c.target.session&&*action==nearcast::presentation::PresentationControlAction::SetPrimary)
+                    c.sidebarDoubleClickMasterRevision=frame.touchbackMasterRevision;
                 c.expectedMeetingRevision=frame.meetingRevision;c.requestId="gesture-"+std::to_string(++gestureRequest);commands.push_back(std::move(c));}
             lastTapTarget.reset();
         }else{lastTapTarget=hit->region.target;lastTapArea=hit->area;lastTapTime=now;lastTapPoint=p;lastTapRevision=frame.meetingRevision;lastSideSettingsRevision=frame.settingsRevision;}
@@ -1270,10 +1277,11 @@ struct PresentationControlsHost::Impl {
             bool accepted=false;
             {std::lock_guard<std::mutex> lock(mutex);
             const bool publicLayoutSetting=layoutMenuOpen&&chromeShown&&ShowLayoutSelector(topBar,frame)&&
-                (c->settingField=="layoutMode"||c->settingField=="presentationAutoEnter"||c->settingField=="presentationMode");
+                (c->settingField=="layoutMode"||c->settingField=="presentationAutoEnter"||c->settingField=="presentationMode"||c->settingField=="presentationAutoTouchback");
             if(!interactionClosed&&commands.size()<32&&
                 ((!c->settingField.empty()&&frame.supportsMeeting&&
                   (topBar.showDebug||publicLayoutSetting)&&
+                  (c->settingField!="presentationAutoTouchback"||ShowAutoTouchback(frame))&&
                   c->expectedSettingsRevision==frame.settingsRevision)||
                  (c->settingField.empty()&&CurrentTarget(c->target)&&
                   (c->expectedMeetingRevision?*c->expectedMeetingRevision==frame.meetingRevision:model.ControlAllowed(c->target,GetTickCount64()))))){commands.push_back(*c);accepted=true;}}

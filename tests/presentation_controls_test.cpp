@@ -91,6 +91,7 @@ int main() {
         const auto layoutMenu=PresentationLayoutMenuRect(1280,720,96),layoutMenuDpi=PresentationLayoutMenuRect(2560,1440,192);
         check(layoutMenu.x==8&&layoutMenu.y==60&&layoutMenu.width==260&&layoutMenu.height==328,"public mode selector and both switches fit the native input bounds");
         check(layoutMenuDpi.x==16&&layoutMenuDpi.y==120&&layoutMenuDpi.width==520&&layoutMenuDpi.height==656,"mode selector bounds scale with physical DPI");
+        check(PresentationLayoutMenuRect(2560,1440,192,true).height==856,"automatic control gets a matching native input region at 200% DPI");
         const auto tightLayoutMenu=PresentationLayoutMenuRect(400,300,192);
         check(tightLayoutMenu.width==368&&tightLayoutMenu.height==164&&tightLayoutMenu.y+tightLayoutMenu.height<=300,"mode selector clipping stays inside a small high-DPI client");
         check(PresentationLayoutMenuRect(1280,68,96).width==0&&PresentationLayoutMenuRect(16,720,96).width==0,"no popup hit island exists when the viewport cannot fit its inset");

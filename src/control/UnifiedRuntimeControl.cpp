@@ -34,7 +34,7 @@ ControlJson UnifiedRuntimeControl::Capture() const {
         {"width",state.presentationSurfaceWidth},{"height",state.presentationSurfaceHeight}};
     Json meeting={{"autoEnter",state.meeting.autoEnter},{"autoEnterSuppressed",state.autoEnterSuppressed},{"mode",state.meeting.mode==presentation::MeetingMode::Automatic?"automatic":"manual"},
         {"sidebar",state.meeting.sidebar==presentation::MeetingSidebar::Left?"left":"right"},{"audioFollow",state.meeting.audioFollow},{"focusOnDoubleClick",state.meeting.focusOnDoubleClick},{"gridOnDoubleClick",state.meeting.gridOnDoubleClick},
-        {"revision",std::to_string(state.meetingRevision)},
+        {"autoTouchback",state.meeting.autoTouchback},{"revision",std::to_string(state.meetingRevision)},
         {"sidebarPage",state.sidebarPage},{"sidebarPageCount",state.sidebarPageCount},{"mainSharePermille",840},
         {"audioFollowActive",state.meeting.enabled&&state.meeting.audioFollow&&state.primarySession.has_value()}};
     if(state.primarySession)meeting["primary"]=Ref(*state.primarySession);
@@ -103,9 +103,10 @@ UnifiedOwnerResult UnifiedRuntimeControl::ApplySetting(const std::string& field,
     else if(field=="audioMixMode")accepted=runtime_->SetAudioMixMode(value=="exclusive"?presentation::AudioMixMode::Exclusive:presentation::AudioMixMode::Mix);
     else if(field=="canvasMode")accepted=runtime_->SetCanvasMode(value=="fixed"?gst::PresentationCanvasMode::Fixed:gst::PresentationCanvasMode::Adaptive);
     else if(field=="baseWidth"||field=="baseHeight"||field=="maxWidth"||field=="maxHeight")accepted=runtime_->SetCanvasDimension(field,value.get<std::uint32_t>());
-    else if(field=="presentationAutoEnter"||field=="presentationMode"||field=="presentationSidebar"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick"){
+    else if(field=="presentationAutoEnter"||field=="presentationMode"||field=="presentationSidebar"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick"||field=="presentationAutoTouchback"){
         auto settings=before.meeting;
         if(field=="presentationAutoEnter")settings.autoEnter=value.get<bool>();
+        if(field=="presentationAutoTouchback")settings.autoTouchback=value.get<bool>();
         if(field=="presentationMode")settings.mode=value=="automatic"?presentation::MeetingMode::Automatic:presentation::MeetingMode::Manual;
         if(field=="presentationSidebar")settings.sidebar=value=="left"?presentation::MeetingSidebar::Left:presentation::MeetingSidebar::Right;
         if(field=="presentationAudioFollow")settings.audioFollow=value.get<bool>();
@@ -117,7 +118,7 @@ UnifiedOwnerResult UnifiedRuntimeControl::ApplySetting(const std::string& field,
     const bool changed=before.layoutMode!=after.layoutMode || before.meetingRevision!=after.meetingRevision || before.audioControlMode!=after.audioControlMode || before.audioMixMode!=after.audioMixMode || before.canvasMode!=after.canvasMode || before.canvasBaseWidth!=after.canvasBaseWidth || before.canvasBaseHeight!=after.canvasBaseHeight || before.canvasMaxWidth!=after.canvasMaxWidth || before.canvasMaxHeight!=after.canvasMaxHeight || !(before.meeting==after.meeting);
     return {accepted,changed,accepted?Status::success():Status::unavailable(),accepted?"INTENT_APPLIED":"CONTROL_FAILED","notApplicable"};
 }
-UnifiedOwnerResult UnifiedRuntimeControl::MutateFocus(const Json& command){
+UnifiedOwnerResult UnifiedRuntimeControl::MutateFocus(const Json& command,bool sidebarDoubleClick){
     try{
         const auto& t=command.at("target");
         const auto decimal=[](const Json& v){const auto n=axent::control::parse_decimal_uint64(v.get<std::string>());if(!n)throw std::invalid_argument("fence");return *n;};
@@ -128,7 +129,7 @@ UnifiedOwnerResult UnifiedRuntimeControl::MutateFocus(const Json& command){
         if(display!="sidebar"&&display!="grid"&&display!="focus")throw std::invalid_argument("display");
         std::optional<std::uint32_t> page;
         if(command.contains("sidebarPage")){if(display!="sidebar")throw std::invalid_argument("page");page=command.at("sidebarPage").get<std::uint32_t>();}
-        const auto r=runtime_->ApplyPresentationControlDetailed(target,display=="sidebar"?presentation::PresentationControlAction::SetPrimary:display=="focus"?presentation::PresentationControlAction::SetFocusView:presentation::PresentationControlAction::EndPrimary,false,expected,page);
+        const auto r=runtime_->ApplyPresentationControlDetailed(target,display=="sidebar"?presentation::PresentationControlAction::SetPrimary:display=="focus"?presentation::PresentationControlAction::SetFocusView:presentation::PresentationControlAction::EndPrimary,false,expected,page,sidebarDoubleClick);
         if(r.status==gst::PresentationMutationStatus::Applied)return {true,r.committed,Status::success(),"INTENT_APPLIED","notApplicable"};
         return {false,r.committed,r.status==gst::PresentationMutationStatus::Unavailable?Status::unavailable():Status::invalid_state(),
             r.status==gst::PresentationMutationStatus::StaleTarget?"STALE_TARGET":"FOCUS_NOT_APPLIED","notApplicable"};

@@ -71,6 +71,60 @@ void automaticLayoutDuringTouchback(){
     check(p.View()==MeetingView::Focus&&p.Primary()==a,"automatic arrival keeps the controlled source visible in Focus");
     check(p.Focus(c,true)&&p.Primary()==c,"explicit selection can still change the primary");
 }
+void autoTouchbackSelections(){
+    MeetingPresentationPolicy p;
+    auto settings=p.Settings();
+    check(settings.autoTouchback,"automatic control defaults on");
+    p.SetLayout(true);
+    p.Reconcile({a},{a});
+    const auto first=p.AutoTouchbackRevision();
+    check(first&&first==p.Revision()&&p.Primary()==a,"first actual automatic admission qualifies in Presentation");
+    p.Reconcile({a},{});
+    p.SetFocusView(a);
+    p.Focus(a,true);
+    check(p.AutoTouchbackRevision()==first,"polls and changing the same primary's view cannot issue another request");
+    p.Reconcile({a,b,c},{b,c});
+    const auto newest=p.AutoTouchbackRevision();
+    check(newest>first&&p.Primary()==c,"only the winning admission from a burst qualifies");
+    p.Reconcile({a,b},{});
+    check(p.Primary()==b&&!p.AutoTouchbackRevision(),"disconnect fallback is not a fresh admission");
+    p.Reconcile({a,b,c},{c},{b});
+    check(p.Primary()==b&&!p.AutoTouchbackRevision(),"protected primary prevents both takeover and delayed control");
+    p.Reconcile({a,b,c},{});
+    check(!p.AutoTouchbackRevision(),"releasing protection does not replay the skipped admission");
+    p.Reconcile({a,b,c},{c});
+    check(p.Primary()==c&&p.AutoTouchbackRevision()>newest,"a committed new binding may qualify even with the same session key");
+    const auto rebound=p.AutoTouchbackRevision();
+    p.Reconcile({a,b,c},{c});
+    check(p.AutoTouchbackRevision()>rebound,"re-binding the current primary invalidates the old request");
+    settings.mode=MeetingMode::Manual;p.Configure(settings);
+    check(!p.AutoTouchbackRevision(),"manual mode cancels a waiting automatic admission");
+    p.Reconcile({a,b},{a});
+    check(p.Primary()==a&&!p.AutoTouchbackRevision(),"manual mode never enables an arrival even when it must fill a vacancy");
+    check(p.Focus(b,true)&&!p.AutoTouchbackRevision(),"ordinary focus and expand are not sidebar double-clicks");
+    check(!p.Focus(a,true,42,true)&&!p.AutoTouchbackRevision(),"rejected focus cannot request control");
+    check(p.Focus(a,true,{},true)&&p.AutoTouchbackRevision(),"double-clicking a preview qualifies in manual mode");
+    const auto manual=p.AutoTouchbackRevision();
+    check(p.Focus(a,true,{},true)&&p.AutoTouchbackRevision()==manual,"idempotent selection has no second request");
+    settings.autoTouchback=false;p.Configure(settings);
+    check(!p.AutoTouchbackRevision()&&p.Focus(b,true,{},true)&&!p.AutoTouchbackRevision(),"Off cancels and gates sidebar selection");
+    settings.autoTouchback=true;settings.mode=MeetingMode::Automatic;p.Configure(settings);
+    check(!p.AutoTouchbackRevision(),"changing preferences cannot replay an old selection");
+    p.SetLayout(false);
+    p.Reconcile({a,b,c},{c});
+    check(!p.AutoTouchbackRevision()&&p.Focus(a,true,{},true)&&!p.AutoTouchbackRevision(),"Grid arrivals and Grid double-clicks do not qualify");
+    p.SetFocusView(a);p.Reconcile({a,b},{b});
+    check(p.View()==MeetingView::Focus&&p.Primary()==b&&p.AutoTouchbackRevision(),"Focus remains part of Presentation");
+    p.SetLayout(false);p.SetLayout(true);
+    check(!p.AutoTouchbackRevision(),"layout round trip does not resume a request");
+    p.Reconcile({},{});p.SetLayout(true);p.Reconcile({a},{});
+    check(p.Primary()==a&&!p.AutoTouchbackRevision(),"reconciliation alone cannot grant control");
+    p.Reconcile({},{});settings.autoEnter=true;p.Configure(settings);
+    p.Reconcile({a},{a});p.Reconcile({a,b},{b});
+    check(p.Primary()==b&&p.AutoTouchbackRevision(),"second admission can both enter Presentation and win automatic selection");
+    p.Reconcile({},{});p.Reconcile({a},{a});p.Reconcile({a,b},{b},{a});
+    check(p.Primary()==a&&!p.AutoTouchbackRevision(),"entry preserving a controlled route is not a new selection for input");
+}
 void policy(){
     MeetingPresentationPolicy p;
     p.Reconcile({a,b},{a,b});
@@ -220,4 +274,4 @@ void focusView(){
         p.Reconcile({},{});check(p.View()==MeetingView::Split,"empty presentation clears transient focus");
     }
 }
-int main(){try{automaticLayoutEntry();automaticDoesNotChooseLayout();sharedPrimarySelection();automaticLayoutDuringTouchback();policy();audio();centeredPreviews();focusView();std::cout<<"Meeting presentation policy passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{automaticLayoutEntry();automaticDoesNotChooseLayout();sharedPrimarySelection();automaticLayoutDuringTouchback();autoTouchbackSelections();policy();audio();centeredPreviews();focusView();std::cout<<"Meeting presentation policy passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -716,6 +716,21 @@ void pageBehavior(){
         "a late acknowledgement cannot restore audio after demotion");
     row["enabled"]=true;row["effective"]=true;frame["rows"][0]=row;view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('.toolbar .source-action').getAttribute('aria-pressed')")=="true";},"backend state updates icon");
+    const auto onIcon=script(L"document.querySelector('.source-audio img').src");
+    auto priming=frame;
+    priming["rows"][0]["effective"]=false;
+    view->PostWebMessageAsJson(wide(priming.dump()).c_str());
+    wait([&]{return script(L"!!document.querySelector('.source-audio.waiting[aria-pressed=true]')")==true;},
+        "unready audio keeps its enabled choice with a waiting indication");
+    view->PostWebMessageAsJson(wide(waitingFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-audio').hidden")==true;},"locked preview hides the audio control");
+    auto muted=frame;
+    muted["rows"][0]["enabled"]=muted["rows"][0]["effective"]=false;
+    view->PostWebMessageAsJson(wide(muted.dump()).c_str());
+    wait([&]{return script(L"!!document.querySelector('.source-audio:enabled:not([hidden]):not(.waiting)[aria-pressed=false]')")==true;},
+        "returning muted primary shows an operable off button without a waiting indication");
+    check(script(L"document.querySelector('.source-audio img').src")!=onIcon&&commands.size()==1,
+        "a new primary frame switches the icon without sending an enable command");
     script(L"document.querySelectorAll('.toolbar .source-action')[1].click()");wait([&]{return commands.size()==2;},"stop click bridge");
     check(commands[1].action==nearcast::presentation::PresentationControlAction::StopCasting,"stop is a per-session action, not global close");
     auto previewRow=row;previewRow["target"]["sessionId"]="B";previewRow["target"]["slotId"]=1;

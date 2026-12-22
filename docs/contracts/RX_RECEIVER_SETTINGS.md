@@ -44,6 +44,24 @@ AirPlay。后续只传 `-r` 即可复用已保存的密码开关。旧 Launcher 
 `--internal-debug` 为本次启动开启调试按钮。当前运行仍按顶部元素出现方式显示。
 桌面上方的独立弹窗显示 `Cast Code` 或 `AirPlay Code`，按原有的配对与认证流程显示。
 
+## 切换主画面时，哪一路会出声？
+
+默认是**手动选声、独占输出、跟随主画面声音开启**。以前，跟随功能会替没有操作过音量按钮的新主画面开声。现在手动模式下，每路第一次上屏都保持关闭，点该路的音量按钮才会开启。顶栏里的“自动切换主画面”只管画面。
+
+| 要调什么 | WS 调试器 | 本次启动参数 |
+| --- | --- | --- |
+| 新投屏是否自动开声 | Layout & audio → Audio selection（`audioControlMode`） | `--audio-control manual` 或 `automatic` |
+| 同时允许几路声音 | Layout & audio → Audio output（`audioMixMode`） | `--audio-mix exclusive` 或 `mix` |
+| 声音是否跟随主画面 | Meeting → Follow main audio（`presentationAudioFollow`） | `--presentation-audio-follow true` 或 `false` |
+
+也可以在接收端开启调试设置按钮后，进入演示模式，在设置的“布局”页切换跟随。以上三个字段都支持通过 `cast.setPresentationSettings` 单独保存。
+
+- **独占并跟随**时，只有主画面有机会出声。侧栏隐藏不可用的音量按钮。A 开声后退到侧栏会暂时静音，再切回 A 可以继续出声。如果亲手关掉 A，再切多少次也保持关闭，直到重新点开。自动模式下，未操作过的来源默认开启。
+- **混音并跟随**时，主画面和侧栏都能单独开关。切主只调整已开启且就绪的声音比例，不会开启新的一路。
+- **关闭跟随**时，切主不改变选声。自动独占优先选最新上屏的一路，手动独占由用户选择，混音允许多路一起播放。
+
+开关只记在本次投屏中，断开重连或重新上屏按当前模式初始化。按钮显示是否已选中，虚线表示已开启但尚未实际输出，例如音轨仍在准备或总静音生效。排查时可对照 `cast.getStatus` 的 `audioPolicy.enabledSessions`、`effectiveAudioSessions` 和 `appliedGains`。
+
 ## WS
 
 `cast.getControlCapabilities` 宣告可用方法。一般读取

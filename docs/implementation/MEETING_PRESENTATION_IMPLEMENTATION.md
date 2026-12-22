@@ -62,7 +62,12 @@ Changing a projected rectangle between clicks cancels the pending double-click. 
 
 ## Audio
 
-Follow main audio is independent of visual manual/automatic and global audio automatic/manual. When active, exclusive routes primary. Mix assigns primary .84 and other allowed ready inputs together .16, divided equally. Only ready primary uses 1.0. Manual+mix does not automatically enable every preview. Explicit per-source mute is retained. A missing or muted primary does not donate its .84 budget to peers.
+Primary selection never issues an audio enable command. With Follow main audio
+on, exclusive output requires both primary status and a source enabled by the
+[audio policy](../architecture/PRESENTATION_AUDIO_POLICIES.md). Mix only adjusts
+the weights of selected, ready inputs. A primary with peers gets .84 and peers
+split .16. A lone audible primary gets 1.0. A missing or muted primary leaves
+its share unused.
 
 With exclusive audio following the primary, sidebar previews hide their locked
 audio buttons. A source regains its button when it becomes primary and loses

@@ -171,19 +171,30 @@ struct UnifiedControlService::Impl {
             if(values.contains(field))values[field]=options.startup.at(field);
         return values;
     }
+    bool AutoTouchbackLocked()const {
+        const auto preferences=projection.find("windowPreferences");
+        return preferences!=projection.end()&&preferences->value("autoTouchbackLocked",false);
+    }
+    Json LockedFields()const {
+        Json fields=options.lockedFields;
+        if(AutoTouchbackLocked())for(const auto* field:{"layoutMode","presentationMode","presentationAutoEnter","presentationGridOnDoubleClick"})
+            if(!Has(fields,field))fields.push_back(field);
+        return fields;
+    }
     Json Settings()const {
         Json restart=Json::array(),unsaved=Json::array(),unapplied=Json::array();const auto disk=StoredValues();
+        const auto locked=LockedFields();
         for(const auto& item:options.settingsCapability.at("fields")) {
             const auto key=item.get<std::string>();
             if(!disk || !disk->contains(key) || disk->at(key)!=configured.at(key))unsaved.push_back(key);
             if(Has(options.settingsCapability.at("restartOnlyFields"),item)) {
                 if(configured.at(key)!=activeStartup.at(key))restart.push_back(key);
-            } else if(!applied.contains(key) || configured.at(key)!=applied.at(key))unapplied.push_back(key);
+            } else if(!Has(locked,item)&&(!applied.contains(key) || configured.at(key)!=applied.at(key)))unapplied.push_back(key);
         }
         Json state={{"settingsRevision",std::to_string(settingsRevision)},{"settingsEventSequence",std::to_string(settingsSequence)},
             {"configured",configured},{"applied",applied},{"activeStartup",activeStartup},{"pendingRestart",restart},
             {"persisted",disk && *disk==configured},{"unsavedFields",unsaved},{"unappliedFields",unapplied},
-            {"storageState",stored.state},{"lockedFields",options.lockedFields},{"applicationIssues",issues}};
+            {"storageState",stored.state},{"lockedFields",locked},{"applicationIssues",issues}};
         if(disk)state["persistedValues"]=*disk;
         if(stored.revision)state["storeRevision"]=std::to_string(*stored.revision);
         if(appliedControlRevision)state["appliedControlRevision"]=std::to_string(*appliedControlRevision);
@@ -312,7 +323,7 @@ struct UnifiedControlService::Impl {
         const auto layout=projection.at("presentation").at("layoutMode");
         // Gestures, admissions/departures and explicit focus commands change
         // the same layout truth. Do not overwrite a failed, unapplied intent.
-        if(!applied.contains("layoutMode") || configured.at("layoutMode")==applied.at("layoutMode"))configured["layoutMode"]=layout;
+        if(!AutoTouchbackLocked()&&(!applied.contains("layoutMode") || configured.at("layoutMode")==applied.at("layoutMode")))configured["layoutMode"]=layout;
         applied["layoutMode"]=layout;
         applied["contentAdaptation"]=projection.at("presentation").at("contentAdaptation");
         for(const auto* field:{"canvasMode","baseWidth","baseHeight","maxWidth","maxHeight"})
@@ -430,7 +441,7 @@ struct UnifiedControlService::Impl {
             "topBarTrigger","startupWindowMode"};
         if(!keys.count(field)&&!IsTopBarVisibilityField(field))return Error(Status::invalid_argument(),"SETTINGS_PATCH_INVALID");
         if(!Has(options.settingsCapability.at("fields"),field))return Error(Status::not_supported(),"SETTINGS_FIELD_UNSUPPORTED");
-        if(std::find(options.lockedFields.begin(),options.lockedFields.end(),field)!=options.lockedFields.end())return Error(Status::invalid_state(),"SETTINGS_LOCKED");
+        if(Has(LockedFields(),field))return Error(Status::invalid_state(),"SETTINGS_LOCKED");
         if(checkRevision && command.at("expectedSettingsRevision")!=std::to_string(settingsRevision))
             return Error(Status::invalid_state(),"SETTINGS_REVISION_CONFLICT");
         if(command.at("persist").get<bool>() && (!options.store || !options.settingsCapability.value("supportsPersistence",false)))

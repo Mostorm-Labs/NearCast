@@ -104,7 +104,9 @@ UnifiedOwnerResult UnifiedRuntimeControl::ApplySetting(const std::string& field,
     else if(field=="canvasMode")accepted=runtime_->SetCanvasMode(value=="fixed"?gst::PresentationCanvasMode::Fixed:gst::PresentationCanvasMode::Adaptive);
     else if(field=="baseWidth"||field=="baseHeight"||field=="maxWidth"||field=="maxHeight")accepted=runtime_->SetCanvasDimension(field,value.get<std::uint32_t>());
     else if(field=="presentationAutoEnter"||field=="presentationMode"||field=="presentationSidebar"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick"||field=="presentationAutoTouchback"){
-        auto settings=before.meeting;
+        auto settings=before.configuredMeeting;
+        if(settings.LocksPresentation()&&(field=="presentationAutoEnter"||field=="presentationMode"||field=="presentationGridOnDoubleClick"))
+            return {false,false,Status::invalid_state(),"SETTINGS_LOCKED","notApplicable"};
         if(field=="presentationAutoEnter")settings.autoEnter=value.get<bool>();
         if(field=="presentationAutoTouchback")settings.autoTouchback=value.get<bool>();
         if(field=="presentationMode")settings.mode=value=="automatic"?presentation::MeetingMode::Automatic:presentation::MeetingMode::Manual;

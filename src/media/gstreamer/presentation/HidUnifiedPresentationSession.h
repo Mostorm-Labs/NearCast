@@ -204,6 +204,7 @@ struct HidConcurrentPresentationSnapshot
     // Private UI selection hint; never persisted or added to the wire snapshot.
     std::optional<nearcast::presentation::SessionKey> preferredPrimarySession;
     std::uint64_t autoTouchbackRevision=0;
+    nearcast::presentation::MeetingSettings configuredMeeting;
     std::uint64_t meetingRevision=0;
     bool meetingSuspended=false;
     nearcast::presentation::MeetingView meetingView=nearcast::presentation::MeetingView::Split;
@@ -329,6 +330,7 @@ class HidConcurrentPresentationRuntime
     bool SetVideoFrameRateLimit(std::uint32_t maxFps);
     bool SetMasterMuted(bool muted);
     bool SetMeetingSettings(const nearcast::presentation::MeetingSettings&);
+    void SetTouchbackMasterEnabled(bool enabled);
     bool SetAudioFocus(const nearcast::presentation::SessionKey& session);
     bool SetAudioControlMode(nearcast::presentation::AudioControlMode mode);
     bool SetAudioMixMode(nearcast::presentation::AudioMixMode mode);

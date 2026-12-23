@@ -343,7 +343,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     if(!supported)return;
     const grid=(meeting.view||(meeting.primaryTarget?'sidebar':'split'))==='split';
     document.getElementById('presentation-options').hidden=grid;
-    meetingButton('grid').setAttribute('aria-pressed',String(grid));meetingButton('grid').disabled=!!meetingPending||grid;
+    meetingButton('grid').setAttribute('aria-pressed',String(grid));
     meetingButton('presentation').setAttribute('aria-pressed',String(!grid));
     meetingButton('presentation').disabled=!!meetingPending||!meeting.enabled||!(meeting.presentationTarget||meeting.primaryTarget);
     meetingButton('fixed').setAttribute('aria-pressed',String(meeting.contentAdaptation==='fixed'));
@@ -368,17 +368,21 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     if(bounds&&['x','y','width','height'].every(k=>Number.isFinite(bounds[k])))Object.assign(layoutMenu.style,{left:bounds.x+'px',top:bounds.y+'px',width:bounds.width+'px',height:bounds.height+'px'});
     const grid=meeting?.layoutMode?meeting.layoutMode==='grid':meeting?.view==='split';
     layoutButton('grid').setAttribute('aria-checked',String(grid));layoutButton('presentation').setAttribute('aria-checked',String(!grid));
-    layoutButton('grid').disabled=!!meetingPending||!supported||grid;
     const hasSource=!!(meeting?.presentationTarget||meeting?.primaryTarget);
     layoutButton('presentation').disabled=!!meetingPending||!supported||!meeting?.enabled||!hasSource||!grid;
     layoutButton('presentation').title=hasSource?labels.presentation:labels.startSharing;
-    layoutAutoEnter.disabled=layoutAutoPrimary.disabled=!!meetingPending||!supported||!meeting?.enabled;
     layoutAutoEnter.setAttribute('aria-checked',String(meeting?.autoEnter===true));
     layoutAutoPrimary.setAttribute('aria-checked',String(meeting?.mode==='automatic'));
     updateAutoTouchback();
   }
   function updateAutoTouchback(){
-    const show=meeting?.supported&&meeting.enabled&&meeting.layoutMode==='presentation'&&inputState.masterEnabled;
+    const show=meeting?.supported&&meeting.enabled&&inputState.masterEnabled;
+    const locked=show&&meeting.autoTouchback!==false;
+    const grid=meeting?.layoutMode?meeting.layoutMode==='grid':meeting?.view==='split';
+    layoutButton('grid').disabled=!!meetingPending||!meeting?.supported||grid||locked;
+    layoutAutoEnter.disabled=layoutAutoPrimary.disabled=!!meetingPending||!meeting?.supported||!meeting.enabled||locked;
+    for(const id of ['grid','auto-enter','mode','cycle-grid'])
+      meetingButton(id).disabled=!!meetingPending||locked||(id==='grid'&&grid);
     autoTouchbackHelp.hidden=!show;
     for(const button of [layoutAutoTouchback,inputAutoTouchback]){
       button.hidden=!show;button.disabled=!show||!!meetingPending||!!masterPending;

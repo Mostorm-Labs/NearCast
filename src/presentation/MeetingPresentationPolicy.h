@@ -17,9 +17,20 @@ struct MeetingSettings {
     bool focusOnDoubleClick=true;
     bool gridOnDoubleClick=false;
     bool autoTouchback=true;
+    bool touchbackMasterEnabled=false; // Runtime permission, never a layout preference.
+    bool LocksPresentation()const{return enabled&&touchbackMasterEnabled&&autoTouchback;}
+    MeetingSettings Effective()const{
+        auto settings=*this;
+        if(LocksPresentation()){
+            settings.autoEnter=true;
+            settings.mode=MeetingMode::Manual;
+            settings.gridOnDoubleClick=false;
+        }
+        return settings;
+    }
 };
 inline bool operator==(const MeetingSettings& a,const MeetingSettings& b){
-    return a.enabled==b.enabled&&a.autoEnter==b.autoEnter&&a.mode==b.mode&&a.sidebar==b.sidebar&&a.audioFollow==b.audioFollow&&a.focusOnDoubleClick==b.focusOnDoubleClick&&a.gridOnDoubleClick==b.gridOnDoubleClick&&a.autoTouchback==b.autoTouchback;
+    return a.enabled==b.enabled&&a.autoEnter==b.autoEnter&&a.mode==b.mode&&a.sidebar==b.sidebar&&a.audioFollow==b.audioFollow&&a.focusOnDoubleClick==b.focusOnDoubleClick&&a.gridOnDoubleClick==b.gridOnDoubleClick&&a.autoTouchback==b.autoTouchback&&a.touchbackMasterEnabled==b.touchbackMasterEnabled;
 }
 struct MeetingSlot {
     SlotId slotId=0;
@@ -63,7 +74,7 @@ private:
     bool presentationSelected_=false,autoEnterSuppressed_=false;
     std::uint64_t revision_=0;
     std::uint64_t autoTouchbackRevision_=0;
-    bool fromAdmission_=false;
+    bool restorePresentation_=false,restoreSuppression_=false;
     std::uint32_t page_=0;
 };
 }

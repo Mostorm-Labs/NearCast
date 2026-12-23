@@ -17,7 +17,16 @@ void MeetingPresentationPolicy::Select(const SessionKey& k){
 void MeetingPresentationPolicy::Configure(const MeetingSettings& s){
     if(s==settings_)return;
     const auto old=settings_;settings_=s;
-    if(!s.enabled||!s.autoTouchback||(fromAdmission_&&s.mode!=MeetingMode::Automatic))autoTouchbackRevision_=0;
+    if(!s.LocksPresentation())autoTouchbackRevision_=0;
+    if(!old.LocksPresentation()&&s.LocksPresentation()){
+        restorePresentation_=presentationSelected_;
+        restoreSuppression_=autoEnterSuppressed_;
+        presentationSelected_=true;autoEnterSuppressed_=false;suspended_=false;
+    }else if(old.LocksPresentation()&&!s.LocksPresentation()){
+        presentationSelected_=restorePresentation_;
+        autoEnterSuppressed_=restoreSuppression_;
+        if(!presentationSelected_){primary_.reset();page_=0;}
+    }
     if(!s.enabled){primary_.reset();presentationSelected_=false;suspended_=false;page_=0;}
     else if(!old.enabled){primary_.reset();suspended_=false;}
     else if(old.mode!=s.mode)suspended_=false;
@@ -51,25 +60,31 @@ void MeetingPresentationPolicy::Reconcile(const std::vector<SessionKey>& present
         primary_.reset();suspended_=false;page_=0;
         // Startup may select Presentation before media exists. Only a real
         // last-source withdrawal ends a round and rearms automatic entry.
-        if(!oldOrder.empty()){presentationSelected_=false;autoEnterSuppressed_=false;}
+        if(!oldOrder.empty()){
+            presentationSelected_=settings_.LocksPresentation();autoEnterSuppressed_=false;
+            restoreSuppression_=false;
+        }
     }
     else if(settings_.enabled){
         if(primary_&&!has(presented,*primary_))primary_.reset();
+        // Returning to a single share rearms the next one-to-two transition.
+        if(order_.size()<2){autoEnterSuppressed_=false;restoreSuppression_=false;}
+        const auto effective=settings_.Effective();
         // Grid can keep several controlled sources in their main tiles.
         // Delay automatic entry until one primary can preserve control.
-        if(!presentationSelected_&&settings_.autoEnter&&!autoEnterSuppressed_&&order_.size()>=2&&controlledSources.size()<=1)
+        if(!presentationSelected_&&effective.autoEnter&&!autoEnterSuppressed_&&order_.size()>=2&&controlledSources.size()<=1)
             presentationSelected_=true;
-        if(presentationSelected_&&(!primary_||(settings_.mode==MeetingMode::Automatic&&newest&&!has(controlledSources,*primary_)))){
+        if(presentationSelected_&&(!primary_||(effective.mode==MeetingMode::Automatic&&newest&&!has(controlledSources,*primary_)))){
             const auto controlled=std::find_if(admissionOrder_.rbegin(),admissionOrder_.rend(),
                 [&](const auto& source){return has(controlledSources,source);});
             suspended_=false;
-            Select(controlled!=admissionOrder_.rend()?*controlled:newest.value_or(admissionOrder_.back()));
-            // A fallback, recovered snapshot or protected route can also be
-            // selected here. Only a real winning admission can request input.
-            if(settings_.autoTouchback&&settings_.mode==MeetingMode::Automatic&&
-               controlled==admissionOrder_.rend()&&latestAdmission&&primary_==latestAdmission){
+            const bool first=settings_.LocksPresentation()&&oldOrder.empty()&&latestAdmission;
+            Select(controlled!=admissionOrder_.rend()?*controlled:
+                first?admissionOrder_.front():newest.value_or(admissionOrder_.back()));
+            // Only fresh first admissions and explicit sidebar promotions
+            // qualify. Enabling the setting and disconnect fallback do not.
+            if(first&&controlled==admissionOrder_.rend()){
                 autoTouchbackRevision_=revision_+1;
-                fromAdmission_=true;
             }
         }
     }
@@ -84,7 +99,8 @@ bool MeetingPresentationPolicy::SetLayout(bool presentation){
         if(!presentationSelected_){presentationSelected_=true;autoEnterSuppressed_=false;++revision_;}
         return true;
     }
-    const bool suppress=!order_.empty();
+    if(settings_.LocksPresentation())return false;
+    const bool suppress=order_.size()>=2;
     if(presentationSelected_||primary_||autoEnterSuppressed_!=suppress){
         primary_.reset();presentationSelected_=false;focusView_=false;page_=0;
         autoTouchbackRevision_=0;
@@ -102,9 +118,8 @@ bool MeetingPresentationPolicy::Focus(const SessionKey& k,bool primary,std::opti
         const bool promote=sidebarDoubleClick&&View()==MeetingView::Sidebar&&primary_&&primary_!=k;
         Select(k);
         suspended_=false;if(page)page_=*page;
-        if(promote&&settings_.autoTouchback){
+        if(promote&&settings_.LocksPresentation()){
             autoTouchbackRevision_=revision_+1;
-            fromAdmission_=false;
         }
     }
     else {if(primary_!=k)return false;return SetLayout(false);}

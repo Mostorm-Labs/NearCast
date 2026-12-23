@@ -437,7 +437,7 @@ void pageBehavior(){
     wait([&]{return script(L"getComputedStyle(document.querySelector('#pairing')).visibility")=="hidden";},"codes fade with the title bar rather than covering media");
     script(L"document.querySelector('#window-minimize').click()");check(windowCommands.size()==2,"late hidden title click is inert");
     check(script(L"document.querySelector('#window-maximize').getAttribute('aria-label')")=="Restore","fullscreen label follows confirmed native state");
-    auto meetingFrame=frame;meetingFrame["meeting"]={{"supported",true},{"enabled",true},{"autoEnter",true},{"mode","manual"},{"sidebar","right"},
+    auto meetingFrame=frame;meetingFrame["meeting"]={{"supported",true},{"enabled",true},{"autoEnter",true},{"autoTouchback",false},{"mode","manual"},{"sidebar","right"},
         {"audioFollow",true},{"revision","9007199254740993"},{"settingsRevision","9007199254740994"},
         {"canPersist",true},{"menuOpen",true},{"view","sidebar"},{"contentAdaptation","auto-fit"},{"primaryTarget",target},{"presentationTarget",target},{"page",0},{"pageCount",2}};
     view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
@@ -1939,6 +1939,10 @@ void touchbackWindowOrderHost(){
     check(WindowFromPoint(body) == source, "after a video reorder the gesture window still receives picture input");
     verifySteadyOrder();
 
+    // A floating desktop toolbar can cover only the bottom of the fixture.
+    // Exercise the actual toast hit-test above it without moving that toolbar.
+    check(SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE),
+        "raise the owned toast fixture for its input check");
     row.protocol = "hid";
     row.touchbackSourcePlatform = "macos";
     row.touchbackActivation = 1;
@@ -1965,7 +1969,9 @@ void touchbackWindowOrderHost(){
     click[0].type = click[1].type = INPUT_MOUSE;
     click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
     click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    check(SendInput(2, click, sizeof(INPUT)) == 2, "click the actual Help button");
+    POINT cursor{};
+    check(GetCursorPos(&cursor)&&cursor.x==helpAction.x&&cursor.y==helpAction.y&&
+        WindowFromPoint(cursor)==hit&&SendInput(2, click, sizeof(INPUT)) == 2, "click the actual Help button");
     wait([&] { const auto window = WindowFromPoint(body); return window == overlay || IsChild(overlay, window); },
         "the help page receives input in its area");
     SendMessageW(parent, WM_KEYDOWN, VK_ESCAPE, 0);

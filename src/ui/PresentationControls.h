@@ -260,6 +260,7 @@ struct ControlsRow {
     ControlRect area,toolbar;
     bool visible=false;
     bool audioHidden=false;
+    bool preview=false;
     std::uint64_t until=0;
     bool held=false;
     std::uint64_t blockedUntil=0;

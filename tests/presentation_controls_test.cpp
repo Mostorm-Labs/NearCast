@@ -145,17 +145,17 @@ int main() {
         model.Update(sidebar, 1280, 1000, 96, 11);
         const auto waiting = model.Rows(11);
         check(waiting[0].toolbar.height == 200 && waiting[1].visible &&
-            std::abs(waiting[1].toolbar.height - 440.0 / 3) < .01 &&
+            waiting[1].preview && std::abs(waiting[1].toolbar.height - 280.0 / 3) < .01 &&
             std::abs(waiting[1].toolbar.y + waiting[1].toolbar.height / 2 - 500) < .01,
-            "only the locked sidebar preview loses the audio slot and recenters");
+            "a locked preview loses both audio and input slots and recenters");
         sidebar.primary = b.session;
         sidebar.regions[0].audioLocked = true;
         sidebar.regions[1].audioLocked = false;
         model.Update(sidebar, 1280, 1000, 96, 12);
         const auto promoted = model.Rows(12);
         check(promoted[1].visible && promoted[1].toolbar.height == 200 &&
-            std::abs(promoted[0].toolbar.height - 440.0 / 3) < .01,
-            "switching primary moves the audio slot without another reveal");
+            std::abs(promoted[0].toolbar.height - 280.0 / 3) < .01,
+            "switching primary moves the audio and input slots without another reveal");
         sidebar.touchbackMasterEnabled = false;
         model.Update(sidebar, 2560, 2000, 192, 13);
         const auto demoted = model.Rows(13);

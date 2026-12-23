@@ -65,9 +65,9 @@ try {
   const target={session:{id:'layout-fixture',generation:'9007199254740993'},slotId:0,bindingGeneration:'4',lifecycleGeneration:'7'};
   let frame={type:'frame',nativeMaterial:true,internalDebug:false,rows:[],
     window:{visible:true,bounds:{x:0,y:0,width:1280,height:56}},
-    meeting:{supported:true,enabled:true,autoEnter:true,view:'split',mode:'automatic',layoutMode:'grid',contentAdaptation:'auto-fit',
+    meeting:{supported:true,enabled:true,autoEnter:true,autoTouchback:false,view:'split',mode:'automatic',layoutMode:'grid',contentAdaptation:'auto-fit',
       revision:'9007199254740993',settingsRevision:'9007199254740994',menuOpen:false,layoutMenuOpen:false,
-      layoutMenuBounds:{x:8,y:60,width:260,height:328},presentationTarget:target,page:0,pageCount:1},
+      layoutMenuBounds:{x:8,y:60,width:260,height:428},presentationTarget:target,page:0,pageCount:1},
     touchback:{available:true,masterEnabled:true,targets:[]}};
   const send=()=>js(`__rxReceive({data:${JSON.stringify(frame)}})`);
   const messages=()=>js('__rxMessages.splice(0)');
@@ -93,7 +93,18 @@ try {
   assert.deepEqual(await messages(),[{type:'layout-menu',open:true}]);
   frame.meeting.layoutMenuOpen=true;await send();
   const autoTouchback='document.getElementById("layout-auto-touchback")';
-  assert.equal(await js(`getComputedStyle(${autoTouchback}).display`),'none','Grid hides automatic control with master on');
+  assert.equal(await js(`getComputedStyle(${autoTouchback}).display`),'flex','Grid shows automatic control with master on');
+  assert.equal(await js(`${autoTouchback}.getAttribute("aria-checked")`),'false');
+  await js(`${autoTouchback}.click()`);
+  const turnOn=(await messages()).find(m=>m.type==='meeting-setting');
+  assert.equal(turnOn.field,'presentationAutoTouchback');assert.equal(turnOn.value,true);
+  Object.assign(frame.meeting,{layoutMode:'presentation',view:'sidebar',mode:'manual',autoTouchback:true});
+  await send();
+  await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:turnOn.requestId,accepted:true})}})`);
+  assert.equal(await js('["layout-grid","layout-auto-enter","layout-auto-primary","meeting-grid","meeting-mode","meeting-auto-enter"].every(id=>document.getElementById(id).disabled)'),true,'both settings panels lock the layout and automation');
+  assert.equal(await js(`${autoTouchback}.disabled`),false,'switch remains available to unlock');
+  Object.assign(frame.meeting,{layoutMode:'grid',view:'split',mode:'automatic',autoTouchback:false});
+  await send();await messages();
   delete frame.meeting.presentationTarget;await send();
   assert.equal(await js('document.getElementById("layout-presentation").disabled'),true,'no presented source disables Presentation Mode');
   assert.equal(await js('getComputedStyle(document.getElementById("layout-presentation")).cursor'),'default','unavailable is not a pending operation');
@@ -158,7 +169,7 @@ try {
   assert.equal(await js('document.getElementById("layout-menu").hidden'),false);
   assert.equal(await js('document.getElementById("layout-grid").getAttribute("aria-checked")'),'true');
   assert.deepEqual(await js('["layout-grid-label","layout-presentation-label"].map(id=>document.getElementById(id).textContent)'),['Grid Mode','Presentation Mode']);
-  assert.deepEqual(await js('(()=>{const r=document.getElementById("layout-menu").getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()'),[8,60,260,328]);
+  assert.deepEqual(await js('(()=>{const r=document.getElementById("layout-menu").getBoundingClientRect();return [r.x,r.y,r.width,r.height]})()'),[8,60,260,428]);
   const icon=await js('(async()=>{const image=document.querySelector("#layout-toggle img");await image.decode();const r=image.getBoundingClientRect();return {w:image.naturalWidth,h:image.naturalHeight,rendered:r.width,local:image.src.startsWith("data:image/svg+xml,")}})()');
   assert.equal(icon.local,true,'layout glyph has no temporary Figma dependency');assert.equal(icon.w,48);assert.equal(icon.h,48);
   assert(Math.abs(icon.rendered-16)<.05,'complete SVG is scaled with the entire 48px icon slot');
@@ -209,7 +220,7 @@ try {
   assert.equal(commands.length,1);frame.meeting.layoutMode='presentation';frame.meeting.view='focus';frame.meeting.primaryTarget=target;await send();
   await js(`__rxReceive({data:${JSON.stringify({type:'ack',requestId:commands[0].requestId,accepted:true})}})`);
   assert.equal(await js('document.getElementById("layout-presentation").getAttribute("aria-checked")'),'true','Focus still belongs to Presentation Mode');
-  frame.meeting.layoutMenuBounds.height=428;
+  frame.meeting.autoTouchback=true;frame.meeting.autoEnter=true;
   await send();await messages();
   assert.equal(await js(`${autoTouchback}.hidden`),false,'Presentation shows automatic control even with manual primary selection');
   assert.equal(await js(`${autoTouchback}.getAttribute("aria-checked")`),'true');

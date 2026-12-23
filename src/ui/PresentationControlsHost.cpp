@@ -43,7 +43,7 @@ bool ShowLayoutSelector(const PresentationTopBarOptions& options,const ControlsF
     return options.showLayout&&frame.supportsMeeting&&frame.presentationCapacity>=2;
 }
 bool ShowAutoTouchback(const ControlsFrame& frame){
-    return frame.supportsMeeting&&frame.meeting.enabled&&frame.presentationSelected&&frame.touchbackMasterEnabled;
+    return frame.supportsMeeting&&frame.meeting.enabled&&frame.touchbackMasterEnabled;
 }
 std::uint64_t TouchClockFrequency(){
     static const auto value=[]()->std::uint64_t{LARGE_INTEGER frequency{};return QueryPerformanceFrequency(&frequency)&&frequency.QuadPart>0?std::uint64_t(frequency.QuadPart):0;}();return value;
@@ -464,6 +464,7 @@ struct PresentationControlsHost::Impl {
                 {"selectionHoldMs",TouchMouseSelectionHoldMs}}},
             {"targets",nlohmann::json::array()}};
         for(const auto& row:latest.regions)if(row.geometry.visible){
+            if(latest.primary&&row.target.session!=latest.primary)continue;
             nlohmann::json state={{"target",targetJson(row.target)},{"protocol",row.protocol},{"supported",SupportsTouchbackSource(row)},{"gestureControlSupported",row.gestureControlSupported},
                 {"receiverOptIn",row.touchbackOptIn},{"controllerRequested",row.touchbackRequested},{"effectiveEnabled",row.touchbackEffective},
                 {"lifecycleState",row.touchbackState},{"diagnosticReason",row.touchbackReason},{"revision",row.touchbackRevision},
@@ -541,9 +542,9 @@ struct PresentationControlsHost::Impl {
         }
         for(const auto& row:rows){
             const auto& r=row.toolbar;
-            const auto control = latest.touchbackMasterEnabled ? SourceControlButtonRect(row, 1) : ControlRect{};
+            const auto control = latest.touchbackMasterEnabled&&!row.preview ? SourceControlButtonRect(row, 1) : ControlRect{};
             const auto inputKey=targetJson(row.region.target).dump();const auto flash=inputFlashes.find(inputKey);
-            const bool controlVisible = latest.touchbackMasterEnabled &&
+            const bool controlVisible = latest.touchbackMasterEnabled && !row.preview &&
                 (row.visible || row.region.touchbackRequested || row.region.touchbackOptIn ||
                     (flash != inputFlashes.end() && now < flash->second.second));
             const auto tone=flash!=inputFlashes.end()&&now<flash->second.second?flash->second.first:row.region.touchbackState=="active"&&row.region.touchbackOptIn&&row.region.touchbackRequested?"success":row.region.touchbackState=="opening"&&row.region.touchbackRequested?"warning":"neutral";
@@ -808,9 +809,16 @@ struct PresentationControlsHost::Impl {
         }
         Refresh();
     }
+    bool PreviewAt(POINT p){
+        const auto rows=model.Rows(GetTickCount64());
+        return std::any_of(rows.begin(),rows.end(),[&](const auto& row){
+            const auto& a=row.area;
+            return row.preview&&p.x>=a.x&&p.x<a.x+a.width&&p.y>=a.y&&p.y<a.y+a.height;
+        });
+    }
     void SourceTap(POINT p){
         if(layoutMenuOpen||meetingMenuOpen){layoutMenuOpen=false;meetingMenuOpen=false;Refresh();return;}
-        if(interactionClosed||TouchbackEnabled())return;
+        if(interactionClosed||(TouchbackEnabled()&&!PreviewAt(p)))return;
         const auto rows=model.Rows(GetTickCount64());
         RECT client{};GetClientRect(window,&client);const auto dpi=GetDpiForWindow(window);
         const auto now=GetTickCount64();const int tolerance=static_cast<int>(12*dpi/96);
@@ -914,6 +922,9 @@ struct PresentationControlsHost::Impl {
         {std::lock_guard<std::mutex> lock(mutex);
             UpdateTouchbackAvailability();
             if(!touchbackInput.Enabled())return false;
+            // A sidebar double-click stays local even while the main pane
+            // controls a sender. An existing drag retains its capture.
+            if(!touchbackInput.MouseHeld()&&PreviewAt(point))return false;
             // SetCapture can synthesize WM_MOUSEMOVE using the current button
             // state before an already queued Up is dispatched. Only button
             // messages change our logical state; capture loss cancels it.
@@ -1016,7 +1027,9 @@ struct PresentationControlsHost::Impl {
                 }
                 if(!GetPointerInfo(id,&info)||(info.pointerType!=PT_TOUCH&&info.pointerType!=PT_PEN))return 0;
                 POINT p=info.ptPixelLocation;ScreenToClient(self->window,&p);
-                if(self->TouchbackArmed()){
+                const bool previewTap=self->sourcePointer==id||
+                    (m==WM_POINTERDOWN&&(info.pointerFlags&POINTER_FLAG_PRIMARY)&&self->PreviewAt(p));
+                if(self->TouchbackArmed()&&!previewTap){
                     if(info.pointerType==PT_TOUCH&&self->TouchbackEnabled()){self->TouchFrame(id);self->UpdateGestureHalo();}return 0;
                 }
                 if(m==WM_POINTERDOWN){

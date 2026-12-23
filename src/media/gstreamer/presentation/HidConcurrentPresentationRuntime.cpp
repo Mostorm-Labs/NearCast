@@ -111,7 +111,8 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     result.presentedSessions = coordinator.PresentedSessions();
     result.slots = coordinator.Slots();
     result.slotGeometry = slotGeometry;
-    result.meeting=meeting.Settings();result.primarySession=meeting.Primary();
+    result.configuredMeeting=meeting.Settings();
+    result.meeting=result.configuredMeeting.Effective();result.primarySession=meeting.Primary();
     result.presentationSelected=meeting.PresentationSelected();result.autoEnterSuppressed=meeting.AutoEnterSuppressed();
     result.preferredPrimarySession=meeting.PreferredPrimary();
     result.autoTouchbackRevision=meeting.AutoTouchbackRevision();
@@ -972,8 +973,8 @@ bool HidConcurrentPresentationRuntime::Start(
     runtime_->options = options;
     runtime_->audioPolicy = nearcast::presentation::AudioPolicyEngine(options.audioControlMode,options.audioMixMode);
     runtime_->layoutEngine = nearcast::presentation::PresentationLayoutEngine(options.layoutMode);
-    runtime_->meeting.Configure(options.meeting);
     runtime_->meeting.SetLayout(options.startInPresentation);
+    runtime_->meeting.Configure(options.meeting);
     if (options.enableVideo) {
         runtime_->video = std::make_unique<VideoPresentationPipeline>();
         VideoPipelineConfig config;
@@ -1563,6 +1564,18 @@ bool HidConcurrentPresentationRuntime::SetAudioFocus(const SessionKey& session)
     if(!runtime_->audioPolicy.SetSessionEnabled(session,true))return false;
     runtime_->ApplyAudioPolicyLocked(presented);
     return true;
+}
+
+void HidConcurrentPresentationRuntime::SetTouchbackMasterEnabled(bool enabled)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if(!runtime_->started)return;
+    // A permission change must survive a media clock recovery. Do not
+    // replace the owner's preferences with a previously observed snapshot.
+    runtime_->options.meeting.touchbackMasterEnabled=enabled;
+    runtime_->meeting.Configure(runtime_->options.meeting);
+    if(!runtime_->clockRecoveryFrozen)runtime_->ProcessPresentationLocked();
+    runtime_->RequestPresentationPoll();
 }
 
 bool HidConcurrentPresentationRuntime::SetMeetingSettings(const nearcast::presentation::MeetingSettings& settings)

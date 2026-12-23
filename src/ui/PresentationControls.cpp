@@ -733,9 +733,10 @@ void PresentationControls::Update(const ControlsFrame& frame,double width,double
         if(!std::isfinite(g.x)||!std::isfinite(g.y)||!std::isfinite(g.width)||!std::isfinite(g.height)||
            g.width<=0||g.height<=0||g.x<0||g.y<0||g.x+g.width>frame.canvasWidth+0.1||g.y+g.height>frame.canvasHeight+0.1) continue;
         ControlsRow row;row.region=r;row.area={x+g.x*scale,y+g.y*scale,g.width*scale,g.height*scale};
-        row.audioHidden = r.audioLocked && frame.meetingView == nearcast::presentation::MeetingView::Sidebar &&
+        row.preview = frame.meetingView == nearcast::presentation::MeetingView::Sidebar &&
             frame.primary && r.target.session != *frame.primary;
-        const int buttonCount = 2 + frame.touchbackMasterEnabled + !row.audioHidden; // Expand and stop are always present.
+        row.audioHidden = r.audioLocked && row.preview;
+        const int buttonCount = 2 + (frame.touchbackMasterEnabled && !row.preview) + !row.audioHidden;
         const double toolbarHeightDip = buttonCount * SourceControlButtonDip + (buttonCount - 1) * SourceControlGapDip;
         const double dpiScale=std::max(1U,dpi)/96.0;
         const double controlsScale=std::min({dpiScale,row.area.width/(SourceControlsWidthDip+2*SourceControlInsetDip),row.area.height/(toolbarHeightDip+2*SourceControlInsetDip)});

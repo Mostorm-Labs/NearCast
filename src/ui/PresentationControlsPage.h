@@ -16,7 +16,7 @@ inline const wchar_t* PresentationControlsPage() { static const auto page=std::w
 <style>)html")+NearHubGlassStyles()+LR"html(
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;font-family:'Segoe UI',sans-serif;touch-action:none}
 .toolbar{position:absolute;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;width:40px;gap:calc(40px / 3);padding:0;border:0;border-radius:0;background:none;backdrop-filter:none;transform-origin:0 0;opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
-.source-input-toggle[hidden]{display:none}#input-master[aria-pressed="true"]{background:#184c36;border-color:#4ddc91;color:#91ffc3}#input-master{width:100%;height:44px;display:block;margin-bottom:12px}
+.source-input-toggle[hidden],.source-audio[hidden]{display:none}#input-master[aria-pressed="true"]{background:#184c36;border-color:#4ddc91;color:#91ffc3}#input-master{width:100%;height:44px;display:block;margin-bottom:12px}
 .toolbar.visible{opacity:1;visibility:visible;pointer-events:auto}
 button{width:44px;height:44px;flex:0 0 44px;display:grid;place-items:center;border:1.5px solid var(--ds-glass);border-radius:16px;background:var(--ds-surface-2);backdrop-filter:blur(20px);color:var(--ds-content-primary);cursor:pointer;touch-action:manipulation;padding:9px}
 button:hover,button:focus-visible{background:#ffffff26;outline:2px solid var(--ds-primary);outline-offset:-2px}
@@ -25,7 +25,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 /* A translucent matte coating keeps texture and contrast without live blur. */
 .toolbar .source-button{position:relative;isolation:isolate;width:40px;height:40px;flex:0 0 40px;padding:4px calc(32px / 3);gap:calc(16px / 3);border:1px solid var(--rx-matte-stroke);border-radius:12px;background:var(--rx-matte-fill);color:#fff;backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.2);outline:none;transition:background-color .12s,border-color .12s,box-shadow .12s;cursor:pointer}
 .toolbar .source-button:after{content:"";position:absolute;inset:0;border-radius:inherit;background:#fff;opacity:0;pointer-events:none;z-index:0;transition:opacity .12s}
-.toolbar .source-button:disabled{cursor:wait;opacity:.45}.toolbar .source-action[hidden],.toolbar .source-expand[hidden]{display:grid;visibility:hidden;pointer-events:none}
+.toolbar .source-button:disabled{cursor:wait;opacity:.45}.toolbar .source-stop[hidden],.toolbar .source-expand[hidden]{display:grid;visibility:hidden;pointer-events:none}
 .toolbar .source-input-toggle[aria-disabled="true"],#meeting-menu .touchback-toggle[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
 .toolbar .source-button:focus-visible{outline:2px solid var(--ds-primary);outline-offset:-2px;border-color:rgba(255,255,255,.65)}
 .toolbar .source-input-toggle[data-tone="success"]{background-image:radial-gradient(circle closest-side,rgba(67,155,252,.5),rgba(67,155,252,.2));border-color:#439bfc}
@@ -61,7 +61,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 #layout-toggle .layout-symbol-art img{display:block;position:absolute;left:0;top:0}
 #meeting-toggle{position:absolute;left:60px;top:6px;width:44px!important;flex-basis:44px!important}
 )html" LR"html(#layout-menu{position:absolute;left:8px;top:60px;width:260px;height:328px;max-width:calc(100% - 16px);max-height:calc(100% - 68px);padding:calc(64px / 3);border:1px solid rgba(255,255,255,.2);border-radius:16px;background:var(--rx-matte-fill);color:#fff;z-index:6;overflow:auto;scrollbar-width:none;backdrop-filter:none;-webkit-backdrop-filter:none}
-#layout-menu[hidden],#layout-toggle[hidden]{display:none}
+#layout-menu[hidden],#layout-toggle[hidden],#layout-automation [hidden]{display:none}
 #layout-choices{display:flex;align-items:flex-start;gap:16px}
 #layout-menu .layout-choice{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:calc(16px / 3);width:0;min-width:0;height:auto;flex:1 1 0;border:0;padding:0;border-radius:calc(16px / 3);background:none;backdrop-filter:none;-webkit-backdrop-filter:none;outline:0;box-shadow:none;color:#94a3b8;font-size:calc(32px / 3);font-weight:500;line-height:14px}
 #layout-menu .layout-preview{display:grid;width:100%;height:68px;padding:8px;gap:calc(5px / 3);border:1px solid rgba(255,255,255,.1);border-radius:calc(16px / 3);transition:border-color .12s,background-color .12s}
@@ -157,6 +157,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <p id="layout-auto-enter-help" class="layout-setting-help"></p>
 <button type="button" id="layout-auto-primary" class="layout-setting-switch" role="switch" aria-checked="false" aria-describedby="layout-auto-primary-help"><span id="layout-auto-primary-label"></span><span class="layout-switch" aria-hidden="true"></span></button>
 <p id="layout-auto-primary-help" class="layout-setting-help"></p>
+<button type="button" id="layout-auto-touchback" class="layout-setting-switch" role="switch" aria-checked="false" aria-describedby="layout-auto-touchback-help" hidden><span id="layout-auto-touchback-label"></span><span class="layout-switch" aria-hidden="true"></span></button>
+<p id="layout-auto-touchback-help" class="layout-setting-help" hidden></p>
 </div><span id="layout-result" role="status" aria-live="polite"></span></section>
 <section id="meeting-menu" class="glass-panel" aria-label="Receiver settings" hidden>
 <div class="receiver-language-row"><label id="receiver-language-label" for="receiver-language"></label><select id="receiver-language">
@@ -177,7 +179,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
 <button type="button" id="meeting-cycle-grid" aria-pressed="false">Double-click cycle includes Grid: Off</button>
 <div class="pages"><button type="button" id="meeting-prev">Previous</button><button type="button" id="meeting-next">Next</button></div>
 </div><span id="meeting-result" role="status" aria-live="polite"></span></div>
-<div id="input-control-options" role="tabpanel" aria-labelledby="settings-input" hidden><button type="button" id="input-master" aria-pressed="false">Remote control master: Off</button><button type="button" id="input-help" aria-haspopup="dialog" aria-controls="touchback-help"></button><div id="input-control-targets"></div><small id="input-control-hint"></small></div>
+<div id="input-control-options" role="tabpanel" aria-labelledby="settings-input" hidden><button type="button" id="input-master" aria-pressed="false">Remote control master: Off</button>
+<button type="button" id="input-auto-touchback" class="layout-setting-switch" role="switch" aria-checked="false" hidden><span id="input-auto-touchback-label"></span><span class="layout-switch" aria-hidden="true"></span></button>
+<button type="button" id="input-help" aria-haspopup="dialog" aria-controls="touchback-help"></button><div id="input-control-targets"></div><small id="input-control-hint"></small></div>
 </section>
 <section id="touchback-help" role="dialog" aria-labelledby="touchback-help-title" hidden>
 <header><h2 id="touchback-help-title"></h2><button type="button" id="touchback-help-close"></button></header>
@@ -226,6 +230,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   const layoutMenu=document.getElementById('layout-menu'),layoutToggle=document.getElementById('layout-toggle'),layoutResult=document.getElementById('layout-result');
   const layoutAutoEnter=document.getElementById('layout-auto-enter');
   const layoutAutoPrimary=document.getElementById('layout-auto-primary');
+  const layoutAutoTouchback=document.getElementById('layout-auto-touchback');
+  const inputAutoTouchback=document.getElementById('input-auto-touchback');
+  const autoTouchbackHelp=document.getElementById('layout-auto-touchback-help');
   const layoutButton=mode=>document.getElementById('layout-'+mode);
   const help=document.getElementById('touchback-help'),helpClose=document.getElementById('touchback-help-close');
   const toastHelp=document.getElementById('toast-touchback-help'),inputHelp=document.getElementById('input-help');
@@ -266,6 +273,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     document.getElementById('layout-auto-enter-help').textContent=labels.autoEnterPresentationHelp;
     document.getElementById('layout-auto-primary-label').textContent=labels.autoPrimarySelection;
     document.getElementById('layout-auto-primary-help').textContent=labels.autoPrimarySelectionHelp;
+    document.getElementById('layout-auto-touchback-label').textContent=labels.autoTouchback;
+    document.getElementById('input-auto-touchback-label').textContent=labels.autoTouchback;
+    autoTouchbackHelp.textContent=inputAutoTouchback.title=labels.autoTouchbackHelp;
     toastHelp.textContent=inputHelp.textContent=labels.touchbackHelp;
     for(const [id,label] of Object.entries({title:'touchbackHelp','ios-devices':'touchbackHelpIosDevices','ios-unavailable':'touchbackHelpIosUnavailable',
       mac:'touchbackHelpMac',displays:'touchbackHelpDisplays',
@@ -288,6 +298,9 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   layoutAutoEnter.addEventListener('click',()=>setting('presentationAutoEnter',!meeting?.autoEnter,true));
   const togglePrimarySelection=(fromLayout=false)=>setting('presentationMode',meeting?.mode==='manual'?'automatic':'manual',fromLayout);
   layoutAutoPrimary.addEventListener('click',()=>togglePrimarySelection(true));
+  for(const button of [layoutAutoTouchback,inputAutoTouchback])button.addEventListener('click',()=>{
+    if(!button.hidden)setting('presentationAutoTouchback',meeting?.autoTouchback===false,button===layoutAutoTouchback);
+  });
   layoutMenu.addEventListener('pointermove',()=>windowHold(true));layoutMenu.addEventListener('focusin',()=>windowHold(true));
   layoutMenu.addEventListener('keydown',event=>{
     windowHold(true);if(!event.target.closest('#layout-choices')||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
@@ -330,7 +343,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     if(!supported)return;
     const grid=(meeting.view||(meeting.primaryTarget?'sidebar':'split'))==='split';
     document.getElementById('presentation-options').hidden=grid;
-    meetingButton('grid').setAttribute('aria-pressed',String(grid));meetingButton('grid').disabled=!!meetingPending||grid;
+    meetingButton('grid').setAttribute('aria-pressed',String(grid));
     meetingButton('presentation').setAttribute('aria-pressed',String(!grid));
     meetingButton('presentation').disabled=!!meetingPending||!meeting.enabled||!(meeting.presentationTarget||meeting.primaryTarget);
     meetingButton('fixed').setAttribute('aria-pressed',String(meeting.contentAdaptation==='fixed'));
@@ -355,13 +368,26 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
     if(bounds&&['x','y','width','height'].every(k=>Number.isFinite(bounds[k])))Object.assign(layoutMenu.style,{left:bounds.x+'px',top:bounds.y+'px',width:bounds.width+'px',height:bounds.height+'px'});
     const grid=meeting?.layoutMode?meeting.layoutMode==='grid':meeting?.view==='split';
     layoutButton('grid').setAttribute('aria-checked',String(grid));layoutButton('presentation').setAttribute('aria-checked',String(!grid));
-    layoutButton('grid').disabled=!!meetingPending||!supported||grid;
     const hasSource=!!(meeting?.presentationTarget||meeting?.primaryTarget);
     layoutButton('presentation').disabled=!!meetingPending||!supported||!meeting?.enabled||!hasSource||!grid;
     layoutButton('presentation').title=hasSource?labels.presentation:labels.startSharing;
-    layoutAutoEnter.disabled=layoutAutoPrimary.disabled=!!meetingPending||!supported||!meeting?.enabled;
     layoutAutoEnter.setAttribute('aria-checked',String(meeting?.autoEnter===true));
     layoutAutoPrimary.setAttribute('aria-checked',String(meeting?.mode==='automatic'));
+    updateAutoTouchback();
+  }
+  function updateAutoTouchback(){
+    const show=meeting?.supported&&meeting.enabled&&inputState.masterEnabled;
+    const locked=show&&meeting.autoTouchback!==false;
+    const grid=meeting?.layoutMode?meeting.layoutMode==='grid':meeting?.view==='split';
+    layoutButton('grid').disabled=!!meetingPending||!meeting?.supported||grid||locked;
+    layoutAutoEnter.disabled=layoutAutoPrimary.disabled=!!meetingPending||!meeting?.supported||!meeting.enabled||locked;
+    for(const id of ['grid','auto-enter','mode','cycle-grid'])
+      meetingButton(id).disabled=!!meetingPending||locked||(id==='grid'&&grid);
+    autoTouchbackHelp.hidden=!show;
+    for(const button of [layoutAutoTouchback,inputAutoTouchback]){
+      button.hidden=!show;button.disabled=!show||!!meetingPending||!!masterPending;
+      button.setAttribute('aria-checked',String(meeting?.autoTouchback!==false));
+    }
   }
   // Hover/focus are activity pulses, never permanent visibility holds.
   windowBar.addEventListener('pointerenter',()=>windowHold(true));
@@ -428,6 +454,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   function updateTouchback(value){
     const masterEnabled=value?.masterEnabled===true;
     inputState={...value,masterEnabled};inputTargets=Array.isArray(value?.targets)?value.targets:[];
+    updateAutoTouchback();
     const master=document.getElementById('input-master');master.textContent=rxText(masterEnabled?'controlMasterOn':'controlMasterOff');master.setAttribute('aria-pressed',String(masterEnabled));master.disabled=!!masterPending;
     const keys=new Set(inputTargets.map(target=>inputKey(target.target)));
     for(const [id,pending]of inputPending)if(!keys.has(pending.key)){clearTimeout(pending.timer);inputPending.delete(id);}
@@ -500,7 +527,7 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
   let lastMove=null;
   document.addEventListener('pointermove',e=>{if(e.pointerType!=='mouse')return;if(lastMove&&lastMove.x===e.clientX&&lastMove.y===e.clientY)return;lastMove={x:e.clientX,y:e.clientY};send({type:'reveal',motion:true,...lastMove});});
   function action(v,kind){
-    if(!live(v)||v.pending||!v.row.visible)return;
+    if(!live(v)||v.pending||!v.row.visible||(kind==='audio'&&v.audio.hidden))return;
     v.pending=String(++request);v.expand.disabled=v.audio.disabled=v.stop.disabled=true;
     if(kind==='expand')send({type:'source-expand',requestId:v.pending,target:v.row.target,expectedMeetingRevision:meeting?.revision??'0',expectedSettingsRevision:meeting?.settingsRevision??'0'});
     else send({type:'control',requestId:v.pending,action:kind,target:v.row.target,...(kind==='audio'?{enabled:!v.row.enabled}:{})});
@@ -588,7 +615,8 @@ button.waiting{border-style:dashed}.stop:hover{background:#f4433626;border-color
       // The native rail bounds include only the slots available in this frame.
       const scale = r.width / 40;
       Object.assign(v.node.style, {left:r.x+'px', top:r.y+'px', height:(r.height/scale)+'px', transform:'scale('+scale+')'});
-      updateSourceControl(v);v.expand.hidden=v.audio.hidden=v.stop.hidden=!row.visible;
+      updateSourceControl(v);v.expand.hidden=v.stop.hidden=!row.visible;
+      v.audio.hidden=!row.visible||!!row.audioHidden;
       const expanded=row.expanded===true,expandImage=v.expand.querySelector('img'),expandAsset=expanded?sourceFullscreenExitIcon:sourceFullscreenIcon;
       v.expand.setAttribute('aria-pressed',String(expanded));v.expand.setAttribute('aria-expanded',String(expanded));
       v.expand.title=rxText(expanded?'sourceCollapse':'sourceExpand');v.expand.setAttribute('aria-label',v.expand.title);

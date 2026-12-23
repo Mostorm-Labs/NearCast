@@ -15,6 +15,14 @@ after startup or re-enabling the master switch. If a local save fails, the comma
 reports a storage error. Turning the switch off still disarms input immediately.
 An outstanding native open is retained only to close a late successful owner.
 
+The saved `presentationAutoTouchback` preference defaults to on. With the
+master enabled the switch is available from Grid and Presentation. When both
+switches are on the receiver stays in Presentation with automatic entry and
+manual primary selection. The first share or a double-clicked sidebar preview
+can request control after rendering and input readiness. Demoting a share
+disarms it and closes its stream. Enabling either switch never replays an old
+selection. See [the selection and consent rules](RX_TOUCHBACK_CONTROL.md).
+
 ## Control API
 
 These are AXTP draft standard product routes registered through Axent. The

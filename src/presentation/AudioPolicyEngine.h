@@ -33,7 +33,16 @@ public:
     EffectiveAudioSet Evaluate(std::vector<AudioSessionState> states,
                               AudioPlatformCapability capability) const;
 private:
-    struct Entry { SessionKey session; bool enabled=false; std::uint64_t enabledOrder=0; bool explicitlyMuted=false; };
+    struct Entry {
+        SessionKey session;
+        // A route can suppress this source without changing the user's choice.
+        std::optional<bool> userEnabled;
+        bool enabled=false;
+        std::uint64_t enabledOrder=0;
+    };
+    void Select(Entry& entry);
+    void SelectLatestUnmuted();
+    void ApplyExclusiveFollow();
     std::vector<Entry> entries_; // Admission order, independent of physical slot.
     std::uint64_t nextOrder_=0;
     AudioControlMode control_;

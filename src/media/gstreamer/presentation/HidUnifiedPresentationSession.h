@@ -203,6 +203,8 @@ struct HidConcurrentPresentationSnapshot
     std::optional<nearcast::presentation::SessionKey> primarySession;
     // Private UI selection hint; never persisted or added to the wire snapshot.
     std::optional<nearcast::presentation::SessionKey> preferredPrimarySession;
+    std::uint64_t autoTouchbackRevision=0;
+    nearcast::presentation::MeetingSettings configuredMeeting;
     std::uint64_t meetingRevision=0;
     bool meetingSuspended=false;
     nearcast::presentation::MeetingView meetingView=nearcast::presentation::MeetingView::Split;
@@ -264,6 +266,7 @@ struct HidConcurrentSessionRuntimeSnapshot
 struct HidConcurrentControlSnapshot {
     HidConcurrentPresentationSnapshot presentation;
     std::vector<HidConcurrentSessionRuntimeSnapshot> sessions;
+    bool HasRenderedVideo(const nearcast::presentation::PresentationControlTarget& target) const;
 };
 
 enum class PresentationMutationStatus { Applied, StaleTarget, NotPresented, Unavailable, Failed };
@@ -322,10 +325,12 @@ class HidConcurrentPresentationRuntime
     bool SetLayoutMode(nearcast::presentation::LayoutMode mode);
     bool SetPresentationLayout(bool presentation);
     // Product input intent scoped to exact, currently presented slot bindings.
-    void SetTouchbackLayoutProtection(std::vector<nearcast::presentation::PresentationControlTarget> targets);
+    bool SetTouchbackLayoutProtection(std::vector<nearcast::presentation::PresentationControlTarget> targets,
+        std::uint64_t expectedAutoTouchbackRevision=0);
     bool SetVideoFrameRateLimit(std::uint32_t maxFps);
     bool SetMasterMuted(bool muted);
     bool SetMeetingSettings(const nearcast::presentation::MeetingSettings&);
+    void SetTouchbackMasterEnabled(bool enabled);
     bool SetAudioFocus(const nearcast::presentation::SessionKey& session);
     bool SetAudioControlMode(nearcast::presentation::AudioControlMode mode);
     bool SetAudioMixMode(nearcast::presentation::AudioMixMode mode);
@@ -340,7 +345,8 @@ class HidConcurrentPresentationRuntime
     PresentationMutationResult ApplyPresentationControlDetailed(
         const nearcast::presentation::PresentationControlTarget& target,
         nearcast::presentation::PresentationControlAction action, bool enabled = false,
-        std::optional<std::uint64_t> expectedMeetingRevision = {},std::optional<std::uint32_t> sidebarPage = {});
+        std::optional<std::uint64_t> expectedMeetingRevision = {},std::optional<std::uint32_t> sidebarPage = {},
+        bool sidebarDoubleClick = false);
     bool HasPendingRetentionRequest(const nearcast::presentation::SessionKey& session) const;
     std::vector<nearcast::presentation::RetentionRequest> TakeRetentionRequests();
     HidConcurrentPresentationSnapshot Snapshot() const;

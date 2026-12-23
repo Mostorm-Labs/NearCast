@@ -301,6 +301,42 @@ void testCapacityTwoPreservesStableSlotsAndReusesFifoVictimSlot()
             "replacement must reuse the exact victim slot without rebinding its peer");
 }
 
+void testProtectedAdmission()
+{
+    HidCapacityOneSessionCoordinator one(1, 2, 128);
+    const auto a = openPriming(one, "a");
+    const auto b = openPriming(one, "b");
+    makeReady(one, a, 1, 1000);
+    one.DrainMediaReady();
+    const auto original = one.Slot();
+    makeReady(one, b, 1, 2000);
+    const auto rejected = one.DrainMediaReady({a});
+    require(rejected.size() == 1 && rejected.front().session == b &&
+                rejected.front().afterBindingGeneration == 0 && one.Slot() == original &&
+                one.Snapshot(b)->eligibility == PresentationEligibility::NotPresented,
+            "a full protected receiver retires only the uncommitted candidate");
+    require(one.DrainMediaReady().empty() && one.Slot() == original &&
+                commitOrder(one.Events()) == std::vector<std::string>{"a"},
+            "releasing input does not admit an old rejected candidate");
+    const auto c = openPriming(one, "c");
+    makeReady(one, c, 1, 3000);
+    require(one.DrainMediaReady({SessionKey{a.id,a.generation+1}}).size() == 1 && one.PresentedSession() == c,
+            "a stale generation cannot block normal replacement");
+
+    HidCapacityOneSessionCoordinator two(2, 2, 128);
+    const auto main = openPriming(two, "controlled");
+    const auto side = openPriming(two, "preview");
+    const auto incoming = openPriming(two, "incoming");
+    makeReady(two, main, 1, 1000);makeReady(two, side, 1, 2000);
+    two.DrainMediaReady();
+    const auto first = two.Slots().front();
+    makeReady(two, incoming, 1, 3000);
+    const auto replaced = two.DrainMediaReady({main});
+    require(replaced.size() == 1 && replaced.front().session == side &&
+                two.Slots().front() == first && two.Slots().back().occupant == incoming,
+            "FIFO skips exact protected occupants and uses the oldest available preview");
+}
+
 } // namespace
 
 int main()
@@ -313,6 +349,7 @@ int main()
     testPresentedSessionCanReprimeTrackWithoutRebindingSlot();
     testSharedPipelineEpochRebindPreservesSlotsAndFencesOldIngress();
     testCapacityTwoPreservesStableSlotsAndReusesFifoVictimSlot();
+    testProtectedAdmission();
     std::cout << "Concurrent HID capacity-one tests passed\n";
     return 0;
 }

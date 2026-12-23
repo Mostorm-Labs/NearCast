@@ -1,5 +1,6 @@
 #include "presentation/AudioMixPolicy.h"
 #include "presentation/AudioPolicyEngine.h"
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -7,7 +8,58 @@ using namespace nearcast::presentation;
 void require(bool value, const char* message) {
     if (!value) { std::cerr << message << '\n'; std::exit(1); }
 }
+void verifyPrimarySwitches(AudioControlMode control, AudioMixMode mix) {
+    const SessionKey a{"A",1}, b{"B",1}, replacement{"A",2};
+    const std::vector<AudioSessionState> ready{{a,true,true},{b,true,true},{replacement,true,true}};
+    AudioPolicyEngine policy(control,mix);
+    policy.ReconcilePresented({a});
+    policy.FollowPrimary(a);
+    const bool automatic=control==AudioControlMode::Automatic;
+    const bool mixed=mix==AudioMixMode::Mix;
+    const auto checkOutput=[&](const std::vector<SessionKey>& expected) {
+        require(policy.EnabledSessions()==expected,"toolbar selection must follow the session choice and route");
+        const auto output=policy.Evaluate(ready,{2});
+        require(output.audibleSessions.size()==expected.size(),"ready branches match the selected count");
+        for(const auto& key:expected)
+            require(std::find(output.audibleSessions.begin(),output.audibleSessions.end(),key)!=output.audibleSessions.end(),
+                "only selected sessions may sound");
+    };
+    checkOutput(automatic?std::vector<SessionKey>{a}:std::vector<SessionKey>{});
+    require(policy.SetSessionEnabled(a,true),"enable first primary");
+    policy.ReconcilePresented({a,b},{b},{b});
+    if(!mixed){
+        checkOutput({a});
+        require(!policy.SetSessionEnabled(b,true),"locked preview cannot take exclusive audio");
+    }
+    policy.FollowPrimary(b);
+    std::vector<SessionKey> initial;
+    if(mixed)initial.push_back(a);
+    if(automatic)initial.push_back(b);
+    checkOutput(initial);
+    require(policy.SetSessionEnabled(b,true),"enable second primary");
+    for(int i=0;i<2;++i){
+        policy.FollowPrimary(a);
+        if(mixed)checkOutput({a,b});else checkOutput({a});
+        require(policy.SetSessionEnabled(a,false),"mute first source");
+        policy.FollowPrimary(b);
+        checkOutput({b});
+        policy.ReconcilePresented({b,a});
+        policy.FollowPrimary(a);
+        if(mixed)checkOutput({b});else checkOutput({});
+        require(policy.SetSessionEnabled(a,true),"explicitly restore audio");
+    }
+    require(policy.SetSessionEnabled(a,false),"mute old generation");
+    policy.ReconcilePresented({b,replacement},{replacement},{replacement});
+    policy.FollowPrimary(replacement);
+    require(!policy.SetSessionEnabled(a,true),"a stale action cannot enable the replacement");
+    std::vector<SessionKey> fresh;
+    if(mixed)fresh.push_back(b);
+    if(automatic)fresh.push_back(replacement);
+    checkOutput(fresh);
+}
 int main() {
+    for(auto control:{AudioControlMode::Manual,AudioControlMode::Automatic})
+        for(auto mix:{AudioMixMode::Exclusive,AudioMixMode::Mix})verifyPrimarySwitches(control,mix);
     const SessionKey a{"A",1}, b{"B",1};
     // Break caught: treating a multi-input mix request as SingleFocus/silence.
     const auto mixed=AudioMixPolicy::Evaluate(AudioPolicy::MixPresented,
@@ -67,6 +119,22 @@ int main() {
     require(batch.Focus()==a,"batched admissions follow commit order, not physical slot order");
     batch.ReconcilePresented({a,b},{b});
     require(batch.Focus()==a,"a recovery activation of an already-presented peer does not steal audio");
+    require(batch.SetSessionEnabled(b,false),"explicitly mute the survivor");
+    batch.ReconcilePresented({b});
+    require(!batch.Focus(),"automatic departure fallback cannot undo a user mute");
+    batch.SetControlMode(AudioControlMode::Manual);
+    batch.SetControlMode(AudioControlMode::Automatic);
+    require(!batch.Focus(),"switching defaults cannot undo a user mute");
+    batch.ReconcilePresented({b},{b},{b});
+    require(batch.Focus()==b,"new automatic admission does not inherit the old binding mute");
+    AudioPolicyEngine switching(AudioControlMode::Manual,AudioMixMode::Mix);
+    switching.ReconcilePresented({a,b});
+    switching.FollowPrimary(a);
+    switching.SetSessionEnabled(b,true);
+    switching.SetMixMode(AudioMixMode::Exclusive);
+    require(switching.EnabledSessions().empty(),"exclusive follow cannot display a selected peer behind a silent primary");
+    switching.SetControlMode(AudioControlMode::Automatic);
+    require(switching.Focus()==a,"automatic defaults respect the current exclusive route");
     require(ParseAudioControlMode("automatic")==AudioControlMode::Automatic && !ParseAudioControlMode("auto") &&
         ParseAudioMixMode("mix")==AudioMixMode::Mix && !ParseAudioMixMode("unknown"),"strict mode parsing");
     std::cout << "Presentation audio policy tests passed\n";

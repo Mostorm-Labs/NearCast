@@ -8,7 +8,8 @@ namespace nearcast::presentation {
 AdmissionDecision PresentationAdmissionPolicy::Evaluate(
     const SessionKey& candidate,
     std::uint32_t capacity,
-    const std::vector<PresentationSlot>& slots) const
+    const std::vector<PresentationSlot>& slots,
+    const std::vector<SessionKey>& protectedSessions) const
 {
     AdmissionDecision decision;
     decision.candidate = candidate;
@@ -36,7 +37,8 @@ AdmissionDecision PresentationAdmissionPolicy::Evaluate(
     const PresentationSlot* victimSlot = nullptr;
     for (std::size_t index = 0; index < considered; ++index) {
         const auto& slot = slots[index];
-        if (!slot.occupant) {
+        if (!slot.occupant || std::find(protectedSessions.begin(), protectedSessions.end(),
+                                        *slot.occupant) != protectedSessions.end()) {
             continue;
         }
         const auto sequence = slot.admissionSequence.value_or(
@@ -55,6 +57,8 @@ AdmissionDecision PresentationAdmissionPolicy::Evaluate(
         decision.admitted = true;
         decision.victim = victimSlot->occupant;
         decision.reason = AdmissionReason::ReplaceOldestCommitted;
+    } else {
+        decision.reason = AdmissionReason::AllSlotsProtected;
     }
     return decision;
 }

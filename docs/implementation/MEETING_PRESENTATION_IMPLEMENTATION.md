@@ -50,11 +50,9 @@ use the same final rectangles. This replaces full-height equal cells whose
 letterboxing left large gaps between landscape previews. Main width, order,
 paging, session identity, media clocks and audio policy are unchanged.
 
-Short preview cards use a horizontal audio/stop pair when that permits larger
-buttons than a vertical stack. Main and taller cards retain vertical controls.
-The complete toolbar scales as one visual (including SVGs, borders and corner
-radii); the native clipping region uses the same scale. Each toolbar stays
-within its own card, leaving the inter-card gap free of action buttons.
+Each card centers a vertical toolbar along its right edge. The toolbar and
+its native hit region scale together to fit the card. Hiding the input or
+audio button removes its slot and the adjacent gap before centering.
 
 The top-left Presentation button opens enabled, entry, Focus/Split gesture preferences, Follow main audio, Back to split and page controls. This menu shares the fading top strip. Native source mouse/touch taps target the current projected geometry; double taps carry full identity and meeting revision. A single product service handles UI and remote mutations. Disabled Presentation does not keep an active native source hit region; shutdown seals it before media teardown.
 
@@ -64,7 +62,17 @@ Changing a projected rectangle between clicks cancels the pending double-click. 
 
 ## Audio
 
-Follow main audio is independent of visual manual/automatic and global audio automatic/manual. When active, exclusive routes primary; mix assigns primary .84 and other allowed ready inputs together .16, divided equally. Only ready primary uses 1.0. Manual+mix does not automatically enable every preview. Explicit per-source mute is retained; missing/muted primary does not donate its .84 budget to peers. Exclusive non-primary audio buttons explain that follow must first be turned off.
+Primary selection never issues an audio enable command. With Follow main audio
+on, exclusive output requires both primary status and a source enabled by the
+[audio policy](../architecture/PRESENTATION_AUDIO_POLICIES.md). Mix only adjusts
+the weights of selected, ready inputs. A primary with peers gets .84 and peers
+split .16. A lone audible primary gets 1.0. A missing or muted primary leaves
+its share unused.
+
+With exclusive audio following the primary, sidebar previews hide their locked
+audio buttons. A source regains its button when it becomes primary and loses
+it on return to the sidebar. Previews keep their audio controls in mix mode
+or when Follow main audio is off.
 
 Turning follow off or returning to split preserves current selection and returns to ordinary mixing weights. Future genuine admissions still follow global automatic/manual. No inverse-mode switching, stale pre-entry selection restore or device-volume change is used. Audio graph weights validate before mutation, reduce before increases, and survive shared audio recovery. Selected intent, applied participants/gains and physical listening are separate facts.
 

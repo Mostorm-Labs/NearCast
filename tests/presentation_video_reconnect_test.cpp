@@ -175,8 +175,13 @@ void verifyReconnect()
         auto layout = video.ApplyLayout({{handle, handle.slotBindingGeneration, {0, 0, 0, 64, 64}}}).get();
         require(layout.applied && layout.handles.size() == 1, "new source must commit its presentation binding");
         handle = layout.handles.front();
-        require(waitUntil([&] { feed(handle, green); return hasColor(green); }),
+        require(!video.Branch(handle)->firstFrameRendered,
+                "a prepared branch cannot inherit a frame from a prior binding or background");
+        require(waitUntil([&] { feed(handle, green); return hasColor(green) && video.Branch(handle)->firstFrameRendered; }),
                 "actual compositor pixels must show the new source, not the frozen old frame or background");
+        const auto promoted = video.ApplyLayout({{handle, handle.slotBindingGeneration, {0, 0, 0, 60, 64}}}).get();
+        require(promoted.applied && video.Branch(handle)->firstFrameRendered,
+                "a visible preview keeps first-frame evidence across promotion without a second frame");
         return handle;
     };
     auto handle = show(*branch.handle, false);

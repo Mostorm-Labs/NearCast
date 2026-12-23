@@ -71,6 +71,49 @@ void automaticLayoutDuringTouchback(){
     check(p.View()==MeetingView::Focus&&p.Primary()==a,"automatic arrival keeps the controlled source visible in Focus");
     check(p.Focus(c,true)&&p.Primary()==c,"explicit selection can still change the primary");
 }
+void autoTouchbackSelections(){
+    MeetingPresentationPolicy p;
+    auto settings=p.Settings();
+    check(settings.autoTouchback&&!settings.LocksPresentation(),"default on does not lock without master permission");
+    settings.autoEnter=true;p.Configure(settings);
+    p.Reconcile({a},{a});p.SetLayout(true);p.SetLayout(false);
+    check(!p.AutoEnterSuppressed(),"manual Grid with one source still admits the second");
+    p.Reconcile({a,b},{b});
+    check(p.Primary()==b&&!p.AutoTouchbackRevision(),"second admission enters and selects automatically without input");
+    p.SetLayout(false);p.Reconcile({a},{});p.Reconcile({a,c},{c});
+    check(p.Primary()==c,"falling back to one share rearms the next automatic entry");
+    p.Reconcile({},{});
+    settings.autoEnter=false;settings.autoTouchback=true;settings.gridOnDoubleClick=true;p.Configure(settings);
+    check(!p.PresentationSelected(),"master off keeps automatic control dormant");
+    settings.touchbackMasterEnabled=true;p.Configure(settings);
+    const auto effective=p.Settings().Effective();
+    check(p.PresentationSelected()&&effective.autoEnter&&effective.mode==MeetingMode::Manual&&!effective.gridOnDoubleClick,
+        "automatic control locks Presentation, entry and manual selection");
+    check(!p.SetLayout(false),"Grid is rejected even before the first picture");
+    p.Reconcile({a},{a});
+    const auto first=p.AutoTouchbackRevision();
+    check(first&&p.Primary()==a,"first real admission qualifies without automatic primary switching");
+    p.Reconcile({a,b,c},{b,c});
+    check(p.Primary()==a&&p.AutoTouchbackRevision()==first,"arrivals cannot supersede a pending first share");
+    check(!p.Focus(a,false)&&p.Primary()==a,"explicit split cannot bypass the lock");
+    check(p.Focus(c,true)&&!p.AutoTouchbackRevision(),"ordinary focus never grants control");
+    check(p.Focus(b,true,{},true)&&p.AutoTouchbackRevision()>first,"double-clicking a preview starts a new request");
+    const auto manual=p.AutoTouchbackRevision();
+    check(p.Focus(b,true,{},true)&&p.AutoTouchbackRevision()==manual,"idempotent selection has no second request");
+    p.Reconcile({a,c},{});
+    check(p.Primary()&&!p.AutoTouchbackRevision(),"disconnect fallback never grants input");
+    p.Reconcile({},{});
+    check(p.PresentationSelected()&&!p.Primary(),"last withdrawal retains the lock");
+    p.Reconcile({a,b},{a,b});
+    check(p.Primary()==a&&p.AutoTouchbackRevision(),"simultaneous admissions keep the first share primary");
+    settings.touchbackMasterEnabled=false;p.Configure(settings);
+    check(!p.PresentationSelected()&&!p.AutoTouchbackRevision()&&!p.Settings().Effective().autoEnter&&
+        p.Settings().Effective().mode==MeetingMode::Automatic,"master off restores previous choices");
+    settings.touchbackMasterEnabled=true;p.Configure(settings);p.Reconcile({a,b},{});
+    check(p.Primary()&&!p.AutoTouchbackRevision(),"turning control back on cannot replay an admission");
+    settings.autoTouchback=false;p.Configure(settings);
+    check(!p.PresentationSelected()&&!p.AutoTouchbackRevision(),"disabling automatic control releases the lock");
+}
 void policy(){
     MeetingPresentationPolicy p;
     p.Reconcile({a,b},{a,b});
@@ -120,19 +163,23 @@ void audio(){
     AudioPolicyEngine e(AudioControlMode::Manual,AudioMixMode::Mix);
     e.ReconcilePresented({a,b,c},{a,b,c});e.SetSessionEnabled(b,true);e.SetSessionEnabled(c,true);
     e.FollowPrimary(a);auto r=e.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3});
+    check(r.audibleSessions==std::vector<SessionKey>{b,c}&&std::abs(r.gains[0]-.08)<1e-8,
+        "manual mix never enables an unselected primary");
+    e.SetSessionEnabled(a,true);r=e.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3});
     check(r.audibleSessions.size()==3 && std::abs(r.gains[0]-.84)<1e-8 && std::abs(r.gains[1]-.08)<1e-8,"84/8/8 final weights");
     e.SetSessionEnabled(a,false);e.FollowPrimary(a);r=e.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3});
     check(r.audibleSessions.size()==2&&std::abs(r.gains[0]-.08)<1e-8,"explicit main mute not undone, peers never inherit 84 percent");
     e.FollowPrimary(std::nullopt);r=e.Evaluate({{a,true,true},{b,true,true},{c,true,true}},{3});
     check(r.gains.size()==2&&r.gains[0]==.5,"follow off preserves selected peers and returns normal weights");
     AudioPolicyEngine x(AudioControlMode::Manual,AudioMixMode::Exclusive);x.ReconcilePresented({a,b},{a,b});x.FollowPrimary(a);x.FollowPrimary(b);
-    check(x.ControlMode()==AudioControlMode::Manual&&x.Focus()==b,"follow works with global manual without rewriting mode");
+    check(!x.Focus()&&x.EnabledSessions().empty(),"manual exclusive leaves both sources off until explicitly selected");
+    check(x.SetSessionEnabled(b,true)&&x.Focus()==b,"enable the current primary");
     x.FollowPrimary(std::nullopt);check(x.Focus()==b,"off keeps current selection");
-    x.FollowPrimary(a);r=x.Evaluate({{a,true,false},{b,true,true}},{2});check(r.audibleSessions.empty(),"missing main does not fall back to old audio");
+    x.FollowPrimary(a);x.SetSessionEnabled(a,true);r=x.Evaluate({{a,true,false},{b,true,true}},{2});check(r.audibleSessions.empty(),"missing main does not fall back to old audio");
     x.SetSessionEnabled(a,false);x.ReconcilePresented({a,b},{a});x.FollowPrimary(a);
     check(x.Evaluate({{a,true,true},{b,true,true}},{2}).audibleSessions.empty(),"recovery ordering hint cannot reset explicit mute or imitate a new binding");
     x.ReconcilePresented({a,b},{a},{a});x.FollowPrimary(a);
-    check(x.Evaluate({{a,true,true},{b,true,true}},{2}).audibleSessions==std::vector<SessionKey>{a},"new binding admission starts fresh audio intent without inheriting a prior admission mute");
+    check(x.Evaluate({{a,true,true},{b,true,true}},{2}).audibleSessions.empty(),"a new binding starts with the manual default");
 }
 void centeredPreviews(){
     MeetingPresentationPolicy p;
@@ -220,4 +267,4 @@ void focusView(){
         p.Reconcile({},{});check(p.View()==MeetingView::Split,"empty presentation clears transient focus");
     }
 }
-int main(){try{automaticLayoutEntry();automaticDoesNotChooseLayout();sharedPrimarySelection();automaticLayoutDuringTouchback();policy();audio();centeredPreviews();focusView();std::cout<<"Meeting presentation policy passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(){try{automaticLayoutEntry();automaticDoesNotChooseLayout();sharedPrimarySelection();automaticLayoutDuringTouchback();autoTouchbackSelections();policy();audio();centeredPreviews();focusView();std::cout<<"Meeting presentation policy passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

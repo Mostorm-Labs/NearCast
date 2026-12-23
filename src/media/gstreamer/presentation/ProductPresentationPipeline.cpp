@@ -21,6 +21,7 @@
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
 #include <gst/app/gstappsrc.h>
 #include <gst/audio/gstaudiobasesink.h>
+#include <gst/base/gstaggregator.h>
 #include <gst/gst.h>
 #include <gst/video/videooverlay.h>
 #include "media/gstreamer/presentation/AudioDiagnosticGst.h"
@@ -139,6 +140,7 @@ struct ProductPresentationPipeline::Impl
         std::atomic<bool> readyMutationPending{false};
         std::atomic<double> videoDisplayAspectRatio{0.0};
         std::atomic<double> decodedVideoDisplayAspectRatio{0.0};
+        std::shared_ptr<std::atomic<bool>> firstFrameRendered;
         StageProgress decodedProgress, pcmProgress;
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
         Impl* owner = nullptr;
@@ -151,6 +153,7 @@ struct ProductPresentationPipeline::Impl
         GstElement* resampler = nullptr;
         GstElement* capsFilter = nullptr;
         GstPad* mixerPad = nullptr;
+        gulong firstFrameHandler = 0;
         gulong boundaryProbeId = 0;
 #endif
     };
@@ -570,6 +573,68 @@ struct ProductPresentationPipeline::Impl
         return GST_PAD_PROBE_OK;
     }
 
+    // A force-live compositor can render the background or a different pad
+    // before this branch has contributed a single pixel. Correlate a real
+    // selected input with the resulting composite, not a global frame count.
+    struct FirstVideoFrame {
+        GstAggregatorPad* pad;
+        GstBaseSink* sink;
+        std::shared_ptr<std::atomic<bool>> rendered;
+        GstClockTime selectedPts = GST_CLOCK_TIME_NONE;
+        guint64 before = 0;
+        ~FirstVideoFrame() { gst_object_unref(pad); gst_object_unref(sink); }
+
+        static void Selected(GstAggregator* mixer, GstSegment*, guint64 pts, guint64,
+                             guint64, GstStructure*, gpointer data)
+        {
+            auto& frame = *static_cast<FirstVideoFrame*>(data);
+            if (frame.rendered->load(std::memory_order_relaxed)) return;
+            // Video goes directly through capsfilter to the sink. By the next
+            // selection the previous push has completed, including sync/drop.
+            guint64 count = 0;
+            auto* stats = gst_base_sink_get_stats(frame.sink);
+            const bool valid = stats && gst_structure_get_uint64(stats, "rendered", &count);
+            if (stats) gst_structure_free(stats);
+            if (valid && GST_CLOCK_TIME_IS_VALID(frame.selectedPts) && count > frame.before) {
+                auto* last = gst_base_sink_get_last_sample(frame.sink);
+                auto* buffer = last ? gst_sample_get_buffer(last) : nullptr;
+                const bool matched = buffer && GST_BUFFER_PTS(buffer) == frame.selectedPts;
+                if (last) gst_sample_unref(last);
+                if (matched) {
+                    frame.rendered->store(true, std::memory_order_release);
+                    return;
+                }
+            }
+            frame.selectedPts = GST_CLOCK_TIME_NONE;
+            if (!valid || !GST_CLOCK_TIME_IS_VALID(pts)) return;
+            auto* sample = gst_aggregator_peek_next_sample(mixer, frame.pad);
+            auto* buffer = sample ? gst_sample_get_buffer(sample) : nullptr;
+            if (buffer && !GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_GAP)) {
+                frame.selectedPts = pts;
+                frame.before = count;
+            }
+            if (sample) gst_sample_unref(sample);
+        }
+    };
+
+    void WatchFirstVideoFrameLocked(BranchData& branch, bool visible, std::uint64_t binding)
+    {
+        if (branch.firstFrameHandler && (!visible || branch.handle.slotBindingGeneration != binding)) {
+            g_signal_handler_disconnect(mixer, branch.firstFrameHandler);
+            branch.firstFrameHandler = 0;
+            branch.firstFrameRendered.reset();
+        }
+        if (!visible || branch.firstFrameHandler) return;
+        // Never borrow BranchData on the streaming thread. An in-flight
+        // callback after detach can only publish to its retired binding.
+        branch.firstFrameRendered = std::make_shared<std::atomic<bool>>(false);
+        auto* frame = new FirstVideoFrame{GST_AGGREGATOR_PAD(gst_object_ref(branch.mixerPad)),
+            GST_BASE_SINK(gst_object_ref(sink)), branch.firstFrameRendered};
+        branch.firstFrameHandler = g_signal_connect_data(mixer, "samples-selected",
+            G_CALLBACK(FirstVideoFrame::Selected), frame,
+            [](gpointer data, GClosure*) { delete static_cast<FirstVideoFrame*>(data); }, G_CONNECT_DEFAULT);
+    }
+
     static GstPadProbeReturn OutputProbe(GstPad*, GstPadProbeInfo* info, gpointer data)
     {
         if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) != 0) {
@@ -678,6 +743,8 @@ struct ProductPresentationPipeline::Impl
             g_object_class_find_property(G_OBJECT_GET_CLASS(mixer), "adapter") != nullptr) {
             g_object_set(mixer, "adapter", 0, "background", 1, nullptr); // black
         }
+        if (kind == nearcast::presentation::MediaKind::Video)
+            g_object_set(mixer, "emit-signals", TRUE, nullptr);
         if (outputMode == PresentationOutputMode::SyntheticTest) {
             g_object_set(sink, "sync", FALSE, "async", FALSE, nullptr);
         } else if (kind == nearcast::presentation::MediaKind::Audio) {
@@ -1075,6 +1142,7 @@ struct ProductPresentationPipeline::Impl
 
     void DestroyBranchLocked(BranchData& branch)
     {
+        if (branch.firstFrameHandler) WatchFirstVideoFrameLocked(branch, false, 0);
         // A factory/link failure may occur before all elements are adopted by
         // the branch bin.  Release those parentless objects while their
         // pointers are still valid; unreffing the bin below owns the rest.
@@ -1635,6 +1703,7 @@ std::future<VideoLayoutCommandResult> ProductPresentationPipeline::ApplyVideoLay
             auto& victim = *impl_->branches.at(handle.opaqueId);
 #if NEARCAST_ENABLE_GSTREAMER_RUNTIME
             g_object_set(victim.mixerPad, "alpha", 0.0, nullptr);
+            impl_->WatchFirstVideoFrameLocked(victim, false, 0);
 #endif
             victim.visible = false;
             victim.geometry.reset();
@@ -1649,6 +1718,7 @@ std::future<VideoLayoutCommandResult> ProductPresentationPipeline::ApplyVideoLay
                          "width", static_cast<gint>(std::lround(binding.geometry.width)),
                          "height", static_cast<gint>(std::lround(binding.geometry.height)),
                          "alpha", binding.geometry.visible ? 1.0 : 0.0, nullptr);
+            impl_->WatchFirstVideoFrameLocked(branch, binding.geometry.visible, binding.slotBindingGeneration);
             if (branch.state == BranchLifecycleState::Ready) {
                 GstPad* binSrc = gst_element_get_static_pad(branch.bin, "src");
                 if (binSrc != nullptr && branch.boundaryProbeId != 0) {
@@ -1909,7 +1979,8 @@ ProductPresentationPipeline::Branch(const PresentationBranchHandle& handle) cons
                           impl_->snapshot.diagnosticsEnabled, branch.decodedProgress.Read(), branch.pcmProgress.Read(),
                           branch.videoDisplayAspectRatio.load(std::memory_order_relaxed),
                           branch.decodedVideoDisplayAspectRatio.load(std::memory_order_relaxed),
-                          branch.audioGain};
+                          branch.audioGain,
+                          branch.firstFrameRendered && branch.firstFrameRendered->load(std::memory_order_acquire)};
 }
 
 ProductPipelineSnapshot ProductPresentationPipeline::Snapshot() const

@@ -75,11 +75,15 @@ Set-Location -LiteralPath $checkout
 
 ## 重连和构建
 
-登录同一设备账号后，重用 `$root`、`$task` 和原任务检出。`Reconnect` 检查登记的工作区、分支、提交、修改和设备状态。需要核对一个固定提交时，加 `-ExpectedCommit <完整提交>`。锁冲突时查看报告中的任务、持有者与进程，按 axfoundation 的诊断恢复流程操作。
+登录同一设备账号后，重用已登记的开发根和任务标识。`Reconnect` 检查工作区、分支、提交、修改和设备状态。需要核对一个固定提交时，加 `-ExpectedCommit <完整提交>`。锁冲突时核对占用任务、持有进程及启动时间。回收工作区锁之前，确认该任务的 CMake 和 MSBuild 子进程也已退出，再按 axfoundation 的诊断恢复流程操作。
 
 ```powershell
+$registration = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'axfoundation/windows-remote-dev/device.json'
+$root = (Get-Content -LiteralPath $registration -Raw | ConvertFrom-Json).root
+$task = 'issue-211-rx-tx'
 Set-Location -LiteralPath (Join-Path $root "worktrees/nearcast/$task")
 ./scripts/remote-dev/Invoke-NearCastDev.ps1 -Action Reconnect -Task $task
+Get-Content -LiteralPath (Join-Path $root 'AGENTS.md') -Encoding UTF8
 ```
 
 构建目录由 axfoundation 按任务、角色、平台、架构和配置登记，例如 `build\nearcast\<task>\rx\windows\x64\release`。`rx` 构建 `nearcast` 和 Axent CLI，`-TestOnly` 构建并运行接收端控制面测试。`tx` 构建 `WebCastSignalingProbe` 并运行浏览器发送页和探针测试。切换任务、角色、架构或配置会选择独立目录。构建入口根据 `doctor` 的 MSVC、Windows SDK 和 CMake 实测清单登记工具链。指定已安装的 Visual Studio 生成器。当前仓库的统一运行时依赖锁对应 x64。
@@ -155,3 +159,14 @@ sftp -o StrictHostKeyChecking=yes screen-dev
 ```
 
 预览后，仅对已确认可再生、闲置且由本任务创建的指定路径执行 `-Action Cleanup -CleanupPath $path -ApplyCleanup`。保留未提交修改、目录联接、其他任务文件和当前及回退运行包。任务报告包含工作区、提交、产物、日志、运行版本、剩余空间，以及真机和模拟的验证范围。
+
+## 隔离复验
+
+以下测试用独立的 MSVC 小程序检查增量复用、构建缓存、包清单和投屏守卫。测试保留实际桌面进程。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\remote-dev\Test-NearCastRemoteDev.ps1 `
+    -TestParent 'C:\Dev\temp\nearcast' -Generator 'Visual Studio 17 2022'
+```
+
+复验共享流程时，使用锁定提交中的 `windows-remote-dev/tests/integration.py` 和 `windows-remote-dev/tests/ssh_loopback.py`。将 `AXFOUNDATION_TEST_SCRATCH` 指向测试专用目录。使用测试程序和隔离登记验证后台切换、回退和跨项目锁冲突。

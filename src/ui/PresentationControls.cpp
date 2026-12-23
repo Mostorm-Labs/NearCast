@@ -604,11 +604,11 @@ ControlRect PresentationMenuRect(bool presentation,double width,double height,un
     const double menuHeight=std::isfinite(requestedHeightDip)&&requestedHeightDip>0?requestedHeightDip:(presentation?484:216);
     return {8*d,60*d,std::min(328*d,width-16*d),std::min(menuHeight*d,height-68*d)};
 }
-ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi){
+ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi,bool showAutoTouchback){
     if(!std::isfinite(width)||!std::isfinite(height)||width<=0||height<=0)return {};
     const double d=std::max(1U,dpi)/96.0;
     if(width<=16*d||height<=68*d)return {};
-    return {8*d,60*d,std::min(260*d,width-16*d),std::min(328*d,height-68*d)};
+    return {8*d,60*d,std::min(260*d,width-16*d),std::min((showAutoTouchback?428:328)*d,height-68*d)};
 }
 void FocusAdmissionNotice::Update(const ControlsFrame& frame,std::uint64_t now){
     using namespace nearcast::presentation;
@@ -688,7 +688,7 @@ std::optional<PresentationControlCommand> ParsePresentationControl(const std::st
     if(j.value("type",nlohmann::json{})=="meeting-setting"){
         if(!j.contains("requestId")||!j["requestId"].is_string()||!j.contains("field")||!j["field"].is_string()||!j.contains("value")||!number(j,"expectedSettingsRevision",true))return {};
         const auto field=j["field"].get<std::string>();const auto& value=j["value"];
-        if(!((field=="presentationAutoEnter"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick")&&value.is_boolean())&&
+        if(!((field=="presentationAutoEnter"||field=="presentationAutoTouchback"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick")&&value.is_boolean())&&
            !(field=="presentationMode"&&(value=="manual"||value=="automatic"))&&
            !(field=="presentationSidebar"&&(value=="left"||value=="right"))&&
            !(field=="layoutMode"&&(value=="grid"||value=="presentation"))&&
@@ -727,14 +727,17 @@ void PresentationControls::Update(const ControlsFrame& frame,double width,double
        !std::isfinite(frame.canvasWidth)||!std::isfinite(frame.canvasHeight)||frame.canvasWidth<=0||frame.canvasHeight<=0) return;
     const double scale=std::min(width/frame.canvasWidth,height/frame.canvasHeight);
     const double x=(width-frame.canvasWidth*scale)/2,y=(height-frame.canvasHeight*scale)/2;
-    const double toolbarHeightDip = frame.touchbackMasterEnabled
-        ? SourceControlsHeightDip : SourceControlsHeightDip - SourceControlButtonDip - SourceControlGapDip;
     for(const auto& r:frame.regions) {
         const auto& g=r.geometry;
         if(!g.visible)continue;
         if(!std::isfinite(g.x)||!std::isfinite(g.y)||!std::isfinite(g.width)||!std::isfinite(g.height)||
            g.width<=0||g.height<=0||g.x<0||g.y<0||g.x+g.width>frame.canvasWidth+0.1||g.y+g.height>frame.canvasHeight+0.1) continue;
         ControlsRow row;row.region=r;row.area={x+g.x*scale,y+g.y*scale,g.width*scale,g.height*scale};
+        row.preview = frame.meetingView == nearcast::presentation::MeetingView::Sidebar &&
+            frame.primary && r.target.session != *frame.primary;
+        row.audioHidden = r.audioLocked && row.preview;
+        const int buttonCount = 2 + (frame.touchbackMasterEnabled && !row.preview) + !row.audioHidden;
+        const double toolbarHeightDip = buttonCount * SourceControlButtonDip + (buttonCount - 1) * SourceControlGapDip;
         const double dpiScale=std::max(1U,dpi)/96.0;
         const double controlsScale=std::min({dpiScale,row.area.width/(SourceControlsWidthDip+2*SourceControlInsetDip),row.area.height/(toolbarHeightDip+2*SourceControlInsetDip)});
         row.toolbar={row.area.x+row.area.width-(SourceControlsWidthDip+SourceControlInsetDip)*controlsScale,

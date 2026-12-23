@@ -10,7 +10,7 @@ void CheckTouchbackWindowPause(bool channelLossOnly=false,bool monitorSwitchOnly
     auto wire=std::make_shared<webcast_fixture::Wire>();casting::UnifiedCastHost host;casting::UnifiedCastHostOptions options;
     options.syntheticOutput=true;options.visible=false;options.internalDebug=true;options.controlPort=0;options.installationEndpoint="window-pause-fixture";
     // These cases exercise touchback. Keep its consent entry point visible when idle.
-    options.startupOverrides={{"enabledProtocols",Json::array({"webcast"})},{"topBarTrigger","always"}};
+    options.startupOverrides={{"enabledProtocols",Json::array({"webcast"})},{"topBarTrigger","always"},{"presentationAutoTouchback",false}};
     options.webcast.localFallback=false;options.webcast.stunServer="";options.webcast.local.bindAddress="127.0.0.1";options.webcast.local.port=0;options.webcast.local.dataDirectory=dir;
     options.webcastTransport=[wire]{return std::make_unique<webcast_fixture::FakeTransport>(wire);};
     std::string error;require(host.Start(std::move(options),error),"window pause product starts");

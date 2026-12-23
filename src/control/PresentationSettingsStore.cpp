@@ -66,10 +66,12 @@ bool ValidCanvasDimension(const Json& value, std::uint32_t limit) {
 
 constexpr int kControlEndpointSettingsSchema = 4;
 constexpr int kTouchbackMasterSettingsSchema = 5;
+constexpr int kAutoTouchbackSettingsSchema = 6;
 
 bool ValidSettings(const Json& settings, int schema, bool readLegacyCanvas=false) {
     if(!settings.is_object())return false;
     for(const auto& [field,value]:settings.items()) {
+        if(field=="presentationAutoTouchback"&&schema<kAutoTouchbackSettingsSchema)return false;
         if(readLegacyCanvas && presentation::CanvasDimensionLimit(field)) {
             if(!ValidCanvasDimension(value,kLegacyCanvasDimensionLimit))return false;
             continue;
@@ -116,7 +118,7 @@ FileSnapshot ReadFileSnapshot(const std::filesystem::path& path) {
         if(!json.is_object() || !json.contains("settingsSchemaVersion") ||
             !json["settingsSchemaVersion"].is_number_integer())return snapshot;
         auto schema=json.at("settingsSchemaVersion");
-        if(schema>kTouchbackMasterSettingsSchema){snapshot.newerSchema=true;return snapshot;}
+        if(schema>kAutoTouchbackSettingsSchema){snapshot.newerSchema=true;return snapshot;}
         if(schema<1 || json.size()!=3 ||
            !json.contains("storeRevision") || !json["storeRevision"].is_string() ||
            !json.contains("overrides") || !ValidSettings(json["overrides"],schema.get<int>(),true))return snapshot;
@@ -226,7 +228,8 @@ private:
         else overrides.update(patch);
         // Write the oldest schema that supports every saved preference.
         const bool hasControlEndpoint=overrides.contains("controlPort") || overrides.contains("controlListenOnLan");
-        const auto schema=overrides.contains(kTouchbackMasterPreference) ? kTouchbackMasterSettingsSchema :
+        const auto schema=overrides.contains("presentationAutoTouchback") ? kAutoTouchbackSettingsSchema :
+            overrides.contains(kTouchbackMasterPreference) ? kTouchbackMasterSettingsSchema :
             hasControlEndpoint ? kControlEndpointSettingsSchema : 3;
         if(!ValidSettings(overrides,schema))return {SettingsSaveStatus::Failed,observed};
         if(overrides==observed.overrides && !observed.recoveredFromBackup && !files.primary.canvasNormalized &&
@@ -279,7 +282,7 @@ bool IsPresentationSettingValue(const std::string& field,const Json& value) {
     if(field=="topBarTrigger")return value=="none"||value=="top-click"||value=="canvas-click"||value=="always";
     if(IsTopBarVisibilityField(field))return value.is_boolean();
     if(field=="startupWindowMode")return value=="fullscreen"||value=="windowed";
-    if(field=="presentationAutoEnter"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick")return value.is_boolean();
+    if(field=="presentationAutoEnter"||field=="presentationAutoTouchback"||field=="presentationAudioFollow"||field=="presentationFocusOnDoubleClick"||field=="presentationGridOnDoubleClick")return value.is_boolean();
     if(field=="presentationMode")return value=="manual"||value=="automatic";
     if(field=="presentationSidebar")return value=="left"||value=="right";
     if(field=="contentAdaptation")return value=="fixed" || value=="auto-fit";

@@ -13,6 +13,7 @@ enum class AdmissionReason {
     ReplaceOldestCommitted,
     CapacityUnavailable,
     AlreadyPresented,
+    AllSlotsProtected,
 };
 
 struct AdmissionDecision {
@@ -26,7 +27,8 @@ class PresentationAdmissionPolicy {
 public:
     AdmissionDecision Evaluate(const SessionKey& candidate,
                                std::uint32_t capacity,
-                               const std::vector<PresentationSlot>& slots) const;
+                               const std::vector<PresentationSlot>& slots,
+                               const std::vector<SessionKey>& protectedSessions = {}) const;
 };
 
 } // namespace nearcast::presentation

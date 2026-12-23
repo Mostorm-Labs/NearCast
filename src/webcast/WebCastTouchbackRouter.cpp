@@ -37,7 +37,7 @@ bool WebCastTouchbackRouter::BeginOpen(const PeerKey& peer,const std::string& co
     const auto it=bindings_.find(key(peer));if(it==bindings_.end()||command.empty())return false;auto& b=it->second.binding;
     if(!b.sourceReady||!b.transportReady||b.streamId||!b.pendingCommandId.empty()||it->second.usedStreams.size()>=4096||
        (b.state!=TouchbackStreamState::Bound&&b.state!=TouchbackStreamState::Unavailable))return false;
-    if(mouseOnly){if(!b.limits.allow_mouse||(b.limits.buttons_mask&3)!=3||!b.limits.allow_detent_wheel||b.maxDataBytes<22)return false;b.limits.allow_touch=false;b.maxContacts=0;b.limits.max_contacts=0;b.inputTypes={"mouse"};}
+    if(mouseOnly){if(!b.SupportsGestureControl())return false;b.limits.allow_touch=false;b.maxContacts=0;b.limits.max_contacts=0;b.inputTypes={"mouse"};}
     b.pendingCommandId=command;b.state=TouchbackStreamState::Opening;b.diagnosticReason="INPUT_OPENING";return true;
 }
 bool WebCastTouchbackRouter::AcceptOpen(const PeerKey& peer,const std::string& command,const Json& result){

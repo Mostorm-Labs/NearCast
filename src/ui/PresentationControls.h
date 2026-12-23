@@ -112,6 +112,7 @@ struct ControlsFrame {
     bool supportsMeeting=false,canPersist=false;
     bool presentationSelected=false;
     bool touchbackMasterEnabled=true;
+    std::uint64_t touchbackMasterRevision=0;
 };
 enum class PresentationTouchPhase { Down, Move, Up, Cancel };
 struct PresentationTouchEvent {
@@ -231,7 +232,7 @@ inline constexpr double TouchbackHelpActionHeightDip=40;
 ControlRect PresentationViewToastRect(double width,double height,unsigned dpi,bool hasMessage=false,bool helpAction=false);
 ControlRect PresentationTouchbackHelpRect(double width,double height,unsigned dpi);
 ControlRect PresentationMenuRect(bool presentation,double width,double height,unsigned dpi,double requestedHeightDip=0);
-ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi);
+ControlRect PresentationLayoutMenuRect(double width,double height,unsigned dpi,bool showAutoTouchback=false);
 // Observes committed admissions, independent of resize/layout/lifecycle recovery.
 class FocusAdmissionNotice {
 public:
@@ -258,6 +259,8 @@ struct ControlsRow {
     ControlsRegion region;
     ControlRect area,toolbar;
     bool visible=false;
+    bool audioHidden=false;
+    bool preview=false;
     std::uint64_t until=0;
     bool held=false;
     std::uint64_t blockedUntil=0;
@@ -265,7 +268,6 @@ struct ControlsRow {
 // Figma 6849:1770 at 1/3 scale: right-centered expand/input/audio/stop rail.
 inline constexpr double SourceControlButtonDip=40,SourceControlGapDip=40.0/3,SourceControlInsetDip=16;
 inline constexpr double SourceControlsWidthDip=SourceControlButtonDip;
-inline constexpr double SourceControlsHeightDip=4*SourceControlButtonDip+3*SourceControlGapDip;
 inline ControlRect SourceControlButtonRect(const ControlsRow& row,unsigned index){
     const auto scale=row.toolbar.width/SourceControlsWidthDip;
     return {row.toolbar.x,row.toolbar.y+index*(SourceControlButtonDip+SourceControlGapDip)*scale,SourceControlButtonDip*scale,SourceControlButtonDip*scale};
@@ -278,6 +280,9 @@ struct PresentationControlCommand {
     std::optional<std::uint64_t> expectedMeetingRevision;
     std::optional<std::uint32_t> sidebarPage;
     std::string settingField,settingValue,expectedSettingsRevision;
+    // A native preview gesture can request control only within the same
+    // continuous master-on period, even if focus waits in the command queue.
+    std::optional<std::uint64_t> sidebarDoubleClickMasterRevision;
 };
 std::optional<PresentationControlCommand> ParsePresentationControl(const std::string& message);
 class PresentationControls {

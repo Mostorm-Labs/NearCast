@@ -437,7 +437,7 @@ void pageBehavior(){
     wait([&]{return script(L"getComputedStyle(document.querySelector('#pairing')).visibility")=="hidden";},"codes fade with the title bar rather than covering media");
     script(L"document.querySelector('#window-minimize').click()");check(windowCommands.size()==2,"late hidden title click is inert");
     check(script(L"document.querySelector('#window-maximize').getAttribute('aria-label')")=="Restore","fullscreen label follows confirmed native state");
-    auto meetingFrame=frame;meetingFrame["meeting"]={{"supported",true},{"enabled",true},{"autoEnter",true},{"mode","manual"},{"sidebar","right"},
+    auto meetingFrame=frame;meetingFrame["meeting"]={{"supported",true},{"enabled",true},{"autoEnter",true},{"autoTouchback",false},{"mode","manual"},{"sidebar","right"},
         {"audioFollow",true},{"revision","9007199254740993"},{"settingsRevision","9007199254740994"},
         {"canPersist",true},{"menuOpen",true},{"view","sidebar"},{"contentAdaptation","auto-fit"},{"primaryTarget",target},{"presentationTarget",target},{"page",0},{"pageCount",2}};
     view->PostWebMessageAsJson(wide(meetingFrame.dump()).c_str());
@@ -664,8 +664,43 @@ void pageBehavior(){
     script(L"document.querySelector('.source-input-toggle').click()");
     check(touchbackCommands.size() == inputCountBeforeHiddenClick,
         "a hidden source action cannot send a stale touchback request");
+    auto waitingFrame = frame;
+    auto& waitingRow = waitingFrame["rows"][0];
+    waitingRow["audioLocked"] = true;
+    waitingRow["audioHidden"] = true;
+    waitingRow["toolbar"] = masterOffRow["toolbar"];
+    view->PostWebMessageAsJson(wide(waitingFrame.dump()).c_str());
+    wait([&]{return script(LR"js((() => {
+        const rail = document.querySelector('.toolbar');
+        const audio = rail.querySelector('.source-audio');
+        const input = rail.querySelector('.source-input-toggle').getBoundingClientRect();
+        const stop = rail.querySelector('.source-stop').getBoundingClientRect();
+        return audio.disabled && !audio.getClientRects().length &&
+            Math.abs(stop.y - input.y - 160 / 3) < .05 &&
+            Math.abs(stop.bottom - rail.getBoundingClientRect().bottom) < .05;
+    })())js")==true;},"locked sidebar audio has no box between input and stop",2000);
+    check(script(L"(()=>{const b=document.querySelector('.source-audio');b.focus();b.click();b.dispatchEvent(new MouseEvent('click'));return b!==document.activeElement})()")==true &&
+        commands.empty(), "hidden audio cannot take focus or submit a command");
+    auto twoButtons = waitingFrame;
+    twoButtons["rows"][0]["inputControl"]["masterEnabled"] = false;
+    twoButtons["rows"][0]["toolbar"]["height"] = 280.0 / 3;
+    view->PostWebMessageAsJson(wide(twoButtons.dump()).c_str());
+    wait([&]{return script(LR"js((() => {
+        const rail = document.querySelector('.toolbar');
+        const stop = rail.querySelector('.source-stop').getBoundingClientRect();
+        return !rail.querySelector('.source-audio').getClientRects().length &&
+            Math.abs(stop.y - rail.getBoundingClientRect().y - 160 / 3) < .05 &&
+            Math.abs(stop.bottom - rail.getBoundingClientRect().bottom) < .05;
+    })())js")==true;},"input off leaves only expand and stop on the preview",2000);
+    auto lockedFrame = frame;
+    lockedFrame["rows"][0]["audioLocked"] = true;
+    view->PostWebMessageAsJson(wide(lockedFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-audio:disabled')?.getClientRects().length")==1;},
+        "a lock outside the waiting area disables audio without hiding it");
     view->PostWebMessageAsJson(wide(frame.dump()).c_str());
-    wait([&]{return script(L"document.querySelector('.source-input-toggle').getAttribute('aria-pressed')")=="false";},"backend disable removes the control-on indication");
+    wait([&]{return script(L"document.querySelector('.source-audio:enabled')?.getClientRects().length")==1;},
+        "promotion restores the audio action on the same source");
+    check(script(L"document.querySelector('.source-input-toggle').getAttribute('aria-pressed')")=="false","backend disable removes the control-on indication");
     check(script(L"getComputedStyle(document.querySelector('.source-input-toggle')).display") == "grid",
         "the source input action returns when the master is reenabled");
     script(L"(()=>{const b=document.querySelector('.toolbar .source-action');b.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',bubbles:true}));b.dispatchEvent(new PointerEvent('pointerup',{pointerType:'touch',bubbles:true}));})()");
@@ -675,9 +710,27 @@ void pageBehavior(){
     check(commands[0].enabled&&commands[0].target.session.generation==9007199254740993ULL,"exact 64-bit target and explicit enable survive browser bridge");
     check(script(L"document.querySelector('.toolbar .source-action').getAttribute('aria-pressed')")=="false","UI does not optimistically claim backend audio state");
     script(L"document.querySelector('.toolbar .source-action').click()");check(commands.size()==1,"pending action disables repeat click");
+    view->PostWebMessageAsJson(wide(waitingFrame.dump()).c_str());
     view->PostWebMessageAsJson(wide(nlohmann::json{{"type","ack"},{"requestId",commands[0].requestId},{"accepted",true}}.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-stop:enabled')!==null && document.querySelector('.source-audio').disabled && !document.querySelector('.source-audio').getClientRects().length")==true;},
+        "a late acknowledgement cannot restore audio after demotion");
     row["enabled"]=true;row["effective"]=true;frame["rows"][0]=row;view->PostWebMessageAsJson(wide(frame.dump()).c_str());
     wait([&]{return script(L"document.querySelector('.toolbar .source-action').getAttribute('aria-pressed')")=="true";},"backend state updates icon");
+    const auto onIcon=script(L"document.querySelector('.source-audio img').src");
+    auto priming=frame;
+    priming["rows"][0]["effective"]=false;
+    view->PostWebMessageAsJson(wide(priming.dump()).c_str());
+    wait([&]{return script(L"!!document.querySelector('.source-audio.waiting[aria-pressed=true]')")==true;},
+        "unready audio keeps its enabled choice with a waiting indication");
+    view->PostWebMessageAsJson(wide(waitingFrame.dump()).c_str());
+    wait([&]{return script(L"document.querySelector('.source-audio').hidden")==true;},"locked preview hides the audio control");
+    auto muted=frame;
+    muted["rows"][0]["enabled"]=muted["rows"][0]["effective"]=false;
+    view->PostWebMessageAsJson(wide(muted.dump()).c_str());
+    wait([&]{return script(L"!!document.querySelector('.source-audio:enabled:not([hidden]):not(.waiting)[aria-pressed=false]')")==true;},
+        "returning muted primary shows an operable off button without a waiting indication");
+    check(script(L"document.querySelector('.source-audio img').src")!=onIcon&&commands.size()==1,
+        "a new primary frame switches the icon without sending an enable command");
     script(L"document.querySelectorAll('.toolbar .source-action')[1].click()");wait([&]{return commands.size()==2;},"stop click bridge");
     check(commands[1].action==nearcast::presentation::PresentationControlAction::StopCasting,"stop is a per-session action, not global close");
     auto previewRow=row;previewRow["target"]["sessionId"]="B";previewRow["target"]["slotId"]=1;
@@ -1468,6 +1521,19 @@ void compactControlsHost(){
         model.Update(frame, client.right, client.bottom, dpi, 0);
         rows = model.Rows(0);
         wait(matches, "master off immediately shrinks the native clips to the three remaining actions");
+        frame.supportsMeeting = true;
+        frame.primary = a.session;
+        frame.meetingView = nearcast::presentation::MeetingView::Sidebar;
+        frame.regions[1].audioLocked = frame.regions[2].audioLocked = true;
+        host.Update(frame);
+        model.Update(frame, client.right, client.bottom, dpi, 0);
+        rows = model.Rows(0);
+        wait(matches, "locked previews with input off retain only expand and stop");
+        host.SetTouchbackMasterEnabled(true);
+        frame.touchbackMasterEnabled = true;
+        model.Update(frame, client.right, client.bottom, dpi, 0);
+        rows = model.Rows(0);
+        wait(matches, "restoring input keeps the audio slot out of the native preview clips");
         check(host.TakeCommands().empty(),"revealing compact controls and crossing their gap cannot issue a media action");
     }
     host.Stop();
@@ -1506,7 +1572,7 @@ void sourceExpandHost(){
         expand(source);std::vector<PresentationControlCommand> result;
         try{wait([&]{auto next=host.TakeCommands();result.insert(result.end(),next.begin(),next.end());return !result.empty();},"expand reaches the product command owner");}
         catch(...){saveOwnedPreview(parent,L"source-expand-command-failure.png");throw;}
-        check(result.size()==1&&result[0].target==(source?b:a)&&result[0].action==expected&&result[0].expectedMeetingRevision==frame.meetingRevision,
+        check(result.size()==1&&!result[0].sidebarDoubleClickMasterRevision&&result[0].target==(source?b:a)&&result[0].action==expected&&result[0].expectedMeetingRevision==frame.meetingRevision,
             "expand retains exact source/revision and the same role transition as double tap");
         host.Acknowledge(result[0].requestId,true);Sleep(120);
     };
@@ -1533,6 +1599,7 @@ void meetingHost(){
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);check(host.TakeCommands().empty(),"first native click only reveals controls");
     SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);auto commands=host.TakeCommands();
     check(commands.size()==1&&commands[0].target==a&&commands[0].action==nearcast::presentation::PresentationControlAction::SetPrimary&&commands[0].expectedMeetingRevision==7,"native double click queues one exact focus with meeting revision");
+    check(!commands[0].sidebarDoubleClickMasterRevision,"Grid double-click does not request control");
     frame.primary=a.session;frame.meetingRevision=8;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);commands=host.TakeCommands();
     check(commands.size()==1&&commands[0].action==nearcast::presentation::PresentationControlAction::SetFocusView,"default double main queues Focus instead of window fullscreen");
@@ -1567,9 +1634,17 @@ void meetingHost(){
     SendMessageW(surface,WM_LBUTTONDOWN,0,point);SendMessageW(surface,WM_LBUTTONDBLCLK,0,point);check(host.TakeCommands().empty(),"disabled meeting cannot intercept a role action");
     frame.meeting.enabled=true;frame.meeting.sidebar=nearcast::presentation::MeetingSidebar::Right;frame.primary=a.session;
     frame.meetingView=nearcast::presentation::MeetingView::Sidebar;frame.meetingRevision=10;
+    frame.presentationSelected=true;frame.touchbackMasterRevision=15;
     frame.regions[0].geometry={0,0,0,1075.2,720};frame.regions[1].geometry={1,1075.2,302.4,204.8,115.2};
     host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     check(!FindWindowExW(parent,nullptr,L"NearCastPresentationDividerSurface",nullptr),"no divider drag capture surface remains");
+    const auto preview=MAKELPARAM(static_cast<int>(client.right*.92),client.bottom/2);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,preview);SendMessageW(surface,WM_LBUTTONDBLCLK,0,preview);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].target==b&&commands[0].sidebarDoubleClickMasterRevision==15,"only the native Sidebar preview gesture carries the master revision");
+    frame.touchbackMasterEnabled=false;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
+    SendMessageW(surface,WM_LBUTTONDOWN,0,preview);SendMessageW(surface,WM_LBUTTONDBLCLK,0,preview);commands=host.TakeCommands();
+    check(commands.size()==1&&commands[0].target==b&&!commands[0].sidebarDoubleClickMasterRevision,"master Off preserves manual selection without granting control");
+    frame.touchbackMasterEnabled=true;host.Update(frame);SendMessageW(parent,WM_TIMER,1,0);
     const auto boundary=MAKELPARAM(static_cast<int>(client.right*.84),client.bottom/2);
     SendMessageW(surface,WM_LBUTTONDOWN,MK_LBUTTON,boundary);
     SendMessageW(surface,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(client.right-2,client.bottom/2));
@@ -1864,6 +1939,10 @@ void touchbackWindowOrderHost(){
     check(WindowFromPoint(body) == source, "after a video reorder the gesture window still receives picture input");
     verifySteadyOrder();
 
+    // A floating desktop toolbar can cover only the bottom of the fixture.
+    // Exercise the actual toast hit-test above it without moving that toolbar.
+    check(SetWindowPos(parent,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE),
+        "raise the owned toast fixture for its input check");
     row.protocol = "hid";
     row.touchbackSourcePlatform = "macos";
     row.touchbackActivation = 1;
@@ -1890,7 +1969,9 @@ void touchbackWindowOrderHost(){
     click[0].type = click[1].type = INPUT_MOUSE;
     click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
     click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-    check(SendInput(2, click, sizeof(INPUT)) == 2, "click the actual Help button");
+    POINT cursor{};
+    check(GetCursorPos(&cursor)&&cursor.x==helpAction.x&&cursor.y==helpAction.y&&
+        WindowFromPoint(cursor)==hit&&SendInput(2, click, sizeof(INPUT)) == 2, "click the actual Help button");
     wait([&] { const auto window = WindowFromPoint(body); return window == overlay || IsChild(overlay, window); },
         "the help page receives input in its area");
     SendMessageW(parent, WM_KEYDOWN, VK_ESCAPE, 0);
@@ -2519,7 +2600,8 @@ void nativeSourceControlsMaterial(bool d3d=false,bool encoded=false,bool verifyC
             });
         }
     }
-    try {wait([&]{paint(RGB(32,48,64));return std::abs(int(GetRValue(pixel(100,200)))-32)<=2;},"native solid source is presented before chrome sampling",3000);}
+    try {wait([&]{paint(RGB(32,48,64));return (!d3d||pipeline.Branch(*branch)->firstFrameRendered)&&
+        std::abs(int(GetRValue(pixel(100,200)))-32)<=2;},"native solid source is presented before chrome sampling",3000);}
     catch(...){const auto raw=pixel(100,200);std::cout<<"raw fixture d3d="<<d3d<<" rgb="<<int(GetRValue(raw))<<','<<int(GetGValue(raw))<<','<<int(GetBValue(raw))<<std::endl;saveOwnedPreview(parent,L"source-material-d3d-baseline-failure.png");throw;}
     const auto overlay=controlsWindow(parent);
     for(int lifecycle=0;lifecycle<(d3d&&!verifyContrast&&!verifyPattern?7:1);++lifecycle){

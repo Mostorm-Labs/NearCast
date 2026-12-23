@@ -242,6 +242,8 @@ struct BranchSnapshot
     // Decoder/first raw-source output, before a converter can resize/pad it.
     double decodedVideoDisplayAspectRatio = 0.0;
     double audioGain = 0.0;
+    // A visible composite containing this binding reached the video sink.
+    bool firstFrameRendered = false;
 };
 
 struct VideoBranchLayout

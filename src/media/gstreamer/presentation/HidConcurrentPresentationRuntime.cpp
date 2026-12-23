@@ -111,9 +111,11 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
     result.presentedSessions = coordinator.PresentedSessions();
     result.slots = coordinator.Slots();
     result.slotGeometry = slotGeometry;
-    result.meeting=meeting.Settings();result.primarySession=meeting.Primary();
+    result.configuredMeeting=meeting.Settings();
+    result.meeting=result.configuredMeeting.Effective();result.primarySession=meeting.Primary();
     result.presentationSelected=meeting.PresentationSelected();result.autoEnterSuppressed=meeting.AutoEnterSuppressed();
     result.preferredPrimarySession=meeting.PreferredPrimary();
+    result.autoTouchbackRevision=meeting.AutoTouchbackRevision();
     result.meetingRevision=meeting.Revision();result.meetingSuspended=meeting.Suspended();
     result.meetingView=meeting.View();result.sidebarPage=meeting.Page();result.sidebarPageCount=meeting.PageCount();result.audioGains=audioGains;
     result.layoutMode = options.layoutMode;
@@ -533,6 +535,20 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         }
     }
 
+    std::vector<SessionKey> ControlledSourcesLocked() const
+    {
+        std::vector<SessionKey> sources;
+        if (touchbackLayoutTargets.empty()) return sources;
+        for (const auto& slot : coordinator.Slots()) {
+            if (!slot.occupant) continue;
+            const nearcast::presentation::PresentationControlTarget current{
+                *slot.occupant, slot.slotId, slot.bindingGeneration, lifecycleGeneration};
+            if (std::find(touchbackLayoutTargets.begin(), touchbackLayoutTargets.end(), current) != touchbackLayoutTargets.end())
+                sources.push_back(current.session);
+        }
+        return sources;
+    }
+
     void ReconcilePoliciesLocked(const std::vector<SessionKey>& presented)
     {
         std::vector<SessionKey> admissions;
@@ -544,17 +560,7 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
         // Coordinator CandidateActivated follows SlotBindingCommit. Ordinary
         // recovery readiness does not emit it and cannot reset saved intent.
         audioPolicy.ReconcilePresented(presented,admissions,admissions);
-        std::vector<SessionKey> controlledSources;
-        if(!touchbackLayoutTargets.empty()){
-            for(const auto& slot:coordinator.Slots()){
-                if(!slot.occupant)continue;
-                const nearcast::presentation::PresentationControlTarget current{
-                    *slot.occupant,slot.slotId,slot.bindingGeneration,lifecycleGeneration};
-                if(std::find(touchbackLayoutTargets.begin(),touchbackLayoutTargets.end(),current)!=touchbackLayoutTargets.end())
-                    controlledSources.push_back(current.session);
-            }
-        }
-        meeting.Reconcile(presented,admissions,controlledSources);
+        meeting.Reconcile(presented,admissions,ControlledSourcesLocked());
         audioPolicy.FollowPrimary(meeting.Settings().enabled&&meeting.Settings().audioFollow?meeting.Primary():std::nullopt);
         audioFocus = audioPolicy.Focus();
     }
@@ -652,7 +658,10 @@ struct HidConcurrentPresentationRuntime::RuntimeImpl
             }
         }
 
-        const auto displaced = coordinator.DrainMediaReady();
+        // At capacity the victim is chosen before primary reconciliation.
+        // Protect the same exact bindings here, while keeping Grid's policy.
+        const auto displaced = coordinator.DrainMediaReady(
+            meeting.PresentationSelected() ? ControlledSourcesLocked() : std::vector<SessionKey>{});
         const auto presented = coordinator.PresentedSessions();
         const auto slots = coordinator.Slots();
         ReconcilePoliciesLocked(presented);
@@ -964,8 +973,8 @@ bool HidConcurrentPresentationRuntime::Start(
     runtime_->options = options;
     runtime_->audioPolicy = nearcast::presentation::AudioPolicyEngine(options.audioControlMode,options.audioMixMode);
     runtime_->layoutEngine = nearcast::presentation::PresentationLayoutEngine(options.layoutMode);
-    runtime_->meeting.Configure(options.meeting);
     runtime_->meeting.SetLayout(options.startInPresentation);
+    runtime_->meeting.Configure(options.meeting);
     if (options.enableVideo) {
         runtime_->video = std::make_unique<VideoPresentationPipeline>();
         VideoPipelineConfig config;
@@ -1504,13 +1513,22 @@ bool HidConcurrentPresentationRuntime::SetPresentationLayout(bool presentation)
     runtime_->ProcessPresentationLocked();runtime_->RequestPresentationPoll();return true;
 }
 
-void HidConcurrentPresentationRuntime::SetTouchbackLayoutProtection(
-    std::vector<nearcast::presentation::PresentationControlTarget> targets)
+bool HidConcurrentPresentationRuntime::SetTouchbackLayoutProtection(
+    std::vector<nearcast::presentation::PresentationControlTarget> targets,
+    std::uint64_t expectedAutoTouchbackRevision)
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
-    if(!runtime_->started||runtime_->touchbackLayoutTargets==targets)return;
+    if(!runtime_->started)return false;
+    // Admission and reservation share this lock. A stale frame cannot pin a
+    // superseded primary, even momentarily, while another cast is admitted.
+    if(expectedAutoTouchbackRevision&&
+       (runtime_->meeting.AutoTouchbackRevision()!=expectedAutoTouchbackRevision||targets.size()!=1||
+        runtime_->meeting.Primary()!=targets.front().session||
+        targets.front().lifecycleGeneration!=runtime_->lifecycleGeneration))return false;
+    if(runtime_->touchbackLayoutTargets==targets)return true;
     runtime_->touchbackLayoutTargets=std::move(targets);
     runtime_->RequestPresentationPoll();
+    return true;
 }
 
 bool HidConcurrentPresentationRuntime::SetVideoFrameRateLimit(std::uint32_t maxFps)
@@ -1546,6 +1564,18 @@ bool HidConcurrentPresentationRuntime::SetAudioFocus(const SessionKey& session)
     if(!runtime_->audioPolicy.SetSessionEnabled(session,true))return false;
     runtime_->ApplyAudioPolicyLocked(presented);
     return true;
+}
+
+void HidConcurrentPresentationRuntime::SetTouchbackMasterEnabled(bool enabled)
+{
+    std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if(!runtime_->started)return;
+    // A permission change must survive a media clock recovery. Do not
+    // replace the owner's preferences with a previously observed snapshot.
+    runtime_->options.meeting.touchbackMasterEnabled=enabled;
+    runtime_->meeting.Configure(runtime_->options.meeting);
+    if(!runtime_->clockRecoveryFrozen)runtime_->ProcessPresentationLocked();
+    runtime_->RequestPresentationPoll();
 }
 
 bool HidConcurrentPresentationRuntime::SetMeetingSettings(const nearcast::presentation::MeetingSettings& settings)
@@ -1664,7 +1694,7 @@ bool HidConcurrentPresentationRuntime::ApplyPresentationControl(
 PresentationMutationResult HidConcurrentPresentationRuntime::ApplyPresentationControlDetailed(
     const nearcast::presentation::PresentationControlTarget& target,
     nearcast::presentation::PresentationControlAction action, bool enabled,
-    std::optional<std::uint64_t> expectedMeetingRevision,std::optional<std::uint32_t> sidebarPage)
+    std::optional<std::uint64_t> expectedMeetingRevision,std::optional<std::uint32_t> sidebarPage,bool sidebarDoubleClick)
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     if (!runtime_->started || runtime_->clockRecoveryFrozen)
@@ -1687,7 +1717,7 @@ PresentationMutationResult HidConcurrentPresentationRuntime::ApplyPresentationCo
         const auto before=runtime_->meeting.Revision();
         if(!(action==nearcast::presentation::PresentationControlAction::SetFocusView
             ?(!sidebarPage&&runtime_->meeting.SetFocusView(target.session))
-            :runtime_->meeting.Focus(target.session,action==nearcast::presentation::PresentationControlAction::SetPrimary,sidebarPage)))return {PresentationMutationStatus::Failed,false};
+            :runtime_->meeting.Focus(target.session,action==nearcast::presentation::PresentationControlAction::SetPrimary,sidebarPage,sidebarDoubleClick)))return {PresentationMutationStatus::Failed,false};
         runtime_->ProcessPresentationLocked();runtime_->RequestPresentationPoll();
         return {PresentationMutationStatus::Applied,before!=runtime_->meeting.Revision()};
     }
@@ -1725,6 +1755,21 @@ HidConcurrentPresentationRuntime::SessionSnapshot(const SessionKey& session) con
 {
     std::lock_guard<std::mutex> lock(runtime_->mutex);
     return runtime_->SessionSnapshotLocked(session);
+}
+
+bool HidConcurrentControlSnapshot::HasRenderedVideo(const nearcast::presentation::PresentationControlTarget& target) const
+{
+    if (presentation.lifecycleGeneration != target.lifecycleGeneration) return false;
+    const auto session = std::find_if(sessions.begin(), sessions.end(), [&](const auto& entry) {
+        return entry.session == target.session;
+    });
+    if (session == sessions.end() || !session->videoBranchHandle || !session->videoBranch) return false;
+    const auto& handle = *session->videoBranchHandle;
+    const auto& branch = *session->videoBranch;
+    return handle.session == target.session && handle.slotBindingGeneration == target.bindingGeneration &&
+        handle.pipelineEpoch == presentation.videoPipeline.pipelineEpoch &&
+        branch.state == BranchLifecycleState::Active && branch.visible && branch.geometry &&
+        branch.geometry->slotId == target.slotId && branch.firstFrameRendered;
 }
 
 HidConcurrentControlSnapshot HidConcurrentPresentationRuntime::CaptureControlSnapshot() const

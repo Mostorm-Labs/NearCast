@@ -252,6 +252,10 @@ void CheckTouchbackMasterPersistence(){
         const auto initial=rpc.Success("cast.getTouchbackMaster",Json::object());
         require(initial.at("enabled")==true && initial.at("revision")=="0" && initial.at("runtimeInstanceId")!=firstRuntime,
             "receiver restart restores the last saved master with a fresh runtime identity and revision");
+        const auto startup=host.Runtime()->Snapshot();
+        require(startup.presentationSelected&&startup.meeting.autoTouchback&&startup.meeting.autoEnter&&
+            startup.meeting.mode==presentation::MeetingMode::Manual&&!startup.autoTouchbackRevision,
+            "a saved master with no automatic control preference starts locked without granting input");
         const auto preferences=rpc.Success("cast.getReceiverSettings",Json::object());
         require(axent::control::validate_payload("cast.getReceiverSettings",axent::control::PayloadRole::Response,preferences) &&
             preferences.at("persistedOverrides")==Json{{"capacity",4},{"touchbackMasterEnabled",true}},
@@ -708,6 +712,13 @@ void Run() {
     require(rpc.Done(airStop)["state"]=="applied","AirPlay exact control reaches real protocol disconnect");
     wait([&]{return host.AirPlayService()->snapshots().empty();},"AirPlay protocol closed evidence");
     require(host.Hid()->Snapshot().provider.activeProjectionCount==1 && host.WebCast()->Snapshot().nativePeers==1,"AirPlay stop preserves HID and WebCast");
+    // This scenario exercises operator Grid and automatic primary selection.
+    // Explicitly opt out before granting the master permission.
+    auto manualInput=rpc.Params();
+    manualInput["expectedSettingsRevision"]=rpc.Snapshot()["presentationSettings"]["settingsRevision"];
+    manualInput["patch"]={{"presentationAutoTouchback",false}};manualInput["persist"]=true;
+    rpc.Success("cast.setPresentationSettings",manualInput);
+    require(rpc.Done(manualInput)["state"]=="applied","operator can disable automatic control");
     rpc.Success("cast.setTouchbackMaster",{{"enabled",true},{"commandId","enable-master-for-hid-capability-test"}});
     const auto before=rpc.Snapshot();const auto hidTarget=TargetFor(before,"hid"),webTarget=TargetFor(before,"webcast");
     const Json hidInputTarget={{"sessionId",hidTarget.at("session").at("id")},{"sessionGeneration",hidTarget.at("session").at("generation")},
@@ -795,6 +806,7 @@ void Run() {
     require(restored["presentationSettings"]["configured"]["presentationAudioFollow"]==false&&!host.Runtime()->Snapshot().meeting.audioFollow,"saved follow false survives actual host restart");
     require(restored["presentationSettings"]["configured"]["presentationFocusOnDoubleClick"]==false&&!host.Runtime()->Snapshot().meeting.focusOnDoubleClick,"saved Focus preference survives actual host restart");
     require(restored["presentationSettings"]["configured"]["presentationGridOnDoubleClick"]==true&&host.Runtime()->Snapshot().meeting.gridOnDoubleClick,"saved Split preference reloads independently from Focus off");
+    require(!host.Runtime()->Snapshot().meeting.autoTouchback,"explicit automatic control Off survives restart");
     require(restored["receivers"].size()==3 && restored["sessions"].empty(),"truthful disabled receiver projection");
     require(restored["airplay"]["attempts"].empty()&&restored["audioPolicy"]["masterMuted"]==false,"new runtime cannot inherit old authentication observations or master mute");
     require(next.Success("cast.setMuted",{{"muted",true}})["muted"]==true&&next.Success("cast.setMuted",{{"muted",false}})["muted"]==false,"legacy owner command lane reopens after a complete host lifecycle");
@@ -854,6 +866,15 @@ int main(int argc,char** argv){try{
     if(mode=="--touchback-master-only"){CheckTouchbackMaster();CheckTouchbackMasterPersistence();return 0;}
     if(mode=="--touchback-master-peer-only"){CheckTouchbackMasterPeer();return 0;}
     if(mode=="--touchback-presentation-only"){CheckTouchbackMasterPeer(TouchbackPeerCase::Presentation);return 0;}
+    if(mode=="--auto-touchback-only"){
+        CheckTouchbackMasterPeer(TouchbackPeerCase::AutoControl);
+        CheckTouchbackMasterPeer(TouchbackPeerCase::Swap);
+        auto* tracer=GST_TRACER(g_object_new(auto_control_tracer_get_type(),nullptr));
+        gst_object_ref_sink(tracer);gst_object_unref(tracer);
+        for(const auto test:{TouchbackPeerCase::ChannelFirst,TouchbackPeerCase::Superseded,TouchbackPeerCase::Disconnected})
+            CheckTouchbackMasterPeer(test);
+        return 0;
+    }
     if(mode=="--touchback-frame-rate-only"){CheckTouchbackMasterPeer(TouchbackPeerCase::FrameRate);return 0;}
     if(mode=="--touchback-window-pause-only"){CheckTouchbackWindowPause();CheckTouchbackWindowPause(true);return 0;}
     if(mode=="--touchback-input-mode-only"){CheckTouchbackWindowPause(false,false,true);return 0;}

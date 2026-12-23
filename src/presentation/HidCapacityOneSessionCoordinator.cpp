@@ -248,7 +248,7 @@ bool HidCapacityOneSessionCoordinator::QueueMediaReady(
 }
 
 std::vector<RetentionRequest>
-HidCapacityOneSessionCoordinator::DrainMediaReady()
+HidCapacityOneSessionCoordinator::DrainMediaReady(const std::vector<SessionKey>& protectedSessions)
 {
     std::sort(pendingReady_.begin(), pendingReady_.end(),
         [](const PendingReady& lhs, const PendingReady& rhs) {
@@ -271,7 +271,7 @@ HidCapacityOneSessionCoordinator::DrainMediaReady()
             continue;
         }
         const auto decision = admission_.Evaluate(
-            ready.session, presentationCapacity_, slots_.Slots());
+            ready.session, presentationCapacity_, slots_.Slots(), protectedSessions);
         if (!decision.admitted &&
             decision.reason == AdmissionReason::AlreadyPresented) {
             candidate->eligibility = PresentationEligibility::Presented;
@@ -279,6 +279,11 @@ HidCapacityOneSessionCoordinator::DrainMediaReady()
         }
         if (!decision.admitted) {
             candidate->eligibility = PresentationEligibility::NotPresented;
+            if (decision.reason == AdmissionReason::AllSlotsProtected) {
+                // No commit or victim. Retire only the incoming session, so
+                // releasing control later cannot replay a rejected arrival.
+                retention.push_back({ready.session, RetentionAction::Disconnect, 0});
+            }
             continue;
         }
         const auto reservation = decision.victim

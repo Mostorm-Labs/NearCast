@@ -1,5 +1,18 @@
 # NearCast repository guidance
 
+## Remote Windows development
+
+For any Windows display accessed from another computer via SSH, SCP or SFTP,
+start with [the NearCast remote development runbook](docs/WINDOWS_REMOTE_DEV.md).
+Use the [reviewed axfoundation tools pin](scripts/remote-dev/axfoundation.lock.json)
+from this checkout to initialize the host. On connection and reconnection,
+verify the host, account and registered root, then read the device's `AGENTS.md`.
+Use the registered task checkout and build lane. Obtain workspace and deployment
+leases through axfoundation and use its device-wide foreground lease for an
+authorized switch. Verify the current NearCast casting state before switching.
+
+## Product and build rules
+
 Before changing NearCast, read [the product layer boundaries](docs/architecture/LAYER_BOUNDARIES.md).
 
 NearCast is a product host. Its dependency direction is:

@@ -1,0 +1,4 @@
+{
+  "controlVersion": 1,
+  "include": ["sessions", "presentation", "receivers"]
+}
